@@ -52,6 +52,26 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - run: node --run build
+      # With Iliad's Google client description in the repository's secrets
+      # (SRI_GOOGLE_CLIENT: the JSON of a desktop-app OAuth client, as Google
+      # Cloud downloads it), build it into the app, so that people connect
+      # Google for meetings without a file of their own. Without the secret
+      # each person chooses the file in the app.
+      - name: Build in the Google client for meetings
+        env:
+          SRI_GOOGLE_CLIENT: ${{ secrets.SRI_GOOGLE_CLIENT }}
+        run: |
+          if [ -z "$SRI_GOOGLE_CLIENT" ]; then
+            echo "No SRI_GOOGLE_CLIENT secret; people choose the Google client file in the app."
+            exit 0
+          fi
+          printf '%s' "$SRI_GOOGLE_CLIENT" >build/google-client.json
+          node -e '
+            const client = JSON.parse(require("node:fs").readFileSync("build/google-client.json", "utf8"));
+            if (!client.installed?.client_id || !client.installed?.client_secret) {
+              throw new Error("SRI_GOOGLE_CLIENT is not the description of a desktop-app client.");
+            }
+          '
       - name: Package
         env:
           # Do not look for a Developer ID or a Windows certificate.
@@ -147,6 +167,8 @@ jobs:
           Installed copies update themselves from here (on macOS only once the app has been moved to Applications; on Linux only the AppImage).
 
           Votes and inline reactions work only for people on the service's list of users; everything else works for anyone in the organization.
+
+          **SRI** (desktop app only) is a research workspace kept on your computer: questions and answers, artifacts, events and meeting notes. To have notes written from your Google Meet meetings, open SRI → Meetings and follow "Set up meetings"; it needs Codex installed and signed in.
           NOTES
           gh release create "$REF_NAME" --latest --title "Iliad Overlay ${REF_NAME#overlay-v} (alpha)" --notes-file notes.md installers/*
       # The same extension, to the Chrome Web Store: upload the new version and submit it for
