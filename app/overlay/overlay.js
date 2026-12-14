@@ -157,7 +157,7 @@
     muse: undefined, // {user_id, muse_user_id, limits} once Muse's API answers
     musePanel: undefined, // The Ask Muse panel, kept while hidden
   };
-  const VERSION = "0.3.4-alpha";
+  const VERSION = "0.3.5-alpha";
   globalThis.__zulipOverlay = {version: VERSION, state};
 
   function element(tag, className, text) {
