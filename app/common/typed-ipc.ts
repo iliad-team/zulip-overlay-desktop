@@ -1,4 +1,17 @@
 import type {DndSettings} from "./dnd-util.ts";
+import type {
+  SriAction,
+  SriBrief,
+  SriLibrary,
+  SriMeeting,
+  SriMeetingDownload,
+  SriMeetingHit,
+  SriMeetingNotes,
+  SriMeetingTranscript,
+  SriMeetings,
+  SriMeetingsStep,
+  SriQuestionDraft,
+} from "./sri.ts";
 import type {MenuProperties, ServerConfig} from "./types.ts";
 
 export type MainMessage = {
@@ -26,6 +39,90 @@ export type MainMessage = {
 };
 
 export type MainCall = {
+  "sri-read": () => SriLibrary;
+  "sri-action": (action: SriAction) => SriLibrary;
+  // Copies files into the library; with no paths, asks which. With
+  // `forAnswer` it is one file, to be an answer's and no artifact.
+  "sri-import": (
+    paths: string[],
+    projectId: string | null,
+    forAnswer?: boolean,
+  ) => SriLibrary;
+  "sri-open": (id: string) => SriLibrary;
+  "sri-view": (id: string) => string | null;
+  // The meetings on this computer, after doing what was asked first (see
+  // SriMeetingsStep).
+  "sri-meetings-open": (first: SriMeetingsStep) => SriMeetings;
+  // How many meetings wait (null if none is kept), and whether new ones
+  // arrive without anything more to set up.
+  "sri-meetings-waiting": () => {count: number | null; ready: boolean};
+  // The notes of a meeting that was opened; a brief of them that is
+  // wanting is then written in the background.
+  "sri-meeting-notes": (id: string) => SriMeetingNotes;
+  // Asks for the brief to be written anew.
+  "sri-meeting-brief": (id: string) => SriMeetingNotes;
+  // Keeps the brief as a person changed it on the page.
+  "sri-meeting-brief-save": (id: string, brief: SriBrief) => SriMeetingNotes;
+  "sri-meeting-transcript": (id: string) => SriMeetingTranscript;
+  // The meetings that hold every one of the words, newest first.
+  "sri-meeting-search": (query: string) => SriMeetingHit[];
+  // Each of these changes the version named by `digest` and gives the
+  // notes as they are afterwards.
+  "sri-meeting-censor": (
+    id: string,
+    digest: string,
+    change: {flag: number; removed: boolean} | {quote: string},
+  ) => SriMeetingNotes;
+  "sri-meeting-approve": (
+    id: string,
+    digest: string,
+    reviewer: string,
+  ) => SriMeetingNotes;
+  "sri-meeting-publish": (
+    id: string,
+    digest: string,
+    to: "drive" | "sri",
+  ) => SriMeetingNotes;
+  "sri-meeting-retry": (id: string) => SriMeeting[];
+  // From a Zulip page of the overlay's organization: a message to make an
+  // SRI question of. It is handed to the window as "sri-draft-question".
+  "sri-question-from-post": (draft: SriQuestionDraft) => void;
+  // Has the page an artifact is read in find words: anew, the next or
+  // previous match, or no more. What it finds comes back as "sri-found".
+  "sri-reader-find": (
+    words: string,
+    step: "new" | "next" | "previous" | "stop",
+  ) => void;
+  "sri-meeting-save": (
+    id: string,
+    digest: string,
+    summary: string,
+  ) => SriMeetingNotes;
+  // Has the model write the notes again, shorter; or, with `back`, puts
+  // back the notes as they were before the model first changed them.
+  "sri-meeting-shorten": (
+    id: string,
+    digest: string,
+    back: boolean,
+  ) => SriMeetingNotes;
+  // Has the model write the notes again from the transcript.
+  "sri-meeting-rewrite": (id: string, digest: string) => SriMeetingNotes;
+  // Saves a side of a meeting's page (the brief, the notes, the transcript
+  // as said or as shared) to a file the person picks; gives the file's
+  // path, or null if none was picked.
+  "sri-meeting-download": (
+    id: string,
+    what: SriMeetingDownload,
+  ) => string | null;
+  // Each gives the meetings as they are afterwards.
+  "sri-meeting-research": (
+    id: string,
+    research: boolean | null,
+  ) => SriMeeting[];
+  "sri-meeting-status": (
+    id: string,
+    status: "done" | "skipped",
+  ) => SriMeeting[];
   "get-server-settings": (domain: string) => ServerConfig;
   "is-online": (url: string) => boolean;
   "overlay-request": (
@@ -40,6 +137,14 @@ export type MainCall = {
 };
 
 export type RendererMessage = {
+  // A question to be made from a Zulip message, or Muse's wording of one.
+  "sri-draft-question": (draft: SriQuestionDraft) => void;
+  // A meeting was fetched or prepared without the window asking.
+  "sri-meetings-changed": () => void;
+  // The keys for finding on the page were pressed inside an artifact.
+  "sri-find": (step: "open" | "next" | "previous") => void;
+  // How many matches an artifact's own page found, and which one it is at.
+  "sri-found": (matches: number, at: number) => void;
   back: () => void;
   "copy-zulip-url": () => void;
   "enter-fullscreen": () => void;

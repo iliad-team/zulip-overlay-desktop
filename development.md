@@ -51,8 +51,8 @@ install nodejs. To ensure Node.js has been installed, run `node -v` in terminal 
 Clone the source locally:
 
 ```sh
-$ git clone https://github.com/zulip/zulip-desktop
-$ cd zulip-desktop
+$ git clone https://github.com/iliad-team/zulip-overlay-desktop
+$ cd zulip-overlay-desktop
 ```
 
 Install project dependencies:
@@ -72,6 +72,357 @@ Run tests:
 ```sh
 $ node --run test
 ```
+
+## SRI workspace
+
+The bar across the top of the window switches between **Zulip** and **SRI**.
+SRI is a research workspace kept on this computer: it needs no Zulip account
+and sends nothing to the overlay service. Its code is in
+`app/renderer/js/pages/sri.ts` (what the page does), `sri-views.ts` (what it
+looks like), `app/renderer/css/sri.css`, and `app/main/sri-store.ts` (where
+it is kept).
+
+- **Overview** is the start page, kept to three short lists: what waits
+  for the person (meetings to look at, artifacts not yet marked, questions
+  not sent, next steps open; a kind with nothing waiting is left out), what
+  is coming up, and what was touched last. It repeats no panel: the column
+  beside it already says how much each holds. Above every page is a command
+  line (Cmd/Ctrl+K) that searches everything and runs commands; typing words
+  nothing matches offers to ask them as a question or to start a project
+  with that name.
+- **Questions & answers** is one panel, because a question and its answers
+  are read together. A question is what the research is built around: a
+  short title, a statement, who asked, and links to the Zulip threads it
+  came out of. The list holds every question, newest first, and can be
+  narrowed to the open, the sent or the answered; each says where it stands
+  and, once answered, by whom and with what verdict. In the list a question
+  opens only as far as its statement; **Details** leads to its own page,
+  where the statement, the threads and each answer are set out in labelled
+  blocks. A question is open until it goes out in a bundle, to Anthropic or
+  to our swarm, and sent until an answer is posted. **Bundle open
+  questions** copies the chosen questions as text and marks them sent; SRI
+  itself sends nothing.
+- A question can be made **from a Zulip message**: "→ SRI question" in the
+  message's ⋯ menu (overlay feature F8, desktop app only) hands the message
+  to SRI, which comes up with a dialog holding the question to look over:
+  title and statement in the message's own words, who posted it, and a link
+  back to it. Nothing is added until "Add question". Where Muse answers, the
+  overlay also asks it to phrase the message as a question; its wording
+  arrives a minute or two later and replaces only the fields that were not
+  changed meanwhile, and "asked by" then says "phrased by Muse". The message
+  comes through the main process, which takes it only from a Zulip page of
+  the overlay's organization (`sri-question-from-post`).
+- **Answers** are posted from a question's page, with who gave them, a
+  verdict in the words of Iliad's question list, key points (a line
+  "Covered: ..." becomes a block named Covered) and optionally a file that
+  holds the full answer, attached in the answer's dialog and read from the
+  question's page. That file is the answer's own and no artifact: it is
+  not listed in My artifacts, is not chosen from them, and goes when it is
+  taken off its answer or the answer is deleted (`ofAnswer` in
+  `app/common/sri.ts`; the end of `SriStore.act`). Libraries from when an
+  answer named an artifact are put right by `SriStore.adoptAnswerFiles`. Among the answered questions the list counts
+  the verdicts, and a count narrows the list to that verdict. A new library
+  starts with three sample pairs from the list (`app/main/sri-samples.ts`).
+- An answer a model wrote (from Anthropic or the swarm) stands on a peach
+  ground with a peach edge, and "unverified model output" and the answerer's
+  name in the list are set in the same tone; an answer written here keeps
+  the plain card. The tone has dark-scheme values. The command panel look
+  uses peach for other things, so there a model's answer has a dashed line
+  around it instead. Questions carry no such mark yet: "asked by" is free
+  text.
+- **Meetings** are the app's own: it fetches Google Meet transcripts,
+  has a model prepare them, and takes them through review, all in the main
+  process (`app/main/sri-meetings*.ts`). There is no separate tool, service
+  or background job. Meetings are kept under `~/.local/share/sri/meetings`,
+  one folder a meeting, readable by this user only (the file layout is
+  listed at the top of `sri-meetings.ts`).
+  - **Set up meetings.** Until meetings arrive by themselves, the Meetings
+    page starts with three steps, each marked once it is done, and the
+    overview says that meetings are to be set up: the Google client
+    description (chosen from a file, unless the app was built with one),
+    the person's Google account, and Codex installed and signed in (asked
+    of `codex login status`; "Check again" asks again, and so does every
+    visit to the page until it is ready). Connecting Google is offered only
+    once there is a client description. See
+    [Setting up meetings](#setting-up-meetings).
+  - **Google.** The sign-in is in `~/.config/sri/meet-token.json`. Signing
+    in uses the person's own client description,
+    `~/.config/sri/google-client.json`, or else the one a release was built
+    with (`google-client.json` among the app's resources). While the app is
+    open it looks for finished transcripts every two minutes. The first look
+    ever only notes what is there (`seen.json`); only later transcripts are
+    fetched, so meetings from before Google was connected are not sent to a
+    model unasked. Without Google the meetings already here are still
+    listed.
+  - **Preparation** runs the signed-in `codex` command with a read-only
+    sandbox, every tool and MCP server switched off, and the transcript on
+    standard input only. Codex is looked for on the PATH and where its
+    installers put it (Homebrew, `~/.local/bin`, npm under nvm, Volta, pnpm,
+    Bun), since an app opened from the Dock does not get the shell's PATH,
+    and it runs with its own folder first on the PATH, so that a Codex
+    installed with npm finds its Node. The model first proposes whether it
+    was a **research meeting**. A research meeting gets a censored version:
+    passages to remove (each checked to be in the transcript word for word,
+    with one repair attempt), the transcript without them, and notes written
+    from that censored transcript only. Any other meeting gets notes from
+    the whole transcript, which stay private. A failure is said on the
+    meeting's page, tried again after a while, three times at most, and can
+    be retried by hand. A notification says when a new meeting is ready,
+    naming who and when, never the title.
+  - **Research or not** is the person's choice, made in the list or on the
+    meeting's page; until then the model's proposal is shown as "suggested".
+    Choosing the same again takes the choice back. A meeting that lacks what
+    its kind needs is prepared for it.
+  - **Notes** are formatted text that is itself typed into: there is no edit
+    mode and no Save. What stands on the page is read back as Markdown and
+    saved a moment after typing stops and on leaving the notes; a click in
+    and out sends nothing. Each line remembers the marks it began with
+    ("## ", "> "), and bold words are the only thing inside a line that is
+    not plain text. A Markdown table is shown as a table whose cells are
+    typed into; Enter starts a row below, Tab moves between cells, a row
+    left empty is not kept, and only a changed row is written anew.
+    A line is a piece of the page of its own, so Enter and Backspace are
+    seen to by the page (`notesKey`): Enter cuts the line at the caret, and
+    after a point comes a point; Enter in a point without words ends the
+    list; Backspace at the start of a line joins it to the line before,
+    and in a point without words takes the point away.
+  - **Long notes are folded.** Every heading has a mark that folds the
+    lines under it, up to the next heading. Open questions and Discussion
+    start folded, each saying how many lines it holds, and so do the lines
+    under the title when they only say what the page says already (date,
+    participants, source). What the person folds or unfolds is remembered
+    while the app is open. Folding only puts lines out of sight
+    (`foldSections` in `sri-views.ts`): they stay on the page, so typing
+    saves all of the notes, and looking for words unfolds everything. Lines
+    are kept to a width that is easy to read, with air between one point
+    and the next.
+  - **Shorten** has the model write a meeting's notes again so that they
+    can be read in a minute (`Meetings.shorten`, `shortShape`). The model
+    is given the parts of the notes only, never the transcript; what
+    stands above the first part and the line that says who wrote the notes
+    stay as they are. It is an edit like any other, so an approval no
+    longer covers the notes. Notes that come back no shorter, or without
+    parts, change nothing.
+  - **Write again** has the model write a meeting's notes again from what
+    they were written from (`Meetings.rewrite`, `notesAgain`): the
+    transcript, or for a research meeting the transcript as it is censored
+    now. What stands above the first part and the closing line stay as
+    they are; it is an edit like any other.
+  - After either, the notes from before the model first changed them are
+    kept beside them (`summary.longer.md`) and **Put the earlier notes
+    back** restores them. The page then reads the notes again, which has
+    the brief written anew for them, unless a person changed it.
+  - **What the model is asked for** (`shape` in `sri-meetings-prepare.ts`):
+    the notes are the record of the meeting, for someone who was there, in
+    plain, complete sentences with the context needed to follow them. A
+    part "In short" of three to five sentences first, then Decisions,
+    Action items, Open questions and Discussion: every decision, action
+    item and open question, and one point for each topic that took real
+    time, beginning with a few words in bold that name it. The number of
+    points follows the meeting, so a two-hour meeting has many more than a
+    short one. A transcript longer than 90,000
+    characters is written part by part, and the notes of the parts are then
+    put together by the model (`merge`), every point of them kept.
+  - **Transcript** is the other side of a meeting's page: as shared, with a
+    mark where a passage was taken out, or as said. For a research meeting
+    each marked passage can be kept after all or removed again, and words
+    selected in the shared transcript can be censored, wherever they occur.
+  - **Download** is on every side of a meeting's page and saves that side
+    as it stands to a Markdown file the person picks, Downloads offered
+    (`sri-meeting-download`, `Meetings.download`): the brief as a document
+    of its own (`briefMarkdown`), the notes with what was just typed, or the
+    transcript as it is shown, as shared or as said.
+  - **Search meetings**, the box beside To do and All, lists the meetings
+    that hold every typed word, whatever its case, in the title, among who
+    was there, in the brief, the notes or the transcript as said
+    (`sri-meeting-search`, `Meetings.search`; nothing is written, and on
+    some fifty meetings a search takes about 60 ms). Each meeting found says how often
+    the words occur on each side and shows a line they are in (`lineAt`).
+    Opened, it shows the side they are on (the notes before the transcript
+    before the brief, the words together before the words apart) with the
+    find bar looking for them. Enter opens the first, Escape empties the
+    box, and choosing To do or All ends the search.
+  - **Approval** is of exactly one version (notes, censored transcript and
+    what is censored), under a name. Any later change is a version nobody
+    has approved. Only an approved version of a research meeting can be
+    saved: to the person's own Google Drive, as a document checked to be
+    theirs alone, with a receipt kept from before the upload; or to My
+    artifacts as a Markdown document. Once saved, what it censors can no
+    longer be changed.
+  - **A meeting opens on its brief**, which the model writes from the notes
+    alone, never from the transcript (`briefOf` in
+    `sri-meetings-prepare.ts`, `SriBrief` in `app/common/sri.ts`): what the
+    meeting came to in two or three sentences, then decisions, action items
+    and open questions in a short plain sentence each, and each discussion
+    point as what it is about and one sentence on what was said. It is
+    written in natural language, small words kept, not in shorthand. The
+    brief has one item for every point of the notes: it is short because
+    each is said in few words, not because points are dropped. On the page every part is a heading over a
+    rule and every point a line ruled off from the next, so that none runs
+    into another; points that stand alone on their line are numbered. A
+    click on a point shows the point of the notes it was taken from. A
+    change to what the model is asked for is given a new number (`briefWay`)
+    and the briefs that are already there are then written anew. The brief is kept beside the notes
+    (`brief.json`, with the hash of the notes it is of) and is no version
+    of them: writing it changes neither the notes nor an approval, and it
+    is never saved anywhere else. It is written in the background, one
+    meeting after another, for every meeting still to be dealt with and
+    for any meeting that is opened; a brief of notes that have since
+    changed says so and is written anew when the meeting is next opened,
+    or by itself once the notes have been left alone for ten minutes.
+    The written brief is typed into where it stands: every piece of it is
+    a box of its own, Enter starts a point under the caret's, a point
+    emptied of its words is gone, and what stands on the page is read back
+    (`readBrief`) and kept when a piece is left (`Meetings.saveBrief`).
+    Nothing has to be known about keys: "Add" at the end of a part's
+    heading adds a point, the mark at the end of a point takes it away,
+    and a part that has no point yet is named under the brief, where a
+    click starts its first one. New points are made of the point without
+    words that comes with every part (a `template`).
+    A brief a person changed is theirs: it is not written anew by itself,
+    whatever happens to the notes, only when they ask, and the notes are
+    not touched by it. The mark at the end of a point shows the point of
+    the notes under it.
+    Until a brief is there, the page shows the notes themselves cut down
+    (`briefParts` in `sri-views.ts`): one line a point, cut off at the end
+    of the line and shown whole when clicked, open questions and the
+    discussion a heading and a count until opened. Nothing is typed into
+    the brief. **Notes** is the notes in full, to read and to type into,
+    and **Transcript** what was said.
+  - **A meeting's page** is its notes and little else, so that it can be
+    taken in at a glance: one line above them says which kind of meeting it
+    is (what either kind means is said when its choice is pointed at), one
+    line below them says how many passages are censored and opens into the
+    list, and one row at the foot holds what there is to do: approve, then
+    save, and Done or Skip. The lines in which the notes say that they are a
+    draft or that a model wrote them are set small; they stay part of the
+    notes.
+  - The count beside "Meetings" is the meetings not yet saved, done or
+    skipped.
+- **Finding words** on the page that is open: ⌘F or Ctrl+F shows a small
+  bar in the top bar (`sri-find.ts`); Enter and Shift+Enter, or ⌘G and
+  ⇧⌘G, go from match to match, Esc closes it. Matches are marked with
+  highlights laid over the page (the CSS Custom Highlight API), never by
+  changing the page, so notes being typed into are read back unchanged. A
+  match may run across bold words but not across lines, and case and the
+  amount of blank space do not matter. An artifact is read in a page of its
+  own, which the main process asks to do the finding (the window's code
+  runs apart from the page and cannot reach into it); keys pressed while
+  that page has the focus are handed back to the bar. The page that shows a
+  PDF cannot find words, and the bar says so.
+- **My projects** group artifacts, next steps, questions and notes. Notes are
+  saved as they are typed.
+- **My artifacts** holds papers, notes, data and figures (PDF, Markdown,
+  text, TeX, notebooks, CSV, JSON, PNG, JPEG), uploaded or dropped on the
+  page. SRI keeps its own copy, so the original can be moved or deleted.
+  Inside the code and the library file they are still called papers.
+  The panel is a table of files in two groups, **Self-made** and **Context**
+  (someone else's work kept for reference); any that are neither yet stand
+  above them, each asking which it is. Notes the app wrote itself, such as a
+  meeting's, are self-made from the start.
+  Each artifact has a page of its own, which says what it is before the
+  file is opened: its name, a description in the person's words (typed into
+  where it is read, saved when the box is left), and under Details whether
+  it is self-made or context, its project and its tags. Artifacts and
+  answers know nothing of each other.
+  Nothing about an artifact is changed anywhere else; Remove is there
+  too. A change to the name,
+  the project or the tags does not draw the page afresh (`changeArtifact` in
+  `sri.ts`), so the box clicked into next keeps the caret.
+  **Open** on that page shows a PDF, an image or plain text on a page of
+  its own, in a web view that shares nothing with the Zulip side; other
+  kinds have only **Open in its default app**. Back leads from the file to
+  the artifact's page, and from there to where it was opened from.
+- A link to a Zulip conversation, anywhere in a project's notes or
+  description or in a question or answer, is shown by its channel and topic
+  and opens that conversation on the Zulip side. Notes are text with live
+  links until clicked, then a box to type in.
+- **Events** lists what is coming up (a retreat, a deadline), nearest first,
+  the sprint as a line with the events marked on it, and what is past. An
+  event has a page of its own: when and where it is, and details typed into
+  where they are read (the plan, who is coming, links to Zulip threads),
+  saved when the box is left. Its name, days and place are changed with
+  Edit. Older libraries kept one event inside the schedule;
+  `SriStore.seedSchedule` moves it into the list.
+- The bar also counts down to the nearest event ("Group retreat in 10
+  days") and to the end of the sprint ("23 days left until the end of the
+  sprint"). A new library has neither: nothing is made up for the bar to
+  count down to, as if it were real. Events are added with New event, and
+  the sprint is set under Events. A click on the event's notice shows the
+  event's page; a click on the sprint changes its name and dates. The ×
+  hides that event's notice, which makes way for the next event's, until
+  the event is next changed.
+- The **Command panel style** box at the bottom of SRI's left column switches
+  to a starship-console look. It changes colours, shapes and type only (the
+  last section of `sri.css`) and is remembered on this computer. The box is
+  at the same place in both looks, so a second click on the same spot
+  switches back; the numbers that make it so are explained at `.sri-skin`.
+
+To do:
+
+- Back and forward through the places visited, as in a browser: buttons, the
+  usual keys, and a history that also covers going to the Zulip side and
+  coming back. For now there is only **Back**, on a question's page and in
+  the reader, which returns to where that page was opened from.
+- An answer names one artifact; the pages of Iliad's list give a paper as
+  both PDF and LaTeX.
+
+Paper copies and `library.json` live in the `sri` directory under Electron's
+user-data directory. Keep this directory when backing up or migrating the
+library. There is no cloud synchronization.
+
+Run the SRI storage and page tests with `node --run test-sri`. They use
+temporary libraries and a stand-in page, independently of your signed-in
+desktop app.
+
+## Setting up meetings
+
+Someone new opens SRI, then **Meetings**, and follows **Set up meetings**.
+The overview points there too. The three steps:
+
+1. **The Google client description**, a file named `google-client.json`
+   that tells Google which app is signing in. A release built with one (see
+   below) has this step done already. Otherwise ask a colleague who has
+   meetings set up for theirs (it is in `~/.config/sri` on their computer)
+   and choose it with **Choose the file…**; the app keeps a copy in
+   `~/.config/sri/google-client.json`, readable by you only.
+2. **Your Google account.** **Connect Google…** opens Google's sign-in in
+   the browser. The app asks to read Meet's conference records and
+   transcripts (`meetings.space.readonly`), the names of the transcript
+   files (`drive.metadata.readonly`), and to make files in your Drive only
+   when you save notes there (`drive.file`). The sign-in suggests accounts
+   of the organization's domain (`domain` in `sri-meetings-google.ts`).
+3. **Codex**, which writes the notes: install it (for example
+   `npm install -g @openai/codex`, or see
+   [its page](https://github.com/openai/codex)), then run `codex login` in a
+   terminal. The model it is asked for is `modelName` in
+   `sri-meetings-prepare.ts`; the Codex account must have access to it.
+
+Meet makes a transcript only when someone in the meeting turns transcripts
+on. Meetings that ended before Google was connected are not fetched.
+
+**Making a client description** (once, for the whole organization):
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), make or
+   choose a project in the organization's Google Workspace.
+2. Under APIs & Services, enable the **Google Meet REST API** and the
+   **Google Drive API**.
+3. Set up the OAuth consent screen with the audience **Internal**, so that
+   only the organization's accounts can sign in and no review by Google is
+   needed.
+4. Under Credentials, create an **OAuth client ID** of the type **Desktop
+   app** and download its JSON. That file is the client description.
+
+**Building it into releases.** Google does not treat the secret of a
+desktop-app client as confidential (it is in every copy of an app that uses
+it), and with an Internal audience only the organization's accounts can sign
+in with it. Still, it is kept out of this public repository. Put the file's
+JSON in the repository secret `SRI_GOOGLE_CLIENT`, and the overlay build
+(`.github/workflows/overlay-build.yml`) writes it to
+`build/google-client.json`, which `extraResources` in `package.json` puts
+among the app's resources. For a build of your own, put the file at
+`build/google-client.json` (git ignores it). Without it, the build only
+warns that the file does not exist, and people choose the file in the app.
 
 ## How to contribute?
 
