@@ -163,7 +163,7 @@
     museChannels: new Map(), // Channel id -> its name, for the panel's heading
     museStock: false, // Whether Zulip's row of compose buttons was found
   };
-  const VERSION = "0.3.5-alpha";
+  const VERSION = "0.3.6-alpha";
   globalThis.__zulipOverlay = {version: VERSION, state};
 
   function element(tag, className, text) {
