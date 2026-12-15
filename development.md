@@ -386,6 +386,28 @@ it is kept).
     to Zulip (`zulipPost` in `sri-zulip.ts`). The link to the thread is
     kept; posting again goes to the same thread. With no Zulip tab open on
     that organization nothing is posted, and the page says so.
+  - **Google Calendar** (the section of that name on a planned meeting's
+    page; `app/main/sri-plan-events.ts`, and `saveEvent` and `cancelEvent`
+    in `sri-meetings-google.ts`). **Put in Google Calendar and invite**
+    makes an event with a Meet link in the calendar of whoever is signed in
+    to Google: the meeting's name and time, what it is about as the
+    description, and as those invited everyone in the meeting who has a
+    Google account linked (`planInvited`). The page says beforehand who is
+    invited and who is not for want of a linked account. Google sends the
+    invitations. The person's own account is linked by their being signed
+    in to it. A meeting needs a day and a time first.
+    Nothing reaches the calendar by itself after that: **Update the
+    invitation** brings the same event up to date (name, time, description,
+    who is invited; those still invited keep what they answered) and Google
+    tells everyone, so a change of a word does not send mail each time.
+    The page says when who is invited has changed since it was sent.
+    **Cancel the event** takes it out of everyone's calendar; the meeting
+    stays planned. A meeting that is in the calendar is taken out of it
+    before it is deleted, and a project cannot be deleted while one of its
+    meetings is still there, so that no event is left behind. What is
+    changed in Google Calendar itself is not read back.
+    A sign-in from before the app asked for the calendar cannot do any of
+    this and says so: Google has to be disconnected and connected again.
 - **One-line boxes keep what is typed into them** (a next step, a question,
   a name): the page is drawn afresh for many reasons, such as a click into
   the notes, notes being saved, or coming back from the Zulip side, and
@@ -470,8 +492,12 @@ The overview points there too. The three steps:
 2. **Your Google account.** **Connect Google…** opens Google's sign-in in
    the browser. The app asks to read Meet's conference records and
    transcripts (`meetings.space.readonly`), the names of the transcript
-   files (`drive.metadata.readonly`), and to make files in your Drive only
-   when you save notes there (`drive.file`). The sign-in suggests accounts
+   files (`drive.metadata.readonly`), to make files in your Drive only
+   when you save notes there (`drive.file`), and to see and change the
+   events in your calendars (`calendar.events`), which is how planned
+   meetings are put in the calendar, changed and cancelled, and people
+   invited to them. Someone who connected Google before the calendar was
+   asked for disconnects and connects again. The sign-in suggests accounts
    of the organization's domain (`domain` in `sri-meetings-google.ts`).
 3. **Codex**, which writes the notes: install it (for example
    `npm install -g @openai/codex`, or see
@@ -486,8 +512,9 @@ on. Meetings that ended before Google was connected are not fetched.
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), make or
    choose a project in the organization's Google Workspace.
-2. Under APIs & Services, enable the **Google Meet REST API** and the
-   **Google Drive API**.
+2. Under APIs & Services, enable the **Google Meet REST API**, the
+   **Google Drive API** and the **Google Calendar API**. Add the scope
+   `calendar.events` to the consent screen beside the others.
 3. Set up the OAuth consent screen with the audience **Internal**, so that
    only the organization's accounts can sign in and no review by Google is
    needed.

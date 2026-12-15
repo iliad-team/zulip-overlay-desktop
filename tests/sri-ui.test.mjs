@@ -11,6 +11,7 @@ import {setImmediate, setTimeout as wait} from "node:timers/promises";
 import {JSDOM} from "jsdom";
 
 import {addDays, toDay} from "../app/common/sri.ts";
+import {cancelPlanEvent, sendPlanEvent} from "../app/main/sri-plan-events.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 
 registerHooks({
@@ -112,6 +113,32 @@ await fs.writeFile(paper, "# Attention\nResearch notes.");
 // it: nothing, as when no Zulip page is open, until a test says otherwise.
 const zulipAsked = [];
 let zulipSays = () => undefined;
+// Google Calendar as the main process would reach it: what it was asked,
+// and why it refuses, if it does.
+const calendarAsked = [];
+let calendarRefuses = "";
+const calendar = {
+  account: async () => "ada@iliad.ac",
+  async saveEvent(event) {
+    if (calendarRefuses !== "") {
+      throw new Error(calendarRefuses);
+    }
+
+    calendarAsked.push(["save", event.id, event.title, event.attendees]);
+    return {
+      id: "event1",
+      url: "https://calendar.google.com/event?eid=event1",
+      meet: event.id === null ? "https://meet.google.com/abc-defg-hij" : "",
+    };
+  },
+  async cancelEvent(id) {
+    if (calendarRefuses !== "") {
+      throw new Error(calendarRefuses);
+    }
+
+    calendarAsked.push(["cancel", id]);
+  },
+};
 const opened = [];
 const shownThreads = []; // Conversations SRI asked the window to show
 const copied = []; // Text sent to the clipboard
@@ -509,6 +536,13 @@ Object.defineProperties(globalThis, {
           meetingList.find((meeting) => meeting.id === argument).status =
             status;
           return structuredClone(meetingList);
+        }
+
+        case "sri-plan-event": {
+          const [what] = rest;
+          return what === "send"
+            ? sendPlanEvent(store, calendar, argument, "Europe/Amsterdam")
+            : cancelPlanEvent(store, calendar, argument);
         }
 
         case "sri-meetings-waiting": {
@@ -3715,6 +3749,122 @@ test("a meeting is planned from a question, in its project, and posted as a thre
   t.assert.strictEqual(library().plans.length, plans - 1);
   t.assert.strictEqual(text(".sri-title"), "Meetings");
   zulipSays = () => undefined;
+});
+
+test("a planned meeting is put in Google Calendar from its page, updated and cancelled there", async (t) => {
+  const library = () => store.read();
+  const project = library().projects.find((one) => one.title === "Probe study");
+  const plan = () => library().plans.at(-1);
+  const section = () => text(".sri-plan-calendar");
+  await click('.sri-nav-item[data-go="projects"]');
+  await click(`[data-act="show-project"][data-id="${project.id}"]`);
+  await click('.sri-section [data-act="plan-meeting"]');
+  t.assert.strictEqual(text(".sri-title"), "Meeting");
+  for (const name of ["Ada Park", "Noor Haddad", "Sam Visitor"]) {
+    fill(".sri-plan-person-input", name);
+    // eslint-disable-next-line no-await-in-loop
+    await submit('[data-form="plan-person"]');
+  }
+
+  // Before it is there, the page says who would be invited: everyone in
+  // the meeting with a Google account linked, and who would not be.
+  t.assert.match(section(), /Not in the calendar\./v);
+  t.assert.match(section(), /Invited: Ada Park, Noor Haddad\./v);
+  t.assert.match(
+    section(),
+    /Not invited, because no Google account is linked to them: Sam Visitor\./v,
+  );
+  t.assert.match(section(), /It needs a day and a time first\./v);
+  await click('[data-act="plan-event"]');
+  t.assert.match(text(".sri-status"), /a day and a time first/v);
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.deepStrictEqual(calendarAsked, []);
+
+  await click('[data-act="edit-plan"]');
+  fill('dialog [name="title"]', "Widths again");
+  fill('dialog [name="date"]', "2027-02-02");
+  fill('dialog [name="time"]', "11:00");
+  await submit("dialog form");
+
+  // Put there, it is an event with a Meet link; the page links to both.
+  await click('[data-act="plan-event"]');
+  t.assert.deepStrictEqual(calendarAsked.at(-1), [
+    "save",
+    null,
+    "Widths again",
+    ["ada@iliad.ac", "noor@iliad.ac"],
+  ]);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "In Google Calendar. Google tells those invited.",
+  );
+  t.assert.match(section(), /In your Google Calendar, last sent today\./v);
+  t.assert.deepStrictEqual(
+    $$(".sri-plan-calendar [data-act='open-thread']").map(
+      (link) => link.dataset.id,
+    ),
+    [
+      "https://calendar.google.com/event?eid=event1",
+      "https://meet.google.com/abc-defg-hij",
+    ],
+  );
+  t.assert.doesNotMatch(section(), /has changed since/v);
+
+  // A change to who is in it shows as not yet sent, and updating the
+  // invitation sends the same event again.
+  await click(
+    $$(".sri-member")
+      .find((row) => row.textContent.includes("Noor"))
+      .querySelector('[data-act="plan-drop-person"]'),
+  );
+  t.assert.match(section(), /Who is invited has changed since it was sent/v);
+  t.assert.strictEqual(
+    $('[data-act="plan-event"]').textContent.trim(),
+    "Update the invitation",
+  );
+  await click('[data-act="plan-event"]');
+  t.assert.deepStrictEqual(calendarAsked.at(-1), [
+    "save",
+    "event1",
+    "Widths again",
+    ["ada@iliad.ac"],
+  ]);
+  t.assert.doesNotMatch(section(), /has changed since/v);
+  t.assert.strictEqual(
+    plan().event.meet,
+    "https://meet.google.com/abc-defg-hij",
+  );
+
+  // If Google cannot be asked, the page says why and nothing changes: the
+  // meeting is not deleted while its event would be left behind.
+  calendarRefuses =
+    "Google was connected before the app could use your calendar. Disconnect and connect Google again on the Meetings page.";
+  await click('[data-act="plan-event"]');
+  t.assert.match(text(".sri-status"), /connect Google again/v);
+  const plans = library().plans.length;
+  await click('[data-act="delete-plan"]');
+  await click('[data-act="delete-plan"]');
+  t.assert.strictEqual(library().plans.length, plans);
+  t.assert.strictEqual(text(".sri-title"), "Widths again");
+  calendarRefuses = "";
+
+  // Cancelled, the event is gone and the meeting stays planned.
+  await click('[data-act="plan-event-cancel"]');
+  t.assert.notStrictEqual(plan().event, null);
+  await click('[data-act="plan-event-cancel"]');
+  t.assert.deepStrictEqual(calendarAsked.at(-1), ["cancel", "event1"]);
+  t.assert.strictEqual(plan().event, null);
+  t.assert.match(section(), /Not in the calendar\./v);
+  t.assert.match(text(".sri-status"), /The calendar event is cancelled/v);
+
+  // Deleted while in the calendar, it is taken out of it first.
+  await click('[data-act="plan-event"]');
+  const asked = calendarAsked.length;
+  await click('[data-act="delete-plan"]');
+  await click('[data-act="delete-plan"]');
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), [["cancel", "event1"]]);
+  t.assert.strictEqual(library().plans.length, plans - 1);
+  t.assert.strictEqual(text(".sri-status"), "Meeting deleted.");
 });
 
 test("Zulip comes back as it was", async (t) => {

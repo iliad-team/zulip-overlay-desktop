@@ -28,6 +28,7 @@ import {
 import {Google, googleEndpoints} from "./sri-meetings-google.ts";
 import {codexModel, codexStatus, stopModels} from "./sri-meetings-prepare.ts";
 import {Meetings} from "./sri-meetings.ts";
+import {cancelPlanEvent, sendPlanEvent} from "./sri-plan-events.ts";
 import {SriStore, sriExtensions} from "./sri-store.ts";
 import {ipcMain, send} from "./typed-ipc-main.ts";
 
@@ -443,6 +444,20 @@ export function registerSri(window: BrowserWindow): void {
       digest.parse(version),
       z.string().max(200).parse(name),
     );
+  });
+  // A planned meeting is put in Google Calendar or brought up to date
+  // there ("send"), or its event is cancelled.
+  ipcMain.handle("sri-plan-event", async (event, id, what) => {
+    authorize(event);
+    const planId = z.uuid().parse(id);
+    return z.enum(["send", "cancel"]).parse(what) === "send"
+      ? sendPlanEvent(
+          store,
+          google,
+          planId,
+          Intl.DateTimeFormat().resolvedOptions().timeZone,
+        )
+      : cancelPlanEvent(store, google, planId);
   });
   ipcMain.handle("sri-meeting-publish", async (event, id, version, to) => {
     authorize(event);

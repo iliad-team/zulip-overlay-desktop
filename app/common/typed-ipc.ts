@@ -84,6 +84,7 @@ export type MainCall = {
     to: "drive" | "sri",
   ) => SriMeetingNotes;
   "sri-meeting-retry": (id: string) => SriMeeting[];
+  "sri-plan-event": (id: string, what: "send" | "cancel") => SriLibrary;
   // From a Zulip page of the overlay's organization: a message to make an
   // SRI question of. It is handed to the window as "sri-draft-question".
   "sri-question-from-post": (draft: SriQuestionDraft) => void;

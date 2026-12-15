@@ -9,6 +9,7 @@ import {
   type SriLibrary,
   type SriPaper,
   type SriPerson,
+  type SriPlan,
   emptyLibrary,
   personNamed,
   sriActionSchema,
@@ -408,6 +409,25 @@ export class SriStore {
     return this.write(library);
   }
 
+  // Notes the event a planned meeting is in Google Calendar, or with null
+  // that it is in the calendar no longer.
+  setPlanEvent(id: string, event: SriPlan["event"]): SriLibrary {
+    const library = this.read();
+    find(library.plans, id, "Meeting").event = event;
+    return this.write(library);
+  }
+
+  // Links a Google account to the person at this computer, if Zulip has
+  // said who that is and no account is linked to them yet.
+  linkOwnGoogle(address: string): void {
+    const library = this.read();
+    const me = library.people.find((one) => one.id === library.me);
+    if (me?.google === "" && address.includes("@")) {
+      me.google = address.trim().toLowerCase();
+      this.write(library);
+    }
+  }
+
   act(input: SriAction): SriLibrary {
     const action = sriActionSchema.parse(input);
     const library = this.read();
@@ -573,6 +593,7 @@ export class SriStore {
             : [],
           held: false,
           thread: "",
+          event: null,
           createdAt: now,
         });
         break;
@@ -681,7 +702,13 @@ export class SriStore {
         break;
       }
 
+      // One that is in the calendar is taken out of it first (see
+      // cancelPlanEvent), so that no event is left behind without it.
       case "delete-plan": {
+        if (find(library.plans, action.id, "Meeting").event !== null) {
+          throw new Error("Cancel the meeting's calendar event first.");
+        }
+
         remove(library.plans, action.id, "Meeting");
         break;
       }
@@ -691,7 +718,19 @@ export class SriStore {
         break;
       }
 
+      // Its meetings go with it, so none of them may still be in the
+      // calendar, where its event would be left behind.
       case "delete-project": {
+        if (
+          library.plans.some(
+            (plan) => plan.projectId === action.id && plan.event !== null,
+          )
+        ) {
+          throw new Error(
+            "A meeting of this project is in Google Calendar. Cancel its event first.",
+          );
+        }
+
         removeProject(library, action.id);
         break;
       }

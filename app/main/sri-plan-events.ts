@@ -1,0 +1,80 @@
+// Planned meetings in Google Calendar: the event of a meeting is made,
+// changed and cancelled from here, in the calendar of whoever is signed in
+// to Google, and Google invites the people and tells them of changes.
+
+import {
+  type SriLibrary,
+  planInvited,
+  planMarkdown,
+  planTimes,
+} from "../common/sri.ts";
+
+import type {Google} from "./sri-meetings-google.ts";
+import {MeetingError} from "./sri-meetings-text.ts";
+import type {SriStore} from "./sri-store.ts";
+
+// Puts a planned meeting in the calendar, or brings its event up to date:
+// its name and time, what it is about as its description, and everyone in
+// it who has a Google account linked as those invited. `zone` is the time
+// zone the meeting's time is in.
+export async function sendPlanEvent(
+  store: SriStore,
+  google: Google,
+  id: string,
+  zone: string,
+): Promise<SriLibrary> {
+  // The person's own account is linked by their being signed in to it.
+  store.linkOwnGoogle(await google.account().catch(() => ""));
+  const library = store.read();
+  const plan = library.plans.find((one) => one.id === id);
+  if (!plan) {
+    throw new MeetingError("Meeting not found.");
+  }
+
+  const times = planTimes(plan);
+  if (!times) {
+    throw new MeetingError(
+      "Give the meeting a day and a time first, with Edit.",
+    );
+  }
+
+  const invited = planInvited(library, plan).invited.map((one) => one.google);
+  const saved = await google.saveEvent({
+    id: plan.event?.id ?? null,
+    title: plan.title,
+    description: [
+      planMarkdown(library, plan).replaceAll("**", ""),
+      ...(plan.thread === "" ? [] : ["", `Thread: ${plan.thread}`]),
+    ].join("\n"),
+    start: times.start,
+    end: times.end,
+    zone,
+    attendees: invited,
+  });
+  return store.setPlanEvent(id, {
+    id: saved.id,
+    url: saved.url,
+    // A change to an event does not always say its Meet link again.
+    meet: saved.meet === "" ? (plan.event?.meet ?? "") : saved.meet,
+    invited,
+    sentAt: new Date().toISOString(),
+  });
+}
+
+// Cancels a planned meeting's event; the meeting itself stays planned.
+export async function cancelPlanEvent(
+  store: SriStore,
+  google: Google,
+  id: string,
+): Promise<SriLibrary> {
+  const plan = store.read().plans.find((one) => one.id === id);
+  if (!plan) {
+    throw new MeetingError("Meeting not found.");
+  }
+
+  if (plan.event !== null) {
+    await google.cancelEvent(plan.event.id);
+  }
+
+  return store.setPlanEvent(id, null);
+}

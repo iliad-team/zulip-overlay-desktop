@@ -15,6 +15,7 @@ import {
   type SriMeetingTranscript,
   type SriMeetings,
   type SriPaper,
+  type SriPerson,
   type SriPlan,
   type SriProject,
   type SriQuestion,
@@ -24,6 +25,7 @@ import {
   daysBetween,
   eventWhen,
   meetingsSetUp,
+  planInvited,
   planPeople,
   questionPlans,
   splitAtLinks,
@@ -57,6 +59,7 @@ export type View = {
   expanded: ReadonlySet<string>; // Questions shown open in a list
   questionId: string | undefined; // The question whose page is open
   planId: string | undefined; // The planned meeting whose page is open
+  planBusy: boolean; // Google is being asked about its calendar event
   // The artifact whose page is open; and, while it is shown inside the
   // app, where its copy is.
   reader: {id: string; url: string | null} | undefined;
@@ -1832,6 +1835,101 @@ function planBox(
   </label>`;
 }
 
+// A planned meeting and Google Calendar: who would be invited and the way
+// to put it there, or the event it is, with the ways to bring that up to
+// date and to cancel it.
+function planCalendar(view: View, plan: SriPlan): Html {
+  const {invited, unlinked} = planInvited(view.library, plan);
+  const names = (people: SriPerson[]): string =>
+    people.map((one) => one.name).join(", ");
+  const who = html`${
+    invited.length === 0
+      ? "Nobody in this meeting has a Google account linked, so nobody is invited."
+      : `Invited: ${names(invited)}.`
+  }
+  ${
+    unlinked.length === 0
+      ? ""
+      : `Not invited, because no Google account is linked to them: ${names(
+          unlinked,
+        )}. Link one on the project's page, under People.`
+  }`;
+  const {event} = plan;
+  const addresses = invited.map((one) => one.google);
+  const changed =
+    event !== null &&
+    (event.invited.length !== addresses.length ||
+      addresses.some((address) => !event.invited.includes(address)));
+  return html`<section class="sri-section sri-plan-calendar">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">Google Calendar</h2>
+    </div>
+    ${
+      event === null
+        ? html`<p class="sri-row-meta">
+              Not in the calendar. Putting it there makes an event with a Meet
+              link in your Google Calendar, and Google invites the people.
+              ${who}
+            </p>
+            <div class="sri-form-row">
+              <button
+                class="sri-button sri-primary"
+                data-act="plan-event"
+                data-id="${plan.id}"
+                ${view.planBusy ? html`disabled` : none}
+              >
+                ${
+                  view.planBusy
+                    ? "Asking Google…"
+                    : "Put in Google Calendar and invite"
+                }
+              </button>
+              ${
+                plan.date === null || plan.time === null
+                  ? html`<span class="sri-row-meta"
+                      >It needs a day and a time first.</span
+                    >`
+                  : none
+              }
+            </div>`
+        : html`<p class="sri-row-meta">
+              In your Google Calendar, last sent ${ago(event.sentAt)}.
+              ${event.url === "" ? none : reference(event.url)}
+              ${event.meet === "" ? none : reference(event.meet)}
+            </p>
+            <p class="sri-row-meta">
+              ${who}
+              ${
+                changed
+                  ? "Who is invited has changed since it was sent: update the invitation."
+                  : ""
+              }
+              Changes made here reach the calendar when you update the
+              invitation, and Google then tells those invited.
+            </p>
+            <div class="sri-form-row">
+              <button
+                class="sri-button"
+                data-act="plan-event"
+                data-id="${plan.id}"
+                ${view.planBusy ? html`disabled` : none}
+              >
+                ${view.planBusy ? "Asking Google…" : "Update the invitation"}
+              </button>
+              <button
+                class="sri-button sri-danger"
+                data-act="plan-event-cancel"
+                data-id="${plan.id}"
+                data-confirm="Really cancel?"
+                ${view.planBusy ? html`disabled` : none}
+              >
+                Cancel the event
+              </button>
+            </div>`
+    }
+  </section>`;
+}
+
 // A planned meeting on a page of its own: when it is, the questions it is
 // about, each with what the meeting is to reach on it, and who is in it.
 function planPanel(view: View): Html {
@@ -2084,6 +2182,7 @@ function planPanel(view: View): Html {
         ${join(sriPlanRoles.map((role) => html`<option value="${role}"></option>`))}
       </datalist>
     </section>
+    ${planCalendar(view, plan)}
     <div class="sri-form-row sri-detail-foot sri-plan-foot">
       <button
         class="sri-button"

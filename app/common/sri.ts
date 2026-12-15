@@ -218,6 +218,19 @@ export const sriPlanSchema = z.object({
   items: z.array(planItem).max(50),
   held: z.boolean().default(false),
   thread: z.string().max(2000).default(""),
+  // The event it is in Google Calendar, once it was put there: the event's
+  // page, its Meet link, and the addresses that were invited when it was
+  // last sent. Only the main process writes this (SriStore.setPlanEvent).
+  event: z
+    .object({
+      id: z.string().min(1).max(1024),
+      url: z.string().max(2000),
+      meet: z.string().max(2000),
+      invited: z.array(z.string().max(200)).max(200),
+      sentAt: z.string(),
+    })
+    .nullable()
+    .default(null),
   createdAt: z.string(),
 });
 
@@ -526,6 +539,19 @@ export function planPeople(
         ]
       : [];
   });
+}
+
+// Who is invited when a planned meeting is put in the calendar: everyone
+// in it who has a Google account linked. The others in it are `unlinked`.
+export function planInvited(
+  library: SriLibrary,
+  plan: SriPlan,
+): {invited: SriPerson[]; unlinked: SriPerson[]} {
+  const inIt = planPeople(library, plan).map((one) => one.person);
+  return {
+    invited: inIt.filter((one) => one.google !== ""),
+    unlinked: inIt.filter((one) => one.google === ""),
+  };
 }
 
 // When a planned meeting starts and ends, in the time of this computer;

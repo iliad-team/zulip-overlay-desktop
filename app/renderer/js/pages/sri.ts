@@ -225,6 +225,7 @@ export class SriWorkspace {
   private readonly expanded = new Set<string>(); // Questions shown open
   private questionId: string | undefined; // The question whose page is open
   private planId: string | undefined; // The planned meeting whose page is open
+  private planBusy = false; // Google is being asked about its event
   private reader: View["reader"]; // The artifact whose page is open
   private editingNotes = false;
   private eventId: string | undefined; // The event whose page is open
@@ -532,8 +533,13 @@ export class SriWorkspace {
       this.planDialog(this.library.plans.find((item) => item.id === id));
     },
     "delete-plan": (id) => {
-      this.restore(this.trail.pop());
-      void this.send({type: "delete-plan", id}, "Meeting deleted.");
+      void this.deletePlan(id);
+    },
+    "plan-event": (id) => {
+      void this.planEvent(id, "send");
+    },
+    "plan-event-cancel": (id) => {
+      void this.planEvent(id, "cancel");
     },
     "plan-drop-question": (id) => {
       if (this.planId !== undefined) {
@@ -2722,6 +2728,7 @@ export class SriWorkspace {
       expanded: this.expanded,
       questionId: this.questionId,
       planId: this.planId,
+      planBusy: this.planBusy,
       reader: this.reader,
       editingNotes: this.editingNotes,
       eventId: this.eventId,
@@ -3202,6 +3209,46 @@ export class SriWorkspace {
         "Meeting planned. Say what it is to reach, who owns that, and when it is.",
       );
     }
+  }
+
+  // Puts a planned meeting in Google Calendar or brings its event up to
+  // date, or cancels the event. True if Google did it.
+  private async planEvent(
+    id: string,
+    what: "send" | "cancel",
+  ): Promise<boolean> {
+    if (this.planBusy) {
+      return false;
+    }
+
+    this.planBusy = true;
+    this.render();
+    const done = await this.run(async () => {
+      this.library = await ipcRenderer.invoke("sri-plan-event", id, what);
+    });
+    this.planBusy = false;
+    this.changed();
+    if (done) {
+      this.notify(
+        what === "send"
+          ? "In Google Calendar. Google tells those invited."
+          : "The calendar event is cancelled. Google tells those who were invited.",
+      );
+    }
+
+    return done;
+  }
+
+  // A meeting that is in the calendar is taken out of it before it is
+  // deleted; if Google cannot be asked, it stays.
+  private async deletePlan(id: string): Promise<void> {
+    const plan = this.library.plans.find((item) => item.id === id);
+    if (plan?.event && !(await this.planEvent(id, "cancel"))) {
+      return;
+    }
+
+    this.restore(this.trail.pop());
+    await this.send({type: "delete-plan", id}, "Meeting deleted.");
   }
 
   // A box of a planned meeting was typed into and left: what it says is
