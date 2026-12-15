@@ -210,6 +210,13 @@ const own = {
   thread:
     "https://alignment-theory.zulipchat.com/#narrow/channel/30/topic/plans.20.28v2.29/near/100",
   askedBy: "Bob",
+  // The day the message was posted, here: a question is asked that day.
+  askedOn: ((posted) =>
+    [
+      posted.getFullYear(),
+      String(posted.getMonth() + 1).padStart(2, "0"),
+      String(posted.getDate()).padStart(2, "0"),
+    ].join("-"))(new Date(1_800_000_000 * 1000)),
 };
 
 const tests = {

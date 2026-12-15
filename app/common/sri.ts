@@ -51,6 +51,9 @@ const questionDetail = z.string().max(5000);
 const answerText = z.string().trim().min(1).max(20_000);
 const person = z.string().trim().max(120);
 
+// The people working on a question, by name, each once.
+const people = z.array(person.min(1)).max(40);
+
 // Links to the Zulip conversations a question came out of.
 const threads = z.array(z.url({protocol: /^https$/v}).max(2000)).max(20);
 
@@ -82,6 +85,14 @@ export const sriQuestionSchema = z.object({
   threads: threads.default([]),
   sentTo: destination.nullable().default(null),
   sentAt: z.string().nullable().default(null),
+  // The day it was asked, where that is not the day it was written down
+  // here (`createdAt`). Added later, as are the two below.
+  askedOn: day.nullable().default(null),
+  // Who is working on it, by name.
+  people: people.default([]),
+  // One of the examples a new library starts with. Nothing is known about
+  // when it was asked, sent or answered, so no date is shown for it.
+  sample: z.boolean().default(false),
 });
 
 // An answer belongs to one question. It says who gave it ("self" for one
@@ -100,6 +111,8 @@ export const sriAnswerSchema = z.object({
   // Its key points, one to a line, each "Label: what it says" (Covered,
   // Missing, Method, Sizes on Iliad's list).
   summary: z.string().max(5000).default(""),
+  // The day it was given, where that is not the day it was posted here.
+  answeredOn: day.nullable().default(null),
 });
 
 const label = z.string().trim().min(1).max(80);
@@ -187,6 +200,7 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     // Who asked and where, for a question made from a Zulip message.
     askedBy: person.default(""),
     threads: threads.default([]),
+    askedOn: day.nullable().default(null),
   }),
   z.object({
     type: z.literal("save-question"),
@@ -196,7 +210,10 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     projectId: projectLink,
     askedBy: person,
     threads,
+    askedOn: day.nullable().optional(), // Left out, it stays as it is
   }),
+  // Says who is working on a question.
+  z.object({type: z.literal("question-people"), id: z.uuid(), people}),
   z.object({type: z.literal("delete-question"), id: z.uuid()}),
   // Marks questions as sent to `to`, or as not sent when it is null.
   z.object({
@@ -213,6 +230,7 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     from: z.enum(["anthropic", "swarm", "self"]),
     verdict,
     summary: z.string().max(5000),
+    answeredOn: day.nullable().default(null),
   }),
   z.object({
     type: z.literal("save-answer"),
@@ -223,6 +241,7 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     from: z.enum(["anthropic", "swarm", "self"]),
     verdict,
     summary: z.string().max(5000),
+    answeredOn: day.nullable().optional(), // Left out, it stays as it is
   }),
   z.object({type: z.literal("delete-answer"), id: z.uuid()}),
   z.object({type: z.literal("save-sprint"), sprint}),
@@ -250,6 +269,8 @@ export const sriQuestionDraftSchema = z.object({
   thread: z.url({protocol: /^https$/v}).max(2000),
   askedBy: person,
   muse: z.enum(["none", "asked", "done", "failed"]),
+  // The day the message was posted, which is when the question was asked.
+  askedOn: day.nullable().default(null),
 });
 export type SriQuestionDraft = z.infer<typeof sriQuestionDraftSchema>;
 
@@ -265,6 +286,41 @@ export type SriAction = z.infer<typeof sriActionSchema>;
 // The artifacts of a library: its files, without those of answers.
 export function artifactsOf(library: SriLibrary): SriPaper[] {
   return library.papers.filter((paper) => !paper.ofAnswer);
+}
+
+// The day a question was asked: the day it names, or else the day it was
+// written down here. Undefined for an example, of which no day is known.
+export function askedDay(question: SriQuestion): string | undefined {
+  if (question.askedOn !== null) {
+    return question.askedOn;
+  }
+
+  return question.sample ? undefined : toDay(new Date(question.createdAt));
+}
+
+// The same for an answer, which is an example's if its question is one.
+export function answeredDay(
+  answer: SriAnswer,
+  question: SriQuestion | undefined,
+): string | undefined {
+  if (answer.answeredOn !== null) {
+    return answer.answeredOn;
+  }
+
+  return question?.sample ? undefined : toDay(new Date(answer.createdAt));
+}
+
+// Every name the library knows a person by: who asked a question and who
+// works on one, in the order of the alphabet.
+export function knownPeople(library: SriLibrary): string[] {
+  return [
+    ...new Set(
+      library.questions.flatMap((question) => [
+        ...question.people,
+        ...(question.askedBy === "" ? [] : [question.askedBy]),
+      ]),
+    ),
+  ].toSorted((a, b) => a.localeCompare(b));
 }
 
 export function emptyLibrary(): SriLibrary {

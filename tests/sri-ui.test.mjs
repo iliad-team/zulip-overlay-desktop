@@ -925,7 +925,7 @@ test("a question opens to its statement, and has a page with its answer in block
   );
   t.assert.deepStrictEqual(
     $$(".sri-block-label").map((label) => label.textContent),
-    ["Statement", "Covered", "Note", "Abstract"],
+    ["Statement", "Working on it", "Covered", "Note", "Abstract"],
   );
   t.assert.match(
     text(".sri-answer-card .sri-verdict"),
@@ -1037,7 +1037,7 @@ test("a question points at its Zulip thread and goes out in a bundle", async (t)
   t.assert.match(text(".sri-lede"), /Not sent yet · asked by Ada/v);
   t.assert.deepStrictEqual(
     $$(".sri-block-label").map((item) => item.textContent),
-    ["Statement", "Zulip threads"],
+    ["Statement", "Zulip threads", "Working on it"],
   );
 
   // The link opens on the Zulip side, where the conversation is.
@@ -2972,6 +2972,285 @@ test("in the notes Enter starts a point and Backspace takes one away", async (t)
   t.assert.notStrictEqual(heading.querySelector("[data-fold]"), null);
   await leaveNotes();
   t.assert.match(saves().at(-1)[3], /- Second \n- \*\*point\*\*\.\n/v);
+});
+
+test("what is typed into a one-line box stays while the page is drawn afresh", async (t) => {
+  await click('.sri-nav-item[data-go="projects"]');
+  await click('[data-act="new-project"]');
+  fill('dialog [name="title"]', "Kept drafts");
+  await submit("dialog form");
+  t.assert.strictEqual(text(".sri-title"), "Kept drafts");
+  const {id} = store.read().projects.at(-1);
+  const steps = () =>
+    store
+      .read()
+      .projects.find((project) => project.id === id)
+      .tasks.map((task) => task.text);
+
+  // Half a next step is typed, then the notes are clicked into, which
+  // draws the page afresh: the half step is still there.
+  fill(".sri-step-input", "Half a st");
+  await click(".sri-notes-view");
+  t.assert.strictEqual(document.activeElement, $(".sri-notes"));
+  t.assert.strictEqual($(".sri-step-input").value, "Half a st");
+
+  // Typed on from the notes: the notes are saved and shown as text behind
+  // the typing, which keeps the box, what is in it and the caret.
+  fill(".sri-notes", "A note.");
+  const notes = $(".sri-notes");
+  $(".sri-step-input").focus();
+  $(".sri-step-input").setSelectionRange(4, 4);
+  notes.dispatchEvent(
+    new dom.window.FocusEvent("focusout", {
+      bubbles: true,
+      relatedTarget: $(".sri-step-input"),
+    }),
+  );
+  await flush();
+  t.assert.strictEqual($(".sri-notes"), null);
+  t.assert.strictEqual($(".sri-step-input").value, "Half a st");
+  t.assert.strictEqual(document.activeElement, $(".sri-step-input"));
+  t.assert.strictEqual($(".sri-step-input").selectionStart, 4);
+
+  // A question typed beside it is kept as well, each box its own; so are
+  // both on the way to Zulip and back, and to another page and back.
+  fill(".sri-ask-input", "Half a quest");
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await click('.sri-nav-item[data-go="home"]');
+  await click('.sri-nav-item[data-go="projects"]');
+  await click(`[data-act="show-project"][data-id="${id}"]`);
+  t.assert.strictEqual($(".sri-step-input").value, "Half a st");
+  t.assert.strictEqual($(".sri-ask-input").value, "Half a quest");
+  // Another project's boxes are that project's.
+  await click('.sri-nav-item[data-go="projects"]');
+  await click('[data-act="new-project"]');
+  fill('dialog [name="title"]', "Another");
+  await submit("dialog form");
+  t.assert.strictEqual($(".sri-step-input").value, "");
+  await click('[data-act="delete-project"]');
+  await click('[data-act="delete-project"]');
+  await click(`[data-act="show-project"][data-id="${id}"]`);
+
+  // Added, a step leaves its box empty for the next; the question typed
+  // beside it stays.
+  fill(".sri-step-input", "Half a step, finished");
+  await submit('[data-form="add-step"]');
+  t.assert.deepStrictEqual(steps(), ["Half a step, finished"]);
+  t.assert.strictEqual($(".sri-step-input").value, "");
+  t.assert.strictEqual($(".sri-ask-input").value, "Half a quest");
+  await click('.sri-nav-item[data-go="home"]');
+  await click('.sri-nav-item[data-go="projects"]');
+  await click(`[data-act="show-project"][data-id="${id}"]`);
+  t.assert.strictEqual($(".sri-step-input").value, "");
+  fill(".sri-ask-input", "");
+});
+
+test("questions are narrowed to projects and to people, and say who works on them", async (t) => {
+  const project = store
+    .read()
+    .projects.find((one) => one.title === "Kept drafts");
+  await click('.sri-nav-item[data-go="questions"]');
+  await click('.sri-segment[data-id="all"]');
+  const listed = () =>
+    $$(".sri-question-text").map((title) => title.textContent);
+  const chip = (act, name) =>
+    $$(`.sri-chip[data-act="${act}"]`).find((one) =>
+      one.textContent.trim().startsWith(name),
+    );
+  const pressed = (act) =>
+    $$(`.sri-chip[data-act="${act}"][aria-pressed="true"]`).map((one) =>
+      one.textContent.replaceAll(/\s+/gv, " ").trim(),
+    );
+  const everything = listed();
+  t.assert.deepStrictEqual(pressed("in-project"), ["All"]);
+
+  // With the list narrowed to one project, a question posed is posed in
+  // that project.
+  await click(chip("in-project", "Kept drafts"));
+  t.assert.deepStrictEqual(listed(), []);
+  t.assert.match(text(".sri-empty"), /No question is in the projects/v);
+  t.assert.strictEqual(
+    $(".sri-ask-input").placeholder,
+    "Pose a question in Kept drafts",
+  );
+  fill(".sri-ask-input", "Are drafts kept?");
+  await submit('[data-form="ask"]');
+  t.assert.strictEqual(store.read().questions.at(-1).projectId, project.id);
+  t.assert.deepStrictEqual(listed(), ["Are drafts kept?"]);
+  t.assert.match(
+    text(".sri-question .sri-row-meta"),
+    /asked today · Kept drafts$/v,
+  );
+  // The counts beside Open, Sent and Answered are of what is listed.
+  t.assert.match(text('.sri-segment[data-id="all"]'), /All 1/v);
+
+  // Several can be chosen at once; "All" lets them go.
+  await click(chip("in-project", "No project"));
+  t.assert.strictEqual(pressed("in-project").length, 2);
+  t.assert.deepStrictEqual(
+    listed(),
+    store
+      .read()
+      .questions.filter(
+        (one) => one.projectId === null || one.projectId === project.id,
+      )
+      .map((one) => one.text)
+      .toReversed(),
+  );
+  await click(chip("in-project", "All"));
+  t.assert.deepStrictEqual(listed(), ["Are drafts kept?", ...everything]);
+  // Nobody works on any question yet, so there are no people to choose.
+  t.assert.strictEqual(chip("of-person", "All"), undefined);
+
+  // Who works on a question is said on its page, a name at a time. Names
+  // known already are offered: here those of who was in the meetings.
+  await click('.sri-question [data-act="show-question"]');
+  t.assert.strictEqual(text(".sri-title"), "Are drafts kept?");
+  t.assert.strictEqual(
+    $(".sri-person-input").placeholder,
+    "Nobody yet. Add a name",
+  );
+  t.assert.ok(
+    $$("#sri-people-known option")
+      .map((option) => option.value)
+      .includes("Noor"),
+  );
+  fill(".sri-person-input", "Noor");
+  await submit('[data-form="add-person"]');
+  t.assert.strictEqual($(".sri-person-input").value, "");
+  t.assert.strictEqual(document.activeElement, $(".sri-person-input"));
+  fill(".sri-person-input", "Ada Park");
+  await submit('[data-form="add-person"]');
+  t.assert.deepStrictEqual(store.read().questions.at(-1).people, [
+    "Noor",
+    "Ada Park",
+  ]);
+  t.assert.deepStrictEqual(
+    $$(".sri-people-edit .sri-person").map((one) =>
+      one.textContent.replaceAll(/\s+/gv, " ").trim(),
+    ),
+    ["Noor ×", "Ada Park ×"],
+  );
+  // A name on the question is not offered for it again.
+  t.assert.ok(
+    !$$("#sri-people-known option")
+      .map((option) => option.value)
+      .includes("Noor"),
+  );
+  await click('[data-act="drop-person"][data-id="Noor"]');
+  t.assert.deepStrictEqual(store.read().questions.at(-1).people, ["Ada Park"]);
+
+  // In the list the question shows them, and the list is narrowed to a
+  // person's questions as it is to a project's.
+  await click('[data-act="back"]');
+  t.assert.strictEqual(
+    $(".sri-question .sri-people").textContent.trim(),
+    "Ada Park",
+  );
+  await click(chip("of-person", "Ada Park"));
+  t.assert.deepStrictEqual(listed(), ["Are drafts kept?"]);
+  await click(chip("of-person", "All"));
+  t.assert.strictEqual(listed().length, everything.length + 1);
+
+  // A project that is deleted while chosen narrows nothing any more.
+  await click(chip("in-project", "Kept drafts"));
+  store.act({type: "delete-project", id: project.id});
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await click('.sri-nav-item[data-go="questions"]');
+  t.assert.strictEqual(listed().length, everything.length + 1);
+});
+
+test("a question and an answer name their day, and the examples name none", async (t) => {
+  const day = (back) => toDay(addDays(new Date(), -back));
+  // The examples a new library starts with: nobody knows when they were
+  // asked or answered, so they say that they are examples and name no day.
+  const before = store.read().questions.length;
+  store.seedSamples();
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await click('.sri-nav-item[data-go="questions"]');
+  await click('.sri-segment[data-id="all"]');
+  const metas = () =>
+    $$(".sri-question .sri-row-meta").map((meta) =>
+      meta.textContent.replaceAll(/\s+/gv, " ").trim(),
+    );
+  t.assert.strictEqual(metas().length, before + 3);
+  t.assert.deepStrictEqual(metas().slice(0, 3), [
+    "Example · Answered by Anthropic · asked by Claude",
+    "Example · Answered by Anthropic · asked by Muse (bot)",
+    "Example · Answered by Anthropic · asked by Muse (bot)",
+  ]);
+  await click('.sri-question [data-act="show-question"]');
+  t.assert.match(
+    text(".sri-answer-card .sri-row-meta"),
+    /^ ?Anthropic · unverified model output/v,
+  );
+  // Nor are they among what was touched last.
+  await click('.sri-nav-item[data-go="home"]');
+  t.assert.doesNotMatch(text(".sri-main"), /Goal-directed search/v);
+
+  // A question is asked on the day it is written down, until another day
+  // is said: its dialog has the day to change.
+  await click('.sri-nav-item[data-go="questions"]');
+  const mine = $$(".sri-question").find((one) =>
+    one.textContent.includes("Are drafts kept?"),
+  );
+  await click(mine.querySelector('[data-act="show-question"]'));
+  t.assert.match(text(".sri-lede"), /Not sent yet · asked today/v);
+  await click('[data-act="edit-question"]');
+  t.assert.strictEqual($('dialog [name="askedOn"]').value, day(0));
+  fill('dialog [name="askedOn"]', day(12));
+  await submit("dialog form");
+  t.assert.strictEqual(
+    store.read().questions.find((one) => one.text === "Are drafts kept?")
+      .askedOn,
+    day(12),
+  );
+  t.assert.match(text(".sri-lede"), /Not sent yet · asked 12 days ago/v);
+
+  // An answer is taken to be given the day it is posted, and may say
+  // another day.
+  await click('[data-act="write-answer"]');
+  t.assert.strictEqual($('dialog [name="answeredOn"]').value, day(0));
+  fill('dialog [name="text"]', "They are.");
+  fill('dialog [name="answeredOn"]', day(3));
+  await submit("dialog form");
+  t.assert.strictEqual(store.read().answers.at(-1).answeredOn, day(3));
+  t.assert.match(
+    text(".sri-answer-card .sri-row-meta"),
+    /Written here · 3 days ago/v,
+  );
+  t.assert.match(
+    text(".sri-lede"),
+    /^Answered here 3 days ago · asked 12 days ago/v,
+  );
+  await click('[data-act="edit-answer"]');
+  t.assert.strictEqual($('dialog [name="answeredOn"]').value, day(3));
+  await click("dialog [data-cancel]");
+
+  // A question made from a Zulip message is asked the day the message was
+  // posted.
+  heard["sri-draft-question"](
+    {},
+    {
+      draft: "200-1",
+      text: "Was this asked a month ago?",
+      detail: "",
+      thread:
+        "https://alignment-theory.zulipchat.com/#narrow/channel/30/topic/plans/near/200",
+      askedBy: "Bob",
+      muse: "none",
+      askedOn: day(40),
+    },
+  );
+  await flush();
+  t.assert.strictEqual($('dialog [name="askedOn"]').value, day(40));
+  await submit("dialog form");
+  t.assert.strictEqual(store.read().questions.at(-1).askedOn, day(40));
+  t.assert.doesNotMatch(metas()[0], /asked by Bob today/v);
+  t.assert.match(metas()[0], /^Not sent yet · asked by Bob \S/v);
 });
 
 test("Zulip comes back as it was", async (t) => {

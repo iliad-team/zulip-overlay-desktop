@@ -23,9 +23,12 @@ import {
   type SriProject,
   type SriQuestionDraft,
   type SriSchedule,
+  answeredDay,
   artifactsOf,
+  askedDay,
   emptyLibrary,
   eventText,
+  knownPeople,
   parseThreads,
   sprintStatus,
   sriDestinations,
@@ -52,6 +55,7 @@ import {
   plural,
   questionState,
   readBrief,
+  soleProject,
   summaryMarkdown,
 } from "./sri-views.ts";
 
@@ -89,6 +93,12 @@ type Values = Record<string, string>;
 function field(data: FormData, name: string): string {
   const value = data.get(name);
   return typeof value === "string" ? value.trim() : "";
+}
+
+// A day chosen in a form, or null if the box was left empty.
+function dayField(data: FormData, name: string): string | null {
+  const value = field(data, name);
+  return /^\d{4}-\d{2}-\d{2}$/v.test(value) ? value : null;
 }
 
 // Who gave an answer and how far it gets, as chosen in a form.
@@ -141,6 +151,14 @@ export class SriWorkspace {
   private projectId: string | undefined;
   private filter: Filter = "all";
   private verdict: View["verdict"] = "all";
+  // The projects ("none": no project) and the people the list of questions
+  // is narrowed to; nothing chosen shows all.
+  private readonly inProjects = new Set<string>();
+  private readonly ofPeople = new Set<string>();
+  // What is typed into the page's one-line boxes (a next step, a question,
+  // a name) and not yet added, by the box's data-draft: the page is drawn
+  // afresh for many reasons, and none of them may empty a box.
+  private readonly drafts = new Map<string, string>();
   // The question being made from a Zulip message: its dialog, and what its
   // fields were given, so that only untouched ones are filled in again.
   private drafting:
@@ -458,6 +476,25 @@ export class SriWorkspace {
       this.filter = filters.find(([name]) => name === id)?.[0] ?? "all";
       this.render();
     },
+    // A project or a person is chosen or let go; "All" lets all of them go.
+    "in-project": (id) => {
+      this.choose(this.inProjects, id);
+    },
+    "of-person": (id) => {
+      this.choose(this.ofPeople, id);
+    },
+    "drop-person": (name) => {
+      const question = this.library.questions.find(
+        (item) => item.id === this.questionId,
+      );
+      if (question) {
+        void this.send({
+          type: "question-people",
+          id: question.id,
+          people: question.people.filter((one) => one !== name),
+        });
+      }
+    },
     "show-question": (id) => {
       this.navigate("question", id);
     },
@@ -602,12 +639,38 @@ export class SriWorkspace {
     this.library = await ipcRenderer.invoke("sri-action", action);
   }
 
-  private async send(action: SriAction, message = ""): Promise<boolean> {
+  // `form` is the one-line form the change was typed into: once the change
+  // is made, what was typed has been used, and its box starts empty again.
+  private async send(
+    action: SriAction,
+    message = "",
+    form?: HTMLFormElement,
+  ): Promise<boolean> {
     return this.run(async () => {
       await this.apply(action);
+      this.used(form);
       this.changed();
       this.notify(message);
     });
+  }
+
+  // The page may have been drawn afresh since the form was sent, so the box
+  // is emptied wherever it stands now.
+  private used(form: HTMLFormElement | undefined): void {
+    const name =
+      form?.querySelector<HTMLElement>("[data-draft]")?.dataset.draft;
+    if (name === undefined) {
+      return;
+    }
+
+    this.drafts.delete(name);
+    for (const box of this.main.querySelectorAll<HTMLInputElement>(
+      "input[data-draft]",
+    )) {
+      if (box.dataset.draft === name) {
+        box.value = "";
+      }
+    }
   }
 
   private changed(): void {
@@ -2037,7 +2100,7 @@ export class SriWorkspace {
 
     switch (form.dataset.form) {
       case "ask": {
-        void this.ask(text);
+        void this.ask(text, form);
         break;
       }
 
@@ -2047,14 +2110,40 @@ export class SriWorkspace {
       }
 
       case "add-step": {
-        void this.saveProject(this.projectId, (project) => ({
-          tasks: [
-            ...project.tasks,
-            {id: crypto.randomUUID(), text, done: false},
-          ],
-        })).then(() => {
+        void this.saveProject(
+          this.projectId,
+          (project) => ({
+            tasks: [
+              ...project.tasks,
+              {id: crypto.randomUUID(), text, done: false},
+            ],
+          }),
+          true,
+          form,
+        ).then(() => {
           this.main.querySelector<HTMLElement>(".sri-step-input")?.focus();
         });
+        break;
+      }
+
+      case "add-person": {
+        const question = this.library.questions.find(
+          (item) => item.id === this.questionId,
+        );
+        if (question) {
+          void this.send(
+            {
+              type: "question-people",
+              id: question.id,
+              people: [...question.people, text],
+            },
+            "",
+            form,
+          ).then(() => {
+            this.main.querySelector<HTMLElement>(".sri-person-input")?.focus();
+          });
+        }
+
         break;
       }
 
@@ -2065,18 +2154,46 @@ export class SriWorkspace {
   }
 
   // Asked from the Questions panel, a project page, or the command line.
-  private async ask(text: string): Promise<void> {
-    const projectId = this.page === "project" ? (this.projectId ?? null) : null;
+  // On a project's page the question is that project's, and so it is when
+  // the list of questions is narrowed to one project.
+  private async ask(text: string, form?: HTMLFormElement): Promise<void> {
+    const projectId =
+      this.page === "project"
+        ? (this.projectId ?? null)
+        : this.page === "questions"
+          ? (soleProject(this.view())?.id ?? null)
+          : null;
     if (this.page !== "project") {
       this.page = "questions";
       this.showNewQuestions();
     }
 
     await this.send(
-      {type: "ask", text, detail: "", projectId, askedBy: "", threads: []},
+      {
+        type: "ask",
+        text,
+        detail: "",
+        projectId,
+        askedBy: "",
+        threads: [],
+        askedOn: null,
+      },
       "Question added.",
+      form,
     );
     this.main.querySelector<HTMLElement>(".sri-ask-input")?.focus();
+  }
+
+  // Chooses `id` among what a list is narrowed to, or lets it go if it was
+  // chosen; "" lets everything go.
+  private choose(chosen: Set<string>, id: string): void {
+    if (id === "") {
+      chosen.clear();
+    } else if (!chosen.delete(id)) {
+      chosen.add(id);
+    }
+
+    this.render();
   }
 
   // A question just added is neither sent nor answered: list those that
@@ -2132,6 +2249,7 @@ export class SriWorkspace {
     id: string | undefined,
     change: (project: SriProject) => Partial<SriProject>,
     redraw = true,
+    form?: HTMLFormElement,
   ): Promise<boolean> {
     return this.run(async () => {
       const project = this.library.projects.find((item) => item.id === id);
@@ -2152,6 +2270,7 @@ export class SriWorkspace {
         notes: next.notes,
         tasks: next.tasks,
       });
+      this.used(form);
       if (redraw) {
         this.changed();
       }
@@ -2208,6 +2327,50 @@ export class SriWorkspace {
       : undefined;
   }
 
+  // What stands in the page's one-line boxes is remembered before the page
+  // is drawn afresh and put back after, wherever the same box is shown
+  // again; the box being typed into also gets the caret back where it was.
+  private keepDrafts():
+    {draft: string; start: number | null; end: number | null} | undefined {
+    for (const box of this.main.querySelectorAll<HTMLInputElement>(
+      "input[data-draft]",
+    )) {
+      const name = box.dataset.draft ?? "";
+      if (box.value === "") {
+        this.drafts.delete(name);
+      } else {
+        this.drafts.set(name, box.value);
+      }
+    }
+
+    const active = document.activeElement;
+    return active instanceof HTMLInputElement &&
+      active.dataset.draft !== undefined &&
+      this.main.contains(active)
+      ? {
+          draft: active.dataset.draft,
+          start: active.selectionStart,
+          end: active.selectionEnd,
+        }
+      : undefined;
+  }
+
+  private putDrafts(
+    typing:
+      {draft: string; start: number | null; end: number | null} | undefined,
+  ): void {
+    for (const box of this.main.querySelectorAll<HTMLInputElement>(
+      "input[data-draft]",
+    )) {
+      const name = box.dataset.draft ?? "";
+      box.value = this.drafts.get(name) ?? "";
+      if (typing?.draft === name) {
+        box.focus();
+        box.setSelectionRange(typing.start, typing.end);
+      }
+    }
+  }
+
   private putSearch(
     caret: {start: number | null; end: number | null} | undefined,
   ): void {
@@ -2228,8 +2391,10 @@ export class SriWorkspace {
 
     const view = this.view();
     const searching = this.searchCaret();
+    const typing = this.keepDrafts();
     this.main.innerHTML = panels[this.page](view).html;
     this.putSearch(searching);
+    this.putDrafts(typing);
     const summary = this.main.querySelector<HTMLElement>("[data-summary]");
     if (summary && this.summaryTyped?.id !== summary.dataset.summary) {
       this.summaryShown = summaryMarkdown(summary);
@@ -2321,12 +2486,28 @@ export class SriWorkspace {
     }
   }
 
+  // Every name to offer when one is typed: those the library has, and who
+  // was in the meetings kept on this computer.
+  private knownPeople(): string[] {
+    return [
+      ...new Set([
+        ...knownPeople(this.library),
+        ...(this.meetings?.state === "ready"
+          ? this.meetings.meetings.flatMap((meeting) => meeting.participants)
+          : []),
+      ]),
+    ].toSorted((a, b) => a.localeCompare(b));
+  }
+
   private view(): View {
     const typed = this.summaryTyped;
     return {
       library: this.library,
       projectId: this.projectId,
       filter: this.filter,
+      inProjects: this.inProjects,
+      ofPeople: this.ofPeople,
+      people: this.knownPeople(),
       verdict: this.verdict,
       expanded: this.expanded,
       questionId: this.questionId,
@@ -2804,18 +2985,27 @@ export class SriWorkspace {
             >Asked by <input class="sri-input" name="askedBy" maxlength="120"
           /></label>
           <label class="sri-field"
-            >Project
-            <select class="sri-select" name="projectId">
-              ${this.projectOptions()}
-            </select>
-          </label>
+            >Asked on
+            <input
+              class="sri-input"
+              name="askedOn"
+              type="date"
+              max="9999-12-31"
+          /></label>
         </div>
+        <label class="sri-field"
+          >Project
+          <select class="sri-select" name="projectId">
+            ${this.projectOptions()}
+          </select>
+        </label>
       `,
       values: {
         text: question.text,
         detail: question.detail,
         threads: question.threads.join("\n"),
         askedBy: question.askedBy,
+        askedOn: askedDay(question) ?? "",
         projectId: question.projectId ?? "",
       },
       onSubmit: async (data) => {
@@ -2834,6 +3024,7 @@ export class SriWorkspace {
           projectId: projectId === "" ? null : projectId,
           askedBy: field(data, "askedBy"),
           threads,
+          askedOn: dayField(data, "askedOn"),
         });
       },
     });
@@ -2891,6 +3082,14 @@ export class SriWorkspace {
             </select>
           </label>
         </div>
+        <label class="sri-field sri-field-day"
+          >Answered on
+          <input
+            class="sri-input"
+            name="answeredOn"
+            type="date"
+            max="9999-12-31"
+        /></label>
         <div class="sri-field">
           File that holds it in full
           <div class="sri-attach">
@@ -2914,6 +3113,10 @@ export class SriWorkspace {
         from: answer?.from ?? question.sentTo ?? "self",
         verdict: answer?.verdict ?? "",
         paperId: answer?.paperId ?? "",
+        // A new answer is taken to be given today, until another day is said.
+        answeredOn: answer
+          ? (answeredDay(answer, question) ?? "")
+          : toDay(new Date()),
       },
       onSubmit: async (data) => {
         const paperId = field(data, "paperId");
@@ -2923,6 +3126,7 @@ export class SriWorkspace {
           title: field(data, "title"),
           summary: field(data, "summary"),
           ...answerSource(data),
+          answeredOn: dayField(data, "answeredOn"),
         };
         await this.apply(
           answer
@@ -3202,18 +3406,28 @@ export class SriWorkspace {
             >Asked by <input class="sri-input" name="askedBy" maxlength="120"
           /></label>
           <label class="sri-field"
-            >Project
-            <select class="sri-select" name="projectId">
-              ${this.projectOptions()}
-            </select>
-          </label>
+            >Asked on
+            <input
+              class="sri-input"
+              name="askedOn"
+              type="date"
+              max="9999-12-31"
+          /></label>
         </div>
+        <label class="sri-field"
+          >Project
+          <select class="sri-select" name="projectId">
+            ${this.projectOptions()}
+          </select>
+        </label>
       `,
+      // Asked on the day the message was posted, where Zulip said it.
       values: {
         text: draft.text,
         detail: draft.detail,
         thread: draft.thread,
         askedBy: draft.askedBy,
+        askedOn: draft.askedOn ?? toDay(new Date()),
         projectId: "",
       },
       onSubmit: async (data) => {
@@ -3225,6 +3439,7 @@ export class SriWorkspace {
           projectId: projectId === "" ? null : projectId,
           askedBy: field(data, "askedBy"),
           threads: parseThreads(draft.thread),
+          askedOn: dayField(data, "askedOn"),
         });
         this.showNewQuestions();
         this.notify("Question added.");

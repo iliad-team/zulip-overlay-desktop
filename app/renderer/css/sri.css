@@ -1250,6 +1250,79 @@ body {
   font-weight: 650;
 }
 
+/* Choices that narrow the list of questions: by project, by person. */
+.sri-narrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.sri-chip {
+  padding: 1px 12px;
+  border: 1px solid transparent;
+  border-radius: 99px;
+  background: var(--sri-hover);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sri-chip[aria-pressed="true"] {
+  border-color: currentcolor;
+  font-weight: 650;
+}
+
+.sri-narrow-label {
+  min-width: 62px;
+  color: var(--sri-muted);
+  font-size: 12px;
+}
+
+/* Who is working on a question: each name a small tag. */
+.sri-people {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.sri-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 9px;
+  border: 1px solid var(--sri-line-strong);
+  border-radius: 99px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.sri-person-drop {
+  margin-right: -5px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--sri-muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.sri-person-drop:hover {
+  color: var(--sri-danger);
+}
+
+.sri-person-form {
+  margin: 0;
+}
+
+.sri-person-input {
+  width: 200px;
+  height: 24px;
+  font-size: 12px;
+}
+
 .sri-entry-meta {
   display: flex;
   flex-wrap: wrap;

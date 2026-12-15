@@ -5,14 +5,18 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  answeredDay,
   artifactsOf,
+  askedDay,
   eventText,
   eventWhen,
+  knownPeople,
   linksIn,
   parseThreads,
   splitAtLinks,
   sprintStatus,
   threadLabel,
+  toDay,
   upcomingEvents,
 } from "../app/common/sri.ts";
 import {SriStore} from "../app/main/sri-store.ts";
@@ -819,7 +823,21 @@ test("sample questions and their answers are added once", async (t) => {
     "Saddle to saddle TTN",
   );
   t.assert.match(seeded.answers[2].summary, /^Covered: .+\nMethod: /v);
-  t.assert.strictEqual(seeded.sampleRound, 2);
+  t.assert.strictEqual(seeded.sampleRound, 3);
+  // They are examples: nobody knows when they were asked or answered, so
+  // they name no day.
+  t.assert.deepStrictEqual(
+    seeded.questions.map((question) => [question.sample, askedDay(question)]),
+    [
+      [true, undefined],
+      [true, undefined],
+      [true, undefined],
+    ],
+  );
+  t.assert.strictEqual(
+    answeredDay(seeded.answers[0], seeded.questions[0]),
+    undefined,
+  );
 
   // A library seeded before answers had key points is given them, once,
   // and only where none have been written since.
@@ -831,12 +849,135 @@ test("sample questions and their answers are added once", async (t) => {
     path.join(store.directory, "library.json"),
     JSON.stringify(older),
   );
+  // One seeded when the examples were stamped with the day of seeding, as
+  // if asked and answered then, has them marked as examples; a question of
+  // the person's own is left as it is.
+  for (const question of older.questions) {
+    question.sample = false;
+  }
+
+  older.questions.push({
+    ...older.questions[0],
+    id: crypto.randomUUID(),
+    text: "A question of my own",
+  });
+  await fs.writeFile(
+    path.join(store.directory, "library.json"),
+    JSON.stringify(older),
+  );
   const upgraded = store.seedSamples();
   t.assert.match(upgraded.answers[0].summary, /^Covered: /v);
   t.assert.strictEqual(upgraded.answers[1].summary, "Mine: kept.");
-  t.assert.strictEqual(upgraded.questions.length, 3);
+  t.assert.strictEqual(upgraded.questions.length, 4);
+  t.assert.deepStrictEqual(
+    upgraded.questions.map((question) => question.sample),
+    [true, true, true, false],
+  );
+  t.assert.strictEqual(
+    askedDay(upgraded.questions[3]),
+    toDay(new Date(upgraded.questions[3].createdAt)),
+  );
 
   // Deleted samples do not come back.
   store.act({type: "delete-question", id: seeded.questions[0].id});
-  t.assert.strictEqual(store.seedSamples().questions.length, 2);
+  t.assert.strictEqual(store.seedSamples().questions.length, 3);
+});
+
+test("a question names the day it was asked and who is working on it", async (t) => {
+  const {store} = await fixture(t);
+  // Asked some days before it is written down here, as one made from a
+  // Zulip message is.
+  const [question] = store.act({
+    type: "ask",
+    text: "Does the bound hold?",
+    detail: "",
+    projectId: null,
+    askedOn: "2026-11-02",
+  }).questions;
+  t.assert.strictEqual(askedDay(question), "2026-11-02");
+  t.assert.deepStrictEqual(question.people, []);
+
+  // A change that says nothing of the day leaves it; one that names a day
+  // or none changes it.
+  const saved = {
+    type: "save-question",
+    id: question.id,
+    text: question.text,
+    detail: "For every n.",
+    projectId: null,
+    askedBy: "Ada",
+    threads: [],
+  };
+  t.assert.strictEqual(store.act(saved).questions[0].askedOn, "2026-11-02");
+  const today = toDay(new Date());
+  t.assert.strictEqual(
+    askedDay(store.act({...saved, askedOn: null}).questions[0]),
+    today,
+  );
+  t.assert.throws(() => store.act({...saved, askedOn: "last week"}), Error);
+
+  // An answer too may have been given before it is posted here.
+  const answer = {
+    type: "answer",
+    questionId: question.id,
+    text: "It does.",
+    paperId: null,
+    title: "",
+    from: "anthropic",
+    verdict: null,
+    summary: "",
+  };
+  store.act(answer);
+  const [posted, earlier] = store.act({
+    ...answer,
+    answeredOn: "2026-11-20",
+  }).answers;
+  t.assert.strictEqual(answeredDay(posted, question), today);
+  t.assert.strictEqual(answeredDay(earlier, question), "2026-11-20");
+
+  // People are names, each once whatever its case, in the order given.
+  const tagged = store.act({
+    type: "question-people",
+    id: question.id,
+    people: ["Noor", "Ada Park", "noor"],
+  });
+  t.assert.deepStrictEqual(tagged.questions[0].people, ["Noor", "Ada Park"]);
+  t.assert.deepStrictEqual(knownPeople(tagged), ["Ada", "Ada Park", "Noor"]);
+  // Editing the question leaves them alone.
+  t.assert.deepStrictEqual(store.act(saved).questions[0].people, [
+    "Noor",
+    "Ada Park",
+  ]);
+  t.assert.throws(
+    () => store.act({type: "question-people", id: question.id, people: [""]}),
+    Error,
+  );
+  t.assert.deepStrictEqual(
+    store.act({type: "question-people", id: question.id, people: []})
+      .questions[0].people,
+    [],
+  );
+
+  // A library written before any of this still loads.
+  const older = store.read();
+  for (const item of older.questions) {
+    delete item.askedOn;
+    delete item.people;
+    delete item.sample;
+  }
+
+  for (const item of older.answers) {
+    delete item.answeredOn;
+  }
+
+  await fs.writeFile(
+    path.join(store.directory, "library.json"),
+    JSON.stringify(older),
+  );
+  const [read] = store.read().questions;
+  t.assert.deepStrictEqual(
+    [read.askedOn, read.people, read.sample],
+    [null, [], false],
+  );
+  t.assert.strictEqual(store.read().answers[0].answeredOn, null);
 });

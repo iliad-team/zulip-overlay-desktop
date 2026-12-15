@@ -167,7 +167,10 @@ export class SriStore {
 
   // A library that has never had them gets the sample questions, each sent
   // to Anthropic and answered, so both panels have something to show. One
-  // that got them before their answers had key points is given those, once.
+  // that got them before their answers had key points is given those, once;
+  // and one that got them stamped with the day it was seeded, as if they
+  // had been asked and answered that day, has them marked as the examples
+  // they are, which show no day.
   seedSamples(): SriLibrary {
     const library = this.read();
     if (library.sampled && library.sampleRound >= sampleRound) {
@@ -185,6 +188,16 @@ export class SriStore {
           earlier.summary = sample.answer.summary;
         }
 
+        const asked = library.questions.find(
+          (question) =>
+            question.id === earlier?.questionId &&
+            question.text === sample.question.text &&
+            question.askedBy === sample.question.askedBy,
+        );
+        if (asked) {
+          asked.sample = true;
+        }
+
         continue;
       }
 
@@ -196,6 +209,9 @@ export class SriStore {
         createdAt: now,
         sentTo: "anthropic",
         sentAt: now,
+        askedOn: null,
+        people: [],
+        sample: true,
       });
       library.answers.push({
         ...sample.answer,
@@ -204,6 +220,7 @@ export class SriStore {
         paperId: null,
         createdAt: now,
         from: "anthropic",
+        answeredOn: null,
       });
     }
 
@@ -452,6 +469,9 @@ export class SriStore {
           threads: action.threads,
           sentTo: null,
           sentAt: null,
+          askedOn: action.askedOn,
+          people: [],
+          sample: false,
         });
         break;
       }
@@ -464,7 +484,19 @@ export class SriStore {
           projectId: action.projectId,
           askedBy: action.askedBy,
           threads: action.threads,
+          ...(action.askedOn !== undefined && {askedOn: action.askedOn}),
         });
+        break;
+      }
+
+      // Each name once, whatever its case, as it was first written.
+      case "question-people": {
+        const seen = new Set<string>();
+        find(library.questions, action.id, "Question").people =
+          action.people.filter((name) => {
+            const key = name.toLowerCase();
+            return !seen.has(key) && Boolean(seen.add(key));
+          });
         break;
       }
 
@@ -501,6 +533,7 @@ export class SriStore {
           from: action.from,
           verdict: action.verdict,
           summary: action.summary,
+          answeredOn: action.answeredOn,
         });
         break;
       }
@@ -514,6 +547,9 @@ export class SriStore {
           from: action.from,
           verdict: action.verdict,
           summary: action.summary,
+          ...(action.answeredOn !== undefined && {
+            answeredOn: action.answeredOn,
+          }),
         });
         break;
       }

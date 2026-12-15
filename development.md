@@ -102,6 +102,26 @@ it is kept).
   to our swarm, and sent until an answer is posted. **Bundle open
   questions** copies the chosen questions as text and marks them sent; SRI
   itself sends nothing.
+- **Which questions are listed** is also narrowed by project and by person:
+  under the box that poses a question stand the projects, each with how
+  many questions it holds, and "No project"; any number can be chosen at
+  once, and "All" lets them go (`narrowed` in `sri-views.ts`). The people
+  who work on some question stand under them in the same way. The counts
+  beside Open, Sent and Answered are of what is listed. With exactly one
+  project chosen, a question posed there is posed in that project
+  (`soleProject`). A project deleted while chosen narrows nothing.
+- **Who works on a question** is said on its page, under "Working on it":
+  names, added one at a time and taken off with the mark beside each
+  (`question-people`; each name once, whatever its case). They are names
+  and nothing more: the library is this computer's, so nobody else sees
+  them and nobody is told. Names already in the library and those of who
+  was in the meetings kept here are offered while one is typed
+  (`knownPeople`). In the list a question shows its people as small tags.
+- **Days.** A question is asked on the day it is written down here, and an
+  answer given on the day it is posted, unless another day is said: both
+  dialogs have the day to change (`askedOn`, `answeredOn`; `askedDay` and
+  `answeredDay` in `app/common/sri.ts` say which day counts). A question
+  made from a Zulip message is asked on the day the message was posted.
 - A question can be made **from a Zulip message**: "→ SRI question" in the
   message's ⋯ menu (overlay feature F8, desktop app only) hands the message
   to SRI, which comes up with a dialog holding the question to look over:
@@ -123,6 +143,11 @@ it is kept).
   answer named an artifact are put right by `SriStore.adoptAnswerFiles`. Among the answered questions the list counts
   the verdicts, and a count narrows the list to that verdict. A new library
   starts with three sample pairs from the list (`app/main/sri-samples.ts`).
+  They are marked as examples (`sample`), say "Example" where they are
+  listed, name no day, since nobody knows when they were asked or answered,
+  and are not among what the overview lists as touched last. Libraries
+  that got them stamped with the day they were added have them marked
+  when next read (`SriStore.seedSamples`).
 - An answer a model wrote (from Anthropic or the swarm) stands on a peach
   ground with a peach edge, and "unverified model output" and the answerer's
   name in the list are set in the same tone; an answer written here keeps
@@ -312,6 +337,13 @@ it is kept).
   PDF cannot find words, and the bar says so.
 - **My projects** group artifacts, next steps, questions and notes. Notes are
   saved as they are typed.
+- **One-line boxes keep what is typed into them** (a next step, a question,
+  a name): the page is drawn afresh for many reasons, such as a click into
+  the notes, notes being saved, or coming back from the Zulip side, and
+  none of them empties a box. Each box has a name (`data-draft`); what
+  stands in it is remembered before the page is drawn and put back after,
+  with the caret where it was (`keepDrafts`, `putDrafts` in `sri.ts`), and
+  is let go once it has been added.
 - **My artifacts** holds papers, notes, data and figures (PDF, Markdown,
   text, TeX, notebooks, CSV, JSON, PNG, JPEG), uploaded or dropped on the
   page. SRI keeps its own copy, so the original can be moved or deleted.

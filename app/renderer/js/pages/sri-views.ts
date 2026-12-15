@@ -15,8 +15,11 @@ import {
   type SriMeetingTranscript,
   type SriMeetings,
   type SriPaper,
+  type SriProject,
   type SriQuestion,
+  answeredDay,
   artifactsOf,
+  askedDay,
   daysBetween,
   eventWhen,
   meetingsSetUp,
@@ -38,6 +41,12 @@ export type View = {
   library: SriLibrary;
   projectId: string | undefined; // The project whose page is open
   filter: Filter; // Which questions the list shows
+  // The projects whose questions the list shows, "none" standing for the
+  // questions in no project; all of them if none is chosen.
+  inProjects: ReadonlySet<string>;
+  // The people whose questions it shows; everyone's if none is chosen.
+  ofPeople: ReadonlySet<string>;
+  people: string[]; // Every name known, to offer when one is typed
   // Among the answered ones, those whose answer has this verdict.
   verdict: "all" | keyof typeof sriVerdicts;
   expanded: ReadonlySet<string>; // Questions shown open in a list
@@ -133,8 +142,14 @@ function shortDay(day: string): string {
 
 // "today", "3 days ago", or the date once that is over a month back.
 function ago(iso: string): string {
-  const date = new Date(iso);
-  const days = daysBetween(toDay(date), toDay(new Date()));
+  return agoDay(toDay(new Date(iso)));
+}
+
+// The same of a calendar day.
+function agoDay(day: string): string {
+  const [year, month, dayOfMonth] = day.split("-").map(Number);
+  const date = new Date(year!, month! - 1, dayOfMonth);
+  const days = daysBetween(day, toDay(new Date()));
   if (days <= 0) {
     return "today";
   }
@@ -234,6 +249,9 @@ function homePanel(view: View): Html {
       go: "projects",
     },
   ].filter((item) => item.count > 0);
+  const examples = new Set(
+    questions.filter((item) => item.sample).map((item) => item.id),
+  );
   const recent = [
     ...papers.map((item) => ({
       kind: "Artifact",
@@ -249,20 +267,25 @@ function homePanel(view: View): Html {
       act: "show-project",
       id: item.id,
     })),
-    ...questions.map((item) => ({
-      kind: "Question",
-      title: item.text,
-      when: item.createdAt,
-      act: "show-question",
-      id: item.id,
-    })),
-    ...answers.map((item) => ({
-      kind: "Answer",
-      title: item.text,
-      when: item.createdAt,
-      act: "show-question",
-      id: item.questionId,
-    })),
+    // The examples a library starts with were not touched by anyone.
+    ...questions
+      .filter((item) => !item.sample)
+      .map((item) => ({
+        kind: "Question",
+        title: item.text,
+        when: item.createdAt,
+        act: "show-question",
+        id: item.id,
+      })),
+    ...answers
+      .filter((item) => !examples.has(item.questionId))
+      .map((item) => ({
+        kind: "Answer",
+        title: item.text,
+        when: item.createdAt,
+        act: "show-question",
+        id: item.questionId,
+      })),
   ]
     .toSorted((a, b) => b.when.localeCompare(a.when))
     .slice(0, 5);
@@ -851,6 +874,7 @@ function projectPanel(view: View): Html {
             maxlength="240"
             placeholder="Add a next step"
             aria-label="New next step"
+            data-draft="step-${project.id}"
             required
           />
           <button class="sri-button">Add</button>
@@ -924,13 +948,15 @@ function projectPanel(view: View): Html {
       <div class="sri-section-head">
         <h2 class="sri-heading">Questions</h2>
       </div>
-      ${askForm("Ask a question about this project")}
+      ${askForm("Ask a question about this project", `ask-${project.id}`)}
       ${join(questions.toReversed().map((item) => questionItem(view, item)))}
     </section>
   `;
 }
 
-function askForm(placeholder: string): Html {
+// `draft` names what is typed into it, so that it is kept while the page
+// is drawn afresh (see SriWorkspace.render).
+function askForm(placeholder: string, draft: string): Html {
   return html`<form class="sri-inline-form" data-form="ask">
     <input
       class="sri-input sri-ask-input"
@@ -938,6 +964,7 @@ function askForm(placeholder: string): Html {
       maxlength="500"
       placeholder="${placeholder}"
       aria-label="New question"
+      data-draft="${draft}"
       required
     />
     <button class="sri-button sri-primary">Ask</button>
@@ -969,7 +996,13 @@ function verdictPill(answer: SriAnswer | undefined): Html {
 function answerCard(view: View, answer: SriAnswer): Html {
   const paper = view.library.papers.find((item) => item.id === answer.paperId);
   const model = answer.from !== "self";
-  const by = `${answerers[answer.from]} · ${ago(answer.createdAt)}`;
+  const given = answeredDay(
+    answer,
+    view.library.questions.find((item) => item.id === answer.questionId),
+  );
+  const by = [answerers[answer.from], given === undefined ? "" : agoDay(given)]
+    .filter(Boolean)
+    .join(" · ");
   const points = answer.summary
     .split("\n")
     .map((line) => line.trim())
@@ -1062,31 +1095,59 @@ function questionStatus(view: View, question: SriQuestion): Html {
       latest.from === "self"
         ? html`here`
         : html`by <span class="sri-origin">${answerers[latest.from]}</span>`;
+    const given = answeredDay(latest, question);
     return html`${
       answers.length === 1 ? "Answered" : `${answers.length} answers, latest`
     }
-    ${who} ${ago(latest.createdAt)}`;
+    ${who} ${given === undefined ? "" : agoDay(given)}`;
   }
 
+  // When an example was sent is not known.
   return html`${
     question.sentTo === null
       ? "Not sent yet"
-      : `Sent to ${sriDestinations[question.sentTo]} ${ago(
-          question.sentAt ?? question.createdAt,
-        )}`
+      : `Sent to ${sriDestinations[question.sentTo]}${
+          question.sample
+            ? ""
+            : ` ${ago(question.sentAt ?? question.createdAt)}`
+        }`
   }`;
 }
 
+// Where a question stands, who asked it and when, and its project. An
+// example says that it is one, in place of the days nobody knows.
 function questionMeta(view: View, question: SriQuestion): Html {
-  return html`${questionStatus(view, question)} ·
+  const asked = askedDay(question);
+  return html`${question.sample ? "Example · " : ""}${questionStatus(
+    view,
+    question,
+  )}
+  ·
   ${[
-    `asked ${question.askedBy === "" ? "" : `by ${question.askedBy} `}${ago(
-      question.createdAt,
-    )}`,
+    [
+      "asked",
+      question.askedBy === "" ? "" : `by ${question.askedBy}`,
+      asked === undefined ? "" : agoDay(asked),
+    ]
+      .filter(Boolean)
+      .join(" "),
     projectName(view, question.projectId),
   ]
     .filter(Boolean)
     .join(" · ")}`;
+}
+
+// Who is working on a question, each name a small tag.
+function peopleTags(question: SriQuestion): Html {
+  return question.people.length === 0
+    ? none
+    : html`<span class="sri-people" aria-label="Working on it"
+        >${join(
+          question.people.map(
+            (name) => html`<span class="sri-person">${name}</span>`,
+          ),
+        )}</span
+      >`;
 }
 
 export function choices(
@@ -1120,7 +1181,7 @@ function questionItem(view: View, question: SriQuestion): Html {
       <span class="sri-question-text">${question.text}</span>
       <span class="sri-entry-meta">
         <span class="sri-row-meta">${questionMeta(view, question)}</span>
-        ${verdictPill(latest)}
+        ${peopleTags(question)} ${verdictPill(latest)}
       </span>
     </summary>
     <div class="sri-question-body">
@@ -1144,12 +1205,97 @@ function questionItem(view: View, question: SriQuestion): Html {
   </details>`;
 }
 
+// Everyone who works on some question, in the order of the alphabet.
+function questionPeople(library: SriLibrary): string[] {
+  return [
+    ...new Set(library.questions.flatMap((item) => item.people)),
+  ].toSorted((a, b) => a.localeCompare(b));
+}
+
+// What the list of questions is narrowed to, without what is no longer
+// there to choose: a project since deleted, a name on no question now.
+function narrowing(view: View): {
+  inProjects: ReadonlySet<string>;
+  ofPeople: ReadonlySet<string>;
+} {
+  const names = new Set(questionPeople(view.library));
+  return {
+    inProjects: new Set(
+      [...view.inProjects].filter(
+        (id) =>
+          id === "none" || view.library.projects.some((item) => item.id === id),
+      ),
+    ),
+    ofPeople: names.intersection(view.ofPeople),
+  };
+}
+
+// The questions in the chosen projects that the chosen people work on.
+export function narrowed(view: View): SriQuestion[] {
+  const {inProjects, ofPeople} = narrowing(view);
+  return view.library.questions.filter(
+    (item) =>
+      (inProjects.size === 0 || inProjects.has(item.projectId ?? "none")) &&
+      (ofPeople.size === 0 || item.people.some((name) => ofPeople.has(name))),
+  );
+}
+
+// The project the list is narrowed to, if it is exactly one: a question
+// posed there is posed in that project.
+export function soleProject(view: View): SriProject | undefined {
+  const {inProjects} = narrowing(view);
+  const [id] = inProjects;
+  return inProjects.size === 1
+    ? view.library.projects.find((item) => item.id === id)
+    : undefined;
+}
+
+// A row of choices that narrow a list, any number of them at once: "All",
+// then one for each, with how many it holds.
+function chips(
+  label: string,
+  act: string,
+  chosen: ReadonlySet<string>,
+  items: Array<{id: string; name: string; count: number}>,
+): Html {
+  return html`<div class="sri-narrow" role="group" aria-label="${label}">
+    <span class="sri-narrow-label">${label}</span>
+    <button
+      class="sri-chip"
+      data-act="${act}"
+      data-id=""
+      aria-pressed="${chosen.size === 0}"
+    >
+      All
+    </button>
+    ${join(
+      items.map(
+        (item) =>
+          html`<button
+            class="sri-chip"
+            data-act="${act}"
+            data-id="${item.id}"
+            aria-pressed="${chosen.has(item.id)}"
+          >
+            ${item.name}
+            <span class="sri-segment-count">${item.count}</span>
+          </button>`,
+      ),
+    )}
+  </div>`;
+}
+
 // Questions and their answers in one list. A question says where it stands
 // and, once answered, by whom and with what verdict; its page has the
 // answers in full. Among the answered, counts by verdict also filter, in
 // the manner of Iliad's question list.
 function questionsPanel(view: View): Html {
-  const {questions} = view.library;
+  const everyQuestion = view.library.questions;
+  const {projects} = view.library;
+  const {inProjects, ofPeople} = narrowing(view);
+  const questions = narrowed(view);
+  const names = questionPeople(view.library);
+  const only = soleProject(view);
   const counts: Record<Filter, number> = {
     all: questions.length,
     open: 0,
@@ -1170,7 +1316,10 @@ function questionsPanel(view: View): Html {
     )
     .toReversed();
   const empty: Record<Filter, string> = {
-    all: "No questions yet. Pose one above: a short title now, its statement and the Zulip threads it came out of with Edit.",
+    all:
+      everyQuestion.length === 0
+        ? "No questions yet. Pose one above: a short title now, its statement and the Zulip threads it came out of with Edit."
+        : "No question is in the projects and of the people chosen above.",
     open:
       questions.length === 0
         ? "No questions yet."
@@ -1209,7 +1358,44 @@ function questionsPanel(view: View): Html {
         </div>
       </div>
     </div>
-    ${askForm("Pose a question")}
+    ${askForm(
+      only ? `Pose a question in ${only.title}` : "Pose a question",
+      "ask-questions",
+    )}
+    ${
+      projects.length === 0
+        ? none
+        : chips("Projects", "in-project", inProjects, [
+            ...projects.map((project) => ({
+              id: project.id,
+              name: project.title,
+              count: everyQuestion.filter(
+                (item) => item.projectId === project.id,
+              ).length,
+            })),
+            {
+              id: "none",
+              name: "No project",
+              count: everyQuestion.filter((item) => item.projectId === null)
+                .length,
+            },
+          ])
+    }
+    ${
+      names.length === 0
+        ? none
+        : chips(
+            "People",
+            "of-person",
+            ofPeople,
+            names.map((name) => ({
+              id: name,
+              name,
+              count: everyQuestion.filter((item) => item.people.includes(name))
+                .length,
+            })),
+          )
+    }
     ${
       view.filter === "answered" && answered.length > 0
         ? html`<div
@@ -1318,6 +1504,52 @@ function questionPanel(view: View): Html {
             >`,
           )
     }
+    ${block(
+      "Working on it",
+      html`<div class="sri-people sri-people-edit">
+        ${join(
+          question.people.map(
+            (name) =>
+              html`<span class="sri-person"
+                >${name}<button
+                  class="sri-person-drop"
+                  data-act="drop-person"
+                  data-id="${name}"
+                  aria-label="Take ${name} off this question"
+                  title="Take off this question"
+                >
+                  ×
+                </button></span
+              >`,
+          ),
+        )}
+        <form class="sri-inline-form sri-person-form" data-form="add-person">
+          <input
+            class="sri-input sri-person-input"
+            name="text"
+            maxlength="120"
+            list="sri-people-known"
+            placeholder="${
+              question.people.length === 0
+                ? "Nobody yet. Add a name"
+                : "Add a name"
+            }"
+            aria-label="Someone working on this question"
+            data-draft="person-${question.id}"
+            autocomplete="off"
+            required
+          />
+          <button class="sri-button sri-small">Add</button>
+        </form>
+        <datalist id="sri-people-known">
+          ${join(
+            view.people
+              .filter((name) => !question.people.includes(name))
+              .map((name) => html`<option value="${name}"></option>`),
+          )}
+        </datalist>
+      </div>`,
+    )}
     ${join(answers.map((answer) => answerCard(view, answer)))}
     <div class="sri-form-row sri-detail-foot">
       <button class="sri-link" data-act="write-answer" data-id="${question.id}">
