@@ -2562,8 +2562,9 @@ function meetingsSteps(view: View, inbox: Inbox): Html {
         "connected",
         html`<p class="sri-setup-what">
             Google opens in your browser to sign in. The app may then read your
-            Meet transcripts, and make files in your Drive only when you save
-            notes there.
+            Meet transcripts, make files in your Drive only when you save notes
+            there, and put the meetings you plan here in your calendar, change
+            them there and invite people to them.
           </p>
           <div class="sri-setup-actions">
             <button
