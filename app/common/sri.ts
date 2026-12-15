@@ -36,6 +36,42 @@ export const sriPaperSchema = z.object({
   ofAnswer: z.boolean().default(false),
 });
 
+// The domain of the organization's Google accounts: a Zulip account whose
+// address is in it is taken to have that Google account, until said
+// otherwise.
+export const sriGoogleDomain = "iliad.ac";
+
+const personName = z.string().trim().min(1).max(120);
+// A Google account's address, or "" where none is linked.
+const googleAddress = z.union([
+  z.literal(""),
+  z
+    .email()
+    .max(200)
+    .transform((address) => address.toLowerCase()),
+]);
+
+// Someone the library knows: a Zulip account of the organization, or a
+// name added by hand (`zulipId` null). `google` is the Google account
+// linked to them, which is where invitations to meetings go.
+export const sriPersonSchema = z.object({
+  id: z.uuid(),
+  name: personName,
+  zulipId: z.number().int().positive().nullable().default(null),
+  google: googleAddress.default(""),
+});
+
+// Who is in a project. Its owners are those who let people in.
+export const sriMemberRoles = {owner: "Owner", member: "Member"} as const;
+const members = z
+  .array(z.object({personId: z.uuid(), role: z.enum(["owner", "member"])}))
+  .max(500);
+// A link to the Zulip channel a project is discussed in, or "".
+const channelLink = z.union([
+  z.literal(""),
+  z.url({protocol: /^https$/v}).max(2000),
+]);
+
 export const sriProjectSchema = z.object({
   id: z.uuid(),
   title,
@@ -44,6 +80,8 @@ export const sriProjectSchema = z.object({
   tasks: z.array(task).max(1000),
   createdAt: z.string(),
   openedAt: z.string().nullable(),
+  members: members.default([]), // Added later, as is the channel
+  channel: channelLink.default(""),
 });
 
 const questionText = z.string().trim().min(1).max(500);
@@ -160,6 +198,10 @@ export const sriLibrarySchema = z.object({
   answers: z.array(sriAnswerSchema).default([]),
   schedule: sriScheduleSchema.nullable().default(null),
   events: z.array(sriEventSchema).max(500).default([]),
+  // Everyone the library knows, and which of them the person at this
+  // computer is, once Zulip has said.
+  people: z.array(sriPersonSchema).max(5000).default([]),
+  me: z.uuid().nullable().default(null),
   sampled: z.boolean().default(false), // The sample questions were added.
   sampleRound: z.number().int().default(0), // Which edition of them.
 });
@@ -169,6 +211,7 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     type: z.literal("create-project"),
     title,
     description: z.string().max(2000),
+    channel: channelLink.default(""),
   }),
   z.object({
     type: z.literal("save-project"),
@@ -177,6 +220,42 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     description: z.string().max(2000),
     notes: z.string().max(200_000),
     tasks: z.array(task).max(1000),
+    channel: channelLink.optional(), // Left out, it stays as it is
+  }),
+  // The organization's Zulip accounts as Zulip lists them, and which of
+  // them is signed in here.
+  z.object({
+    type: z.literal("sync-people"),
+    me: z.number().int().positive().nullable(),
+    people: z
+      .array(
+        z.object({
+          zulipId: z.number().int().positive(),
+          name: personName,
+          email: z.string().max(320),
+        }),
+      )
+      .max(5000),
+  }),
+  // Links a Google account to someone, or with "" takes the link away.
+  z.object({
+    type: z.literal("link-google"),
+    personId: z.uuid(),
+    google: googleAddress,
+  }),
+  // Puts someone in a project, by name: the person the library knows
+  // under that name, or else a new one.
+  z.object({type: z.literal("add-member"), id: z.uuid(), name: personName}),
+  z.object({
+    type: z.literal("member-role"),
+    id: z.uuid(),
+    personId: z.uuid(),
+    role: z.enum(["owner", "member"]),
+  }),
+  z.object({
+    type: z.literal("drop-member"),
+    id: z.uuid(),
+    personId: z.uuid(),
   }),
   z.object({type: z.literal("visit-project"), id: z.uuid()}),
   z.object({type: z.literal("delete-project"), id: z.uuid()}),
@@ -274,6 +353,7 @@ export const sriQuestionDraftSchema = z.object({
 });
 export type SriQuestionDraft = z.infer<typeof sriQuestionDraftSchema>;
 
+export type SriPerson = z.infer<typeof sriPersonSchema>;
 export type SriPaper = z.infer<typeof sriPaperSchema>;
 export type SriProject = z.infer<typeof sriProjectSchema>;
 export type SriQuestion = z.infer<typeof sriQuestionSchema>;
@@ -310,17 +390,27 @@ export function answeredDay(
   return question?.sample ? undefined : toDay(new Date(answer.createdAt));
 }
 
-// Every name the library knows a person by: who asked a question and who
-// works on one, in the order of the alphabet.
+// Every name the library knows a person by: the people it knows, who asked
+// a question and who works on one, in the order of the alphabet.
 export function knownPeople(library: SriLibrary): string[] {
   return [
-    ...new Set(
-      library.questions.flatMap((question) => [
+    ...new Set([
+      ...library.people.map((one) => one.name),
+      ...library.questions.flatMap((question) => [
         ...question.people,
         ...(question.askedBy === "" ? [] : [question.askedBy]),
       ]),
-    ),
+    ]),
   ].toSorted((a, b) => a.localeCompare(b));
+}
+
+// The person the library knows under a name, whatever its case.
+export function personNamed(
+  library: SriLibrary,
+  name: string,
+): SriPerson | undefined {
+  const wanted = name.trim().toLowerCase();
+  return library.people.find((one) => one.name.toLowerCase() === wanted);
 }
 
 export function emptyLibrary(): SriLibrary {
@@ -332,6 +422,8 @@ export function emptyLibrary(): SriLibrary {
     answers: [],
     schedule: null,
     events: [],
+    people: [],
+    me: null,
     sampled: false,
     sampleRound: 0,
   };

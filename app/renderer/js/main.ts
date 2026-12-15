@@ -18,6 +18,7 @@ import {html} from "../../common/html.ts";
 import * as LinkUtil from "../../common/link-util.ts";
 import Logger from "../../common/logger-util.ts";
 import * as Messages from "../../common/messages.ts";
+import {isOverlayUrl} from "../../common/overlay-config.ts";
 import {bundlePath, bundleUrl} from "../../common/paths.ts";
 import {dataCollection} from "../../common/sentry-util.ts";
 import {t} from "../../common/translation-util.ts";
@@ -721,6 +722,29 @@ export class ServerManagerView {
     return false;
   }
 
+  // Runs a script in the Zulip page of an organization the overlay is for:
+  // the one at `origin`, or the first there is. Undefined if no tab is open
+  // on such a page.
+  async inZulip(origin: string | undefined, script: string): Promise<unknown> {
+    for (const tab of this.tabs) {
+      if (!(tab instanceof ServerTab)) {
+        continue;
+      }
+
+      // eslint-disable-next-line no-await-in-loop
+      const contents = (await tab.webview).getWebContents();
+      const url = contents.getURL();
+      if (
+        isOverlayUrl(url) &&
+        (origin === undefined || new URL(url).origin === origin)
+      ) {
+        return contents.executeJavaScript(script);
+      }
+    }
+
+    return undefined;
+  }
+
   async activateTab(index: number, hideOldTab = true): Promise<void> {
     const tab = this.tabs[index];
     if (!tab) {
@@ -1333,6 +1357,9 @@ window.addEventListener("load", () => {
   `.html;
 
   const serverManagerView = new ServerManagerView();
-  mountSri(async (url) => serverManagerView.openThread(url));
+  mountSri(
+    async (url) => serverManagerView.openThread(url),
+    async (origin, script) => serverManagerView.inZulip(origin, script),
+  );
   void serverManagerView.init();
 });

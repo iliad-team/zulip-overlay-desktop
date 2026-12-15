@@ -1279,6 +1279,38 @@ body {
   font-size: 12px;
 }
 
+/* Who is in a project: a name, what they are in it, and the Google account
+   linked to them. */
+.sri-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.sri-member-name {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.sri-member-role {
+  flex: none;
+  width: 110px;
+}
+
+.sri-member-google {
+  flex: none;
+  width: 260px;
+}
+
+.sri-member-google[aria-invalid="true"] {
+  border-color: var(--sri-danger);
+}
+
+.sri-members-note {
+  margin-top: 2px;
+}
+
 /* Who is working on a question: each name a small tag. */
 .sri-people {
   display: inline-flex;

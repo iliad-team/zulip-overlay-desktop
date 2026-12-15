@@ -337,6 +337,27 @@ it is kept).
   PDF cannot find words, and the bar says so.
 - **My projects** group artifacts, next steps, questions and notes. Notes are
   saved as they are typed.
+- **People.** The library knows people (`people` in the library,
+  `SriPerson`): the organization's Zulip accounts, and names added by
+  hand. Whenever SRI is looked at, though not more than every ten minutes,
+  it asks the Zulip page of the overlay's organization who there is and who
+  is signed in (`syncPeople` in `sri.ts`; the question itself is
+  `zulipPeople` in `sri-zulip.ts`, run inside the Zulip page by
+  `ServerManagerView.inZulip`, so with the session of whoever is signed in
+  there and without any key of the app's own). Bots and accounts no longer
+  active are left out. An account is known by its Zulip number; its name
+  follows Zulip's. Each person may have a **Google account linked**, which
+  is where invitations to meetings go: an account whose Zulip address is
+  in the organization's Google domain (`sriGoogleDomain`) starts with that
+  address, and the link is changed where the person stands in a project.
+- **A project has people** (its page, under People): each an owner or a
+  member. Whoever makes a project is its owner; someone is added by name,
+  the accounts not yet in it being offered. A project may name its **Zulip
+  channel**, a link shown under its title that opens on the Zulip side.
+  All of this is kept on this computer like the rest of the library:
+  nobody is told that they were added, and nobody else sees the project.
+  Sharing a project with the people in it needs the overlay service to
+  keep projects, which it does not do yet.
 - **One-line boxes keep what is typed into them** (a next step, a question,
   a name): the page is drawn afresh for many reasons, such as a click into
   the notes, notes being saved, or coming back from the Zulip side, and

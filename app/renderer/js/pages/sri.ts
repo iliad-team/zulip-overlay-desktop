@@ -12,6 +12,8 @@
 import {webUtils} from "electron/renderer";
 import process from "node:process";
 
+import {z} from "zod";
+
 import {type Html, html} from "../../../common/html.ts";
 import {
   type SriAction,
@@ -58,6 +60,7 @@ import {
   soleProject,
   summaryMarkdown,
 } from "./sri-views.ts";
+import {zulipPeople, zulipScript} from "./sri-zulip.ts";
 
 // Artifacts are "papers" inside the code and the library file, from when
 // that was all they were.
@@ -75,7 +78,32 @@ type Hooks = {
   onChange: () => void; // The library changed.
   // Shows a Zulip conversation; false if no tab is open on its organization.
   openThread: (url: string) => Promise<boolean>;
+  // Runs a script of sri-zulip.ts in the Zulip page of the organization at
+  // `origin`, or of the first there is; undefined if no tab is open on one.
+  inZulip: InZulip;
 };
+export type InZulip = (
+  origin: string | undefined,
+  script: string,
+) => Promise<unknown>;
+
+// What Zulip says of the organization's accounts, as far as it is usable:
+// an account without a number or a name is left out.
+const zulipPeopleSchema = z.object({
+  me: z.number().int().positive().nullable().catch(null),
+  people: z.array(z.unknown()).transform((accounts) =>
+    accounts.flatMap((account) => {
+      const read = z
+        .object({
+          zulipId: z.number().int().positive(),
+          name: z.string().trim().min(1).max(120),
+          email: z.string().max(320).catch(""),
+        })
+        .safeParse(account);
+      return read.success ? [read.data] : [];
+    }),
+  ),
+});
 
 type Command = {title: string; detail: string; run: () => void};
 
@@ -159,6 +187,7 @@ export class SriWorkspace {
   // a name) and not yet added, by the box's data-draft: the page is drawn
   // afresh for many reasons, and none of them may empty a box.
   private readonly drafts = new Map<string, string>();
+  private peopleAsked = 0; // When Zulip was last asked who there is
   // The question being made from a Zulip message: its dialog, and what its
   // fields were given, so that only untouched ones are filled in again.
   private drafting:
@@ -467,6 +496,15 @@ export class SriWorkspace {
       this.page = "projects";
       void this.send({type: "delete-project", id}, "Project deleted.");
     },
+    "drop-member": (id) => {
+      if (this.projectId !== undefined) {
+        void this.send({
+          type: "drop-member",
+          id: this.projectId,
+          personId: id,
+        });
+      }
+    },
     "delete-step": (id) => {
       void this.saveProject(this.projectId, (project) => ({
         tasks: project.tasks.filter((task) => task.id !== id),
@@ -654,6 +692,17 @@ export class SriWorkspace {
     });
   }
 
+  // A change made in a box of the page that is not drawn afresh for it,
+  // because that would take the caret out of the box clicked into next.
+  // True if it was made.
+  private async quietly(action: SriAction): Promise<boolean> {
+    return this.run(async () => {
+      await this.apply(action);
+      this.hooks.onChange();
+      this.notify("Saved.");
+    });
+  }
+
   // The page may have been drawn afresh since the form was sent, so the box
   // is emptied wherever it stands now.
   private used(form: HTMLFormElement | undefined): void {
@@ -820,6 +869,23 @@ export class SriWorkspace {
         }));
       } else if (id !== undefined && change?.startsWith("paper-")) {
         void this.changePaper(id, change, target);
+      } else if (id !== undefined && change === "member-role") {
+        void this.quietly({
+          type: "member-role",
+          id: this.projectId ?? "",
+          personId: id,
+          role: target.value === "owner" ? "owner" : "member",
+        });
+      } else if (id !== undefined && change === "member-google") {
+        // An address, or nothing to take the link away.
+        const google = target.value.trim();
+        const valid = google === "" || z.email().safeParse(google).success;
+        target.setAttribute("aria-invalid", String(!valid));
+        if (valid) {
+          void this.quietly({type: "link-google", personId: id, google});
+        } else {
+          this.notify("That is not an address of a Google account.", true);
+        }
       }
     });
     root.addEventListener("input", (event) => {
@@ -2126,6 +2192,20 @@ export class SriWorkspace {
         break;
       }
 
+      case "add-member": {
+        if (this.projectId !== undefined) {
+          void this.send(
+            {type: "add-member", id: this.projectId, name: text},
+            "",
+            form,
+          ).then(() => {
+            this.main.querySelector<HTMLElement>(".sri-member-input")?.focus();
+          });
+        }
+
+        break;
+      }
+
       case "add-person": {
         const question = this.library.questions.find(
           (item) => item.id === this.questionId,
@@ -2655,6 +2735,7 @@ export class SriWorkspace {
               type: "create-project",
               title: typed.slice(0, 240),
               description: "",
+              channel: "",
             }).then((created) => {
               if (created) {
                 this.navigate("project", this.library.projects.at(-1)?.id);
@@ -2791,14 +2872,30 @@ export class SriWorkspace {
             rows="3"
           ></textarea>
         </label>
+        <label class="sri-field"
+          >Its Zulip channel, where it is discussed: a link to it
+          <input
+            class="sri-input"
+            name="channel"
+            maxlength="2000"
+            placeholder="https://…zulipchat.com/#narrow/channel/…"
+        /></label>
       `,
       values: {
         title: project?.title ?? "",
         description: project?.description ?? "",
+        channel: project?.channel ?? "",
       },
       onSubmit: async (data) => {
         const title = field(data, "title");
         const description = field(data, "description");
+        const channel = field(data, "channel");
+        if (channel !== "" && parseThreads(channel).length !== 1) {
+          throw new Error(
+            "The Zulip channel must be one link starting https://",
+          );
+        }
+
         if (project) {
           // By now any earlier change to this project has been applied.
           const current =
@@ -2811,9 +2908,15 @@ export class SriWorkspace {
             description,
             notes: this.takeNotes(project.id) ?? current.notes,
             tasks: current.tasks,
+            channel,
           });
         } else {
-          await this.apply({type: "create-project", title, description});
+          await this.apply({
+            type: "create-project",
+            title,
+            description,
+            channel,
+          });
           this.projectId = this.library.projects.at(-1)!.id;
           this.page = "project";
         }
@@ -3323,6 +3426,36 @@ export class SriWorkspace {
 
   // ---------------------------------------------- what the top bar uses
 
+  // Asks Zulip who is in the organization and who is signed in, so that
+  // people are chosen among its accounts: now and then, not at every look.
+  // The page is not drawn afresh for it, which could take the caret out of
+  // what is being typed; the next drawing has them.
+  private async syncPeople(): Promise<void> {
+    if (Date.now() - this.peopleAsked < 10 * 60_000) {
+      return;
+    }
+
+    this.peopleAsked = Date.now();
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(undefined, zulipScript(zulipPeople));
+    } catch {
+      said = undefined;
+    }
+
+    const read = zulipPeopleSchema.safeParse(said);
+    if (!read.success || read.data.people.length === 0) {
+      // No Zulip page to ask, or nobody signed in there: asked again at
+      // the next look.
+      this.peopleAsked = 0;
+      return;
+    }
+
+    await this.enqueue(async () =>
+      this.apply({type: "sync-people", ...read.data}),
+    ).catch(() => undefined);
+  }
+
   get calendar(): {schedule: SriSchedule | null; events: SriEvent[]} {
     return {schedule: this.library.schedule, events: this.library.events};
   }
@@ -3332,6 +3465,7 @@ export class SriWorkspace {
       this.library = await ipcRenderer.invoke("sri-read");
       this.changed();
     });
+    void this.syncPeople();
   }
 
   // Puts the caret in the command line; `open` also lists what it offers.
@@ -3543,6 +3677,7 @@ export class SriWorkspace {
 // out of the layout: a web view that loses its box may load its page again.
 export function mountSri(
   openThread: (url: string) => Promise<boolean> = async () => false,
+  inZulip: InZulip = async () => undefined,
 ): void {
   const content = document.querySelector("#content")!;
   const bar = document.createElement("header");
@@ -3637,6 +3772,7 @@ export function mountSri(
 
       return shown;
     },
+    inZulip,
   });
 
   function show(sri: boolean): void {

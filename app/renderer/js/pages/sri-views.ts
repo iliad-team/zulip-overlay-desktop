@@ -26,6 +26,7 @@ import {
   splitAtLinks,
   sprintStatus,
   sriDestinations,
+  sriMemberRoles,
   sriPaperKinds,
   sriVerdicts,
   sriViewable,
@@ -793,6 +794,106 @@ function projectsPanel(view: View): Html {
   `;
 }
 
+// Who is in a project: each with whether they own it and the Google account
+// linked to them, both changed where they stand. Someone is added by name,
+// the organization's Zulip accounts being offered.
+function membersSection(view: View, project: SriProject): Html {
+  const {people, me} = view.library;
+  const members = project.members.flatMap((member) => {
+    const person = people.find((one) => one.id === member.personId);
+    return person ? [{person, role: member.role}] : [];
+  });
+  const inIt = new Set(members.map((member) => member.person.id));
+  return html`<section class="sri-section">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">People</h2>
+      <span class="sri-count">${members.length}</span>
+    </div>
+    ${
+      members.length === 0
+        ? html`<p class="sri-empty">
+            Nobody is in this project yet. Add the people who work on it; the
+            first is its owner.
+          </p>`
+        : html`<ul class="sri-rows sri-members">
+            ${join(
+              members.map(
+                ({person, role}) =>
+                  html`<li class="sri-row sri-member">
+                    <span class="sri-row-title sri-member-name"
+                      >${person.name}${person.id === me ? " (you)" : ""}${
+                        person.zulipId === null
+                          ? html` <span class="sri-row-meta"
+                              >not on Zulip</span
+                            >`
+                          : none
+                      }</span
+                    >
+                    <select
+                      class="sri-select sri-member-role"
+                      data-change="member-role"
+                      data-id="${person.id}"
+                      aria-label="What ${person.name} is in this project"
+                    >
+                      ${choices(sriMemberRoles, role)}
+                    </select>
+                    <input
+                      class="sri-input sri-member-google"
+                      type="email"
+                      maxlength="200"
+                      data-change="member-google"
+                      data-id="${person.id}"
+                      value="${person.google}"
+                      placeholder="Google account, for invitations"
+                      aria-label="Google account of ${person.name}"
+                    />
+                    <button
+                      class="sri-link sri-danger"
+                      data-act="drop-member"
+                      data-id="${person.id}"
+                      aria-label="Take ${person.name} out of this project"
+                      title="Take out of this project"
+                    >
+                      ×
+                    </button>
+                  </li>`,
+              ),
+            )}
+          </ul>`
+    }
+    <form class="sri-inline-form" data-form="add-member">
+      <input
+        class="sri-input sri-member-input"
+        name="text"
+        maxlength="120"
+        list="sri-directory"
+        placeholder="Add someone by name"
+        aria-label="Someone to add to this project"
+        data-draft="member-${project.id}"
+        autocomplete="off"
+        required
+      />
+      <button class="sri-button">Add</button>
+    </form>
+    <datalist id="sri-directory">
+      ${join(
+        people
+          .filter((one) => !inIt.has(one.id))
+          .map((one) => html`<option value="${one.name}"></option>`),
+      )}
+    </datalist>
+    <p class="sri-row-meta sri-members-note">
+      ${
+        people.some((one) => one.zulipId !== null)
+          ? "Names are the organization's Zulip accounts."
+          : "Open the organization in the Zulip tab and its accounts are offered here."
+      }
+      This list is kept on this computer only: nobody is told, and nobody else
+      sees the project yet.
+    </p>
+  </section>`;
+}
+
 function projectPanel(view: View): Html {
   const project = view.library.projects.find(
     (item) => item.id === view.projectId,
@@ -813,6 +914,13 @@ function projectPanel(view: View): Html {
           project.description === ""
             ? none
             : html`<p class="sri-lede">${linked(project.description)}</p>`
+        }
+        ${
+          project.channel === ""
+            ? none
+            : html`<p class="sri-lede sri-project-channel">
+                Discussed in ${reference(project.channel)}
+              </p>`
         }
       </div>
       <div class="sri-head-actions">
@@ -918,6 +1026,7 @@ function projectPanel(view: View): Html {
         }
       </section>
     </div>
+    ${membersSection(view, project)}
     <section class="sri-section">
       <div class="sri-section-head">
         <h2 class="sri-heading">Artifacts</h2>

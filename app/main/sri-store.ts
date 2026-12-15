@@ -9,7 +9,9 @@ import {
   type SriLibrary,
   type SriPaper,
   emptyLibrary,
+  personNamed,
   sriActionSchema,
+  sriGoogleDomain,
   sriLibrarySchema,
   sriViewable,
 } from "../common/sri.ts";
@@ -399,6 +401,8 @@ export class SriStore {
     // longer names it has been written.
     const orphans: string[] = [];
     switch (action.type) {
+      // Whoever makes a project is in it, as its owner, once Zulip has
+      // said who that is.
       case "create-project": {
         library.projects.push({
           id: crypto.randomUUID(),
@@ -408,7 +412,100 @@ export class SriStore {
           tasks: [],
           createdAt: now,
           openedAt: null,
+          members:
+            library.me === null ? [] : [{personId: library.me, role: "owner"}],
+          channel: action.channel,
         });
+        break;
+      }
+
+      // A Zulip account is known by its number: its name follows Zulip's,
+      // and someone added by hand under that name turns out to be it. A new
+      // one whose address is in the organization's Google domain is taken
+      // to have that Google account. Nobody is taken out of the library.
+      case "sync-people": {
+        for (const account of action.people) {
+          const known =
+            library.people.find((one) => one.zulipId === account.zulipId) ??
+            library.people.find(
+              (one) =>
+                one.zulipId === null &&
+                one.name.toLowerCase() === account.name.toLowerCase(),
+            );
+          const address = account.email.trim().toLowerCase();
+          const google = address.endsWith(`@${sriGoogleDomain}`) ? address : "";
+          if (known) {
+            if (known.zulipId === null && known.google === "") {
+              known.google = google;
+            }
+
+            known.name = account.name;
+            known.zulipId = account.zulipId;
+          } else {
+            library.people.push({
+              id: crypto.randomUUID(),
+              name: account.name,
+              zulipId: account.zulipId,
+              google,
+            });
+          }
+        }
+
+        library.me =
+          library.people.find((one) => one.zulipId === action.me)?.id ??
+          library.me;
+        break;
+      }
+
+      case "link-google": {
+        find(library.people, action.personId, "Person").google = action.google;
+        break;
+      }
+
+      case "add-member": {
+        const project = find(library.projects, action.id, "Project");
+        let person = personNamed(library, action.name);
+        if (!person) {
+          person = {
+            id: crypto.randomUUID(),
+            name: action.name,
+            zulipId: null,
+            google: "",
+          };
+          library.people.push(person);
+        }
+
+        const {id} = person;
+        if (project.members.every((one) => one.personId !== id)) {
+          // A project nobody is in yet gets its first owner.
+          project.members.push({
+            personId: id,
+            role: project.members.length === 0 ? "owner" : "member",
+          });
+        }
+
+        break;
+      }
+
+      case "member-role": {
+        const member = find(
+          library.projects,
+          action.id,
+          "Project",
+        ).members.find((one) => one.personId === action.personId);
+        if (!member) {
+          throw new Error("Member not found.");
+        }
+
+        member.role = action.role;
+        break;
+      }
+
+      case "drop-member": {
+        const project = find(library.projects, action.id, "Project");
+        project.members = project.members.filter(
+          (one) => one.personId !== action.personId,
+        );
         break;
       }
 
@@ -418,6 +515,7 @@ export class SriStore {
           description: action.description,
           notes: action.notes,
           tasks: action.tasks,
+          ...(action.channel !== undefined && {channel: action.channel}),
         });
         break;
       }

@@ -13,6 +13,7 @@ import {
   knownPeople,
   linksIn,
   parseThreads,
+  personNamed,
   splitAtLinks,
   sprintStatus,
   threadLabel,
@@ -980,4 +981,149 @@ test("a question names the day it was asked and who is working on it", async (t)
     [null, [], false],
   );
   t.assert.strictEqual(store.read().answers[0].answeredOn, null);
+});
+
+test("people are Zulip accounts or names, linked to Google accounts and put in projects", async (t) => {
+  const {store} = await fixture(t);
+  const zulip = {
+    type: "sync-people",
+    me: 11,
+    people: [
+      {zulipId: 11, name: "Ada Park", email: "Ada@iliad.ac"},
+      {zulipId: 12, name: "Noor Haddad", email: "user12@zulip.invalid"},
+    ],
+  };
+  // Before Zulip has said who is who, a project has nobody in it, and
+  // someone added by name is its first owner.
+  const before = store.act({
+    type: "create-project",
+    title: "Early",
+    description: "",
+  });
+  t.assert.deepStrictEqual(before.projects[0].members, []);
+  const [early] = before.projects;
+  const byHand = store.act({
+    type: "add-member",
+    id: early.id,
+    name: "Noor Haddad",
+  });
+  t.assert.deepStrictEqual(
+    byHand.people.map((one) => [one.name, one.zulipId]),
+    [["Noor Haddad", null]],
+  );
+  t.assert.strictEqual(byHand.projects[0].members[0].role, "owner");
+
+  // Zulip's accounts are known by their number. Someone added by hand
+  // under the same name turns out to be that account. An address in the
+  // organization's Google domain is taken to be the Google account.
+  const synced = store.act(zulip);
+  t.assert.deepStrictEqual(
+    synced.people.map((one) => [one.name, one.zulipId, one.google]),
+    [
+      ["Noor Haddad", 12, ""],
+      ["Ada Park", 11, "ada@iliad.ac"],
+    ],
+  );
+  const [noor, ada] = synced.people;
+  t.assert.strictEqual(synced.me, ada.id);
+  t.assert.strictEqual(synced.projects[0].members[0].personId, noor.id);
+  t.assert.strictEqual(personNamed(synced, " ADA park ").id, ada.id);
+
+  // A link is the person's to change, and Zulip's next word leaves it; a
+  // new name follows Zulip's.
+  store.act({type: "link-google", personId: ada.id, google: ""});
+  store.act({type: "link-google", personId: noor.id, google: "Noor@iliad.ac"});
+  t.assert.throws(
+    () => store.act({type: "link-google", personId: noor.id, google: "noor"}),
+    Error,
+  );
+  const again = store.act({
+    ...zulip,
+    people: [{zulipId: 11, name: "Ada Park-Lee", email: "ada@iliad.ac"}],
+  });
+  t.assert.deepStrictEqual(
+    again.people.map((one) => [one.name, one.google]),
+    [
+      ["Noor Haddad", "noor@iliad.ac"],
+      ["Ada Park-Lee", ""],
+    ],
+  );
+
+  // From then on whoever makes a project owns it.
+  const made = store.act({
+    type: "create-project",
+    title: "Later",
+    description: "",
+    channel: "https://alignment-theory.zulipchat.com/#narrow/channel/77-later",
+  }).projects[1];
+  t.assert.deepStrictEqual(made.members, [{personId: ada.id, role: "owner"}]);
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "create-project",
+        title: "No link",
+        description: "",
+        channel: "later",
+      }),
+    Error,
+  );
+  store.act({type: "add-member", id: made.id, name: "noor haddad"});
+  store.act({type: "add-member", id: made.id, name: "Noor Haddad"});
+  store.act({
+    type: "member-role",
+    id: made.id,
+    personId: noor.id,
+    role: "owner",
+  });
+  t.assert.deepStrictEqual(store.read().projects[1].members, [
+    {personId: ada.id, role: "owner"},
+    {personId: noor.id, role: "owner"},
+  ]);
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "member-role",
+        id: early.id,
+        personId: ada.id,
+        role: "owner",
+      }),
+    /Member not found/v,
+  );
+  store.act({type: "drop-member", id: made.id, personId: ada.id});
+  t.assert.deepStrictEqual(store.read().projects[1].members, [
+    {personId: noor.id, role: "owner"},
+  ]);
+  // Saving a project leaves its people and, unless it is named, its channel.
+  const saved = store.act({
+    type: "save-project",
+    id: made.id,
+    title: "Later still",
+    description: "",
+    notes: "",
+    tasks: [],
+  }).projects[1];
+  t.assert.strictEqual(saved.members.length, 1);
+  t.assert.match(saved.channel, /77-later$/v);
+  t.assert.deepStrictEqual(knownPeople(store.read()), [
+    "Ada Park-Lee",
+    "Noor Haddad",
+  ]);
+
+  // A library written before there were people still loads.
+  const older = store.read();
+  delete older.people;
+  delete older.me;
+  for (const project of older.projects) {
+    delete project.members;
+    delete project.channel;
+  }
+
+  await fs.writeFile(
+    path.join(store.directory, "library.json"),
+    JSON.stringify(older),
+  );
+  t.assert.deepStrictEqual(
+    [store.read().people, store.read().me, store.read().projects[0].members],
+    [[], null, []],
+  );
 });

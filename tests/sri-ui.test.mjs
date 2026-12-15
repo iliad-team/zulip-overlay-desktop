@@ -36,6 +36,8 @@ registerHooks({
 const {mountSri} = await import("../app/renderer/js/pages/sri.ts");
 const {foldSections, foldedAtFirst} =
   await import("../app/renderer/js/pages/sri-views.ts");
+const {zulipPeople, zulipScript} =
+  await import("../app/renderer/js/pages/sri-zulip.ts");
 
 // One page, one library; each test below carries on from the one before.
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sri-ui-test-"));
@@ -106,6 +108,10 @@ store.act({
 });
 const paper = path.join(directory, "Attention_notes.md");
 await fs.writeFile(paper, "# Attention\nResearch notes.");
+// What SRI asked to have run in the Zulip page, and what comes back for
+// it: nothing, as when no Zulip page is open, until a test says otherwise.
+const zulipAsked = [];
+let zulipSays = () => undefined;
 const opened = [];
 const shownThreads = []; // Conversations SRI asked the window to show
 const copied = []; // Text sent to the clipboard
@@ -580,10 +586,16 @@ test.after(async () => {
 });
 
 test("the bar counts down to the event and the sprint, over Zulip too", async (t) => {
-  mountSri(async (url) => {
-    shownThreads.push(url);
-    return url.startsWith("https://alignment-theory.zulipchat.com/");
-  });
+  mountSri(
+    async (url) => {
+      shownThreads.push(url);
+      return url.startsWith("https://alignment-theory.zulipchat.com/");
+    },
+    async (origin, script) => {
+      zulipAsked.push([origin, script]);
+      return zulipSays(script);
+    },
+  );
   await flush();
   t.assert.strictEqual(text(".app-notice-text"), " Group retreat in 10 days ");
   t.assert.strictEqual(
@@ -3251,6 +3263,168 @@ test("a question and an answer name their day, and the examples name none", asyn
   t.assert.strictEqual(store.read().questions.at(-1).askedOn, day(40));
   t.assert.doesNotMatch(metas()[0], /asked by Bob today/v);
   t.assert.match(metas()[0], /^Not sent yet · asked by Bob \S/v);
+});
+
+test("a project has people, who are the organization's Zulip accounts", async (t) => {
+  // What is run in the Zulip page: it asks Zulip for the accounts and for
+  // who is signed in, and leaves out bots and accounts no longer active.
+  const asked = [];
+  /* eslint-disable camelcase -- Zulip's names */
+  const answers = new Map([
+    [
+      "/json/users",
+      {
+        members: [
+          {user_id: 11, full_name: "Ada Park", delivery_email: "ada@iliad.ac"},
+          {
+            user_id: 12,
+            full_name: "Noor Haddad",
+            email: "user12@zulip.invalid",
+          },
+          {user_id: 13, full_name: "Muse", is_bot: true},
+          {user_id: 14, full_name: "Gone", is_active: false},
+        ],
+      },
+    ],
+    ["/json/users/me", {user_id: 11}],
+  ]);
+  /* eslint-enable camelcase */
+  const fetched = t.mock.method(globalThis, "fetch", async (address) => {
+    asked.push(address);
+    return {ok: true, json: async () => answers.get(address)};
+  });
+  const accounts = await zulipPeople();
+  t.assert.deepStrictEqual(asked, ["/json/users", "/json/users/me"]);
+  t.assert.deepStrictEqual(accounts, {
+    me: 11,
+    people: [
+      {zulipId: 11, name: "Ada Park", email: "ada@iliad.ac"},
+      {zulipId: 12, name: "Noor Haddad", email: "user12@zulip.invalid"},
+    ],
+  });
+  // Signed out, Zulip refuses, and nothing comes of it.
+  fetched.mock.mockImplementation(async () => ({
+    ok: false,
+    json: async () => ({}),
+  }));
+  t.assert.strictEqual(await zulipPeople(), null);
+  t.assert.match(zulipScript(zulipPeople), /^\(async function zulipPeople/v);
+
+  // With a Zulip page open, SRI asks it when it is next looked at, in the
+  // first organization there is, and knows the accounts from then on.
+  zulipSays = () => ({
+    ...accounts,
+    people: [...accounts.people, {name: "No number"}],
+  });
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  t.assert.deepStrictEqual(zulipAsked.at(-1), [
+    undefined,
+    zulipScript(zulipPeople),
+  ]);
+  const library = () => store.read();
+  const named = (name) => library().people.find((one) => one.name === name);
+  t.assert.deepStrictEqual(
+    library().people.map((one) => [one.name, one.zulipId, one.google]),
+    [
+      ["Ada Park", 11, "ada@iliad.ac"],
+      ["Noor Haddad", 12, ""],
+    ],
+  );
+  t.assert.strictEqual(library().me, named("Ada Park").id);
+  // It is not asked again at every look.
+  const times = zulipAsked.length;
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  t.assert.strictEqual(zulipAsked.length, times);
+
+  // Whoever makes a project is in it, as its owner. Its Zulip channel is a
+  // link that opens on the Zulip side.
+  const channel =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study";
+  await click('.sri-nav-item[data-go="projects"]');
+  await click('[data-act="new-project"]');
+  fill('dialog [name="title"]', "Probe study");
+  fill('dialog [name="channel"]', "the probe channel");
+  await submit("dialog form");
+  t.assert.match(text(".sri-dialog-error"), /must be one link/v);
+  fill('dialog [name="channel"]', channel);
+  await submit("dialog form");
+  const project = () =>
+    library().projects.find((one) => one.title === "Probe study");
+  t.assert.strictEqual(project().channel, channel);
+  t.assert.match(text(".sri-project-channel"), /Discussed in probe study/v);
+  await click(".sri-project-channel [data-act='open-thread']");
+  t.assert.strictEqual(shownThreads.at(-1), channel);
+  await click('[data-workspace="sri"]');
+  const members = () =>
+    $$(".sri-member").map((row) => [
+      row
+        .querySelector(".sri-member-name")
+        .textContent.replaceAll(/\s+/gv, " ")
+        .trim(),
+      row.querySelector(".sri-member-role").value,
+      row.querySelector(".sri-member-google").value,
+    ]);
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park (you)", "owner", "ada@iliad.ac"],
+  ]);
+
+  // Someone is added by name, the accounts not yet in it being offered;
+  // a name Zulip does not know is a person all the same.
+  t.assert.deepStrictEqual(
+    $$("#sri-directory option").map((option) => option.value),
+    ["Noor Haddad"],
+  );
+  fill(".sri-member-input", "noor haddad");
+  await submit('[data-form="add-member"]');
+  fill(".sri-member-input", "Sam Visitor");
+  await submit('[data-form="add-member"]');
+  t.assert.strictEqual($(".sri-member-input").value, "");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park (you)", "owner", "ada@iliad.ac"],
+    ["Noor Haddad", "member", ""],
+    ["Sam Visitor not on Zulip", "member", ""],
+  ]);
+  // Added twice, someone is in it once.
+  fill(".sri-member-input", "Noor Haddad");
+  await submit('[data-form="add-member"]');
+  t.assert.strictEqual(project().members.length, 3);
+
+  // A Google account is linked where the person stands, and what they are
+  // in the project is changed there too; the page is not drawn afresh.
+  const row = (name) =>
+    $$(".sri-member").find((one) => one.textContent.includes(name));
+  const box = row("Noor").querySelector(".sri-member-google");
+  box.value = "not an address";
+  box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+  t.assert.strictEqual(box.getAttribute("aria-invalid"), "true");
+  t.assert.strictEqual(named("Noor Haddad").google, "");
+  box.value = " Noor@Iliad.ac ";
+  box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+  t.assert.strictEqual(named("Noor Haddad").google, "noor@iliad.ac");
+  t.assert.strictEqual(box.isConnected, true);
+  t.assert.strictEqual(text(".sri-status"), "Saved.");
+  const role = row("Noor").querySelector(".sri-member-role");
+  role.value = "owner";
+  role.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+  t.assert.deepStrictEqual(
+    project().members.map((one) => one.role),
+    ["owner", "owner", "member"],
+  );
+  await click(row("Sam").querySelector('[data-act="drop-member"]'));
+  t.assert.deepStrictEqual(
+    members().map(([name]) => name),
+    ["Ada Park (you)", "Noor Haddad"],
+  );
+  // Out of the project, someone is still known, and offered again.
+  t.assert.notStrictEqual(named("Sam Visitor"), undefined);
+  t.assert.match(text(".sri-members-note"), /kept on this computer only/v);
 });
 
 test("Zulip comes back as it was", async (t) => {
