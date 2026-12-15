@@ -6,31 +6,41 @@
 //
 // It redraws the page; it never changes Zulip's own code or data model.
 //   F1 votes            arrows + score on each topic header (the main thing),
-//                       and on messages on hover; a sort control on each
-//                       channel's topic list (hot, most or least upvoted).
-//                       Data: our service.
-//   F2 replies          a Reply button that starts an ordinary message with a
-//                       one-line link header, drawn as a reference line
-//                       above the reply. Order stays linear; no indenting.
+//                       and in gray at each message's top right, where the
+//                       best-voted message of a topic is drawn as boldly as
+//                       the header; a sort control on each channel's topic
+//                       list (hot, most or least upvoted). Data: our service.
+//   F2 replies          a gray Reply button at each message's top right that
+//                       starts an ordinary message with a one-line link
+//                       header, drawn as a reference line above the reply.
+//                       Order stays linear; no indenting.
 //                       Data: Zulip (the message text).
 //   F3 threads          a Thread button on a message starts a topic named
 //                       "Parent / Child" that links back to that message;
 //                       the message shows its threads, and the left sidebar
 //                       folds them under "Parent". Data: Zulip (topic name
 //                       and the first message's link).
-//   F4 reactions        a one-click reaction bar on hover. Data: Zulip.
+//   F4 reactions        one-click reactions in each message's ⋯ menu, which
+//                       opens on a click, never on hover. Data: Zulip.
 //   F5 inline reactions select a passage, pick an emoji. Data: our service.
 //   F6 rendering        time-gap dividers, tinted AI spoiler blocks. No data.
-//   F7 Muse             an Ask Muse button above the compose box: a question
+//   F7 Muse             an Ask Muse button among the compose buttons: a question
 //                       answered privately, to trim and post as your own
 //                       message in a labelled block; and a button on Muse's
 //                       replies to you that has Muse edit them. Data: Muse's
 //                       compose API. Never sends a message.
+//   F8 SRI question     in the desktop app only: "SRI question" in each
+//                       message's ⋯ menu hands the message to the app's SRI
+//                       side, which shows a question to look over before it
+//                       is added. Where Muse answers, it is asked to phrase
+//                       the message as a question, and its wording follows.
+//                       Data: Zulip (the message), Muse's compose API.
 //
 // Page structure it depends on (zulip web/templates on zulip-cloud-current):
 //   .message_row[data-message-id]            a message; .private-message = DM
 //   .messagebox > .messagebox-content        its box; a click on .messagebox
 //                                            opens Zulip's reply compose box
+//   .messagebox-content > .message_controls  Zulip's hover buttons, top right
 //   .message_content                         the rendered message
 //   .recipient_row                           a run of messages in one topic
 //   .message_header_stream[data-stream-id][data-topic-name]
@@ -39,6 +49,10 @@
 //   .message_reaction.reacted[data-reaction-id]
 //   .message_row.selected_message            the message Zulip has selected
 //   #compose-textarea, #stream_message_recipient_topic, #new_conversation_button
+//   #message-formatting-controls-container .compose-control-buttons-container
+//     > .compose_control_button_container > a.compose_control_button.zulip-icon
+//                                            Zulip's row of compose buttons
+//   #compose_banners                         banners inside the compose box
 //   input[name=csrfmiddlewaretoken]          Zulip's own request token
 // Every element this script adds carries the attribute data-zo.
 // If the first message row we see lacks a message box or text, the overlay
@@ -114,6 +128,7 @@
     ["gaps", "Time-gap dividers"],
     ["ai", "Tinted AI blocks"],
     ["muse", "Ask Muse while drafting, and edits of Muse's replies"],
+    ["sri", "SRI question from a message"],
   ];
 
   const state = {
@@ -145,8 +160,10 @@
     uncovered: new Set(), // Message ids on the page the service must not see
     muse: undefined, // {user_id, muse_user_id, limits} once Muse's API answers
     musePanel: undefined, // The Ask Muse panel, kept while hidden
+    museChannels: new Map(), // Channel id -> its name, for the panel's heading
+    museStock: false, // Whether Zulip's row of compose buttons was found
   };
-  const VERSION = "0.3.4-alpha";
+  const VERSION = "0.3.6-alpha";
   globalThis.__zulipOverlay = {version: VERSION, state};
 
   function element(tag, className, text) {
@@ -161,6 +178,23 @@
     }
 
     return $element;
+  }
+
+  // A small line drawing; each of `paths` is SVG path data on a 16 by 16
+  // grid. Drawn rather than typed so it is the same on every system.
+  function icon(className, ...paths) {
+    const $svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    $svg.dataset.zo = "";
+    $svg.setAttribute("class", className);
+    $svg.setAttribute("viewBox", "0 0 16 16");
+    $svg.setAttribute("aria-hidden", "true");
+    for (const data of paths) {
+      const $path = document.createElementNS($svg.namespaceURI, "path");
+      $path.setAttribute("d", data);
+      $svg.append($path);
+    }
+
+    return $svg;
   }
 
   // --------------------------------------------------------------- settings
@@ -181,8 +215,17 @@
     return state.settings;
   }
 
+  // Only the desktop app has an SRI side to hand a message to.
+  function offered(feature) {
+    return feature !== "sri" || bridge.sriQuestion !== undefined;
+  }
+
   function isOn(feature) {
-    return !settings().off.includes(feature) && !state.broken.has(feature);
+    return (
+      offered(feature) &&
+      !settings().off.includes(feature) &&
+      !state.broken.has(feature)
+    );
   }
 
   function quickEmoji() {
@@ -245,6 +288,10 @@
     const $panel = element("div", "zo-settings");
     $panel.append(element("div", "zo-settings-title", "Overlay settings"));
     for (const [feature, label] of features) {
+      if (!offered(feature)) {
+        continue;
+      }
+
       const $label = element("label", "zo-settings-row");
       const $box = element("input");
       $box.type = "checkbox";
@@ -395,6 +442,13 @@
     $notice.addEventListener("click", () => {
       $notice.remove();
     });
+    // The stylesheet keeps it over the left sidebar; where that is not
+    // drawn, the same corner is the compose box.
+    const $sidebar = document.querySelector("#left-sidebar-container");
+    $notice.classList.toggle(
+      "zo-notice-top",
+      $sidebar === null || $sidebar.getBoundingClientRect().width === 0,
+    );
     document.body.append($notice);
   }
 
@@ -764,7 +818,8 @@
     return `${streamId}\u0000${topic}`;
   }
 
-  // The channel id and topic of the header above a message row.
+  // The channel id and topic of the header above a message row, or above
+  // anything inside one.
   function headerOf($row) {
     const $header = $row
       .closest(".recipient_row")
@@ -821,6 +876,12 @@
     $votes
       .querySelector(".zo-down")
       .classList.toggle("zo-mine", entry.my_vote === -1);
+    $votes
+      .querySelector(".zo-up")
+      .setAttribute("aria-pressed", String(entry.my_vote === 1));
+    $votes
+      .querySelector(".zo-down")
+      .setAttribute("aria-pressed", String(entry.my_vote === -1));
     $votes.classList.toggle(
       "zo-active",
       entry.score !== 0 || entry.my_vote !== 0,
@@ -828,22 +889,45 @@
   }
 
   function renderAllVotes(kind, id) {
-    if (kind === "message") {
-      const score = state.scores.message.get(id)?.score ?? 0;
-      for (const $static of document.querySelectorAll(
-        `.zo-static-score[data-zo-id="${id}"]`,
-      )) {
-        $static.textContent =
-          score === 0
-            ? ""
-            : `${score > 0 ? "\u25B2" : "\u25BC"} ${formatScore(score)}`;
-      }
-    }
-
     for (const $votes of document.querySelectorAll(
       `.zo-votes[data-kind="${kind}"][data-zo-id="${id}"]`,
     )) {
       renderVotes($votes);
+    }
+  }
+
+  // Message votes are gray, except on the best-voted message of each topic
+  // on the page, whose votes are drawn as boldly as the topic's own. The
+  // best is the highest score above zero; the earliest message wins a tie.
+  function markTop() {
+    const $all = document.querySelectorAll(".zo-votes-message");
+    const best = new Map(); // Topic key -> {id, score}
+    const keys = new Map(); // Votes element -> topic key
+    for (const $votes of $all) {
+      const here = headerOf($votes);
+      const id = Number($votes.dataset.zoId);
+      const score = state.scores.message.get(id)?.score ?? 0;
+      if (here === undefined || score < 1) {
+        continue;
+      }
+
+      const key = topicKey(here.streamId, here.topic);
+      keys.set($votes, key);
+      const leader = best.get(key);
+      if (
+        leader === undefined ||
+        score > leader.score ||
+        (score === leader.score && id < leader.id)
+      ) {
+        best.set(key, {id, score});
+      }
+    }
+
+    for (const $votes of $all) {
+      const top =
+        best.get(keys.get($votes))?.id === Number($votes.dataset.zoId);
+      $votes.classList.toggle("zo-top", top);
+      $votes.title = top ? "The best-voted message in this topic" : "";
     }
   }
 
@@ -865,21 +949,34 @@
       renderAllVotes(kind, target.id);
       if (kind === "topic") {
         scheduleNest();
+      } else {
+        markTop();
       }
     }
   }
 
   // `resolve` returns the identifying message (or undefined) when clicked.
+  // A topic's votes are an up and a down arrow around its score. A message's
+  // are drawn as on LessWrong's comments: the score between two angle
+  // brackets, the left one voting down and the right one up.
   function buildVotes(kind, id, resolve) {
     const $votes = element("span", `zo-votes zo-votes-${kind}`);
     $votes.dataset.kind = kind;
     $votes.dataset.zoId = String(id);
+    const sideways = kind === "message";
     const what = kind === "topic" ? "topic" : "message";
-    for (const [className, label, glyph, direction] of [
-      ["zo-up", `Upvote this ${what}`, "▲", 1],
-      ["zo-down", `Downvote this ${what}`, "▼", -1],
+    const $score = element("span", "zo-score");
+    $score.title = "Score (votes are anonymous)";
+    const buttons = {};
+    for (const [className, label, glyph, direction, bracket] of [
+      ["zo-up", `Upvote this ${what}`, "▲", 1, "M6 3 L11 8 L6 13"],
+      ["zo-down", `Downvote this ${what}`, "▼", -1, "M10 3 L5 8 L10 13"],
     ]) {
-      const $button = element("button", className, glyph);
+      const $button = element("button", className, sideways ? "" : glyph);
+      if (sideways) {
+        $button.append(icon("zo-icon", bracket));
+      }
+
       $button.type = "button";
       $button.setAttribute("aria-label", label);
       $button.title = label;
@@ -898,12 +995,14 @@
 
         void castVote(kind, target, direction);
       });
-      $votes.append($button);
+      buttons[direction] = $button;
     }
 
-    const $score = element("span", "zo-score");
-    $score.title = "Score (votes are anonymous)";
-    $votes.querySelector(".zo-up").after($score);
+    $votes.append(
+      ...(sideways
+        ? [buttons[-1], $score, buttons[1]]
+        : [buttons[1], $score, buttons[-1]]),
+    );
     return $votes;
   }
 
@@ -2264,6 +2363,7 @@
       }
     }
 
+    markTop();
     for (const [id, reactions] of Object.entries(inline?.reactions ?? {})) {
       state.inline.set(Number(id), reactions);
       if (reactions.length > 0) {
@@ -2288,6 +2388,16 @@
   }
 
   // ---------------------------------------------------------- message rows
+
+  // Closes every message's ⋯ menu.
+  function closeMenus() {
+    for (const $open of document.querySelectorAll(".zo-actions.zo-open")) {
+      $open.classList.remove("zo-open");
+      $open
+        .querySelector(".zo-more-button")
+        ?.setAttribute("aria-expanded", "false");
+    }
+  }
 
   // What every feature needs: a message row with its box and its text.
   function structureIsKnown($row) {
@@ -2353,19 +2463,28 @@
       checkFeatures($row);
     }
 
-    // Two separate pieces, so nothing moves when the pointer arrives:
-    //   .zo-meta  in the message's own flow, below its text, always shown:
-    //             thread chips, reply count, a non-zero score.
-    //   .zo-bar   a toolbar that floats over the message's top edge on hover:
-    //             vote, reply, thread, one-click reactions.
+    // Three separate pieces, so nothing moves when the pointer arrives:
+    //   .zo-actions  always shown, in gray, at the message's top right, in
+    //                Zulip's own controls column: vote and Reply.
+    //   .zo-bar      a menu that opens under them from the ⋯ button:
+    //                thread, one-click reactions, Muse edit.
+    //   .zo-meta     in the message's own flow, below its text, always
+    //                shown: the threads started here, the reply count.
     const $meta = element("div", "zo-meta");
-    const $static = element("span", "zo-static-score");
-    $static.dataset.zoId = String(id);
-    $static.title = "This message's score";
+    const $actions = element("span", "zo-actions");
     const $bar = element("div", "zo-bar");
-    const $reply = element("button", "zo-reply-button zo-on-hover", "↩ Reply");
+    // An arrow that comes up from the right and turns left.
+    const $reply = element("button", "zo-reply-button");
+    $reply.append(
+      icon(
+        "zo-icon zo-reply-icon",
+        "M13.5 13 C13.5 8.5 10.5 6 4 6",
+        "M7.5 2.5 L3.5 6 L7.5 9.5",
+      ),
+    );
     $reply.type = "button";
     $reply.title = "Reply to this message";
+    $reply.setAttribute("aria-label", "Reply to this message");
     $reply.addEventListener("click", (event) => {
       event.stopPropagation();
       startReply($row, id);
@@ -2394,18 +2513,59 @@
     const $museEdit = element(
       "button",
       "zo-muse-edit zo-on-hover",
-      "✎ Ask Muse to edit",
+      "Ask Muse to edit",
     );
     $museEdit.type = "button";
     $museEdit.title =
       "Have Muse edit this reply. Muse does this only for replies it gave you.";
     $museEdit.addEventListener("click", (event) => {
       event.stopPropagation();
-      askMuseEdit($museEdit, id);
+      askMuseEdit($meta, id);
     });
-    $meta.append($threads, $static, $count);
-    $bar.append($votes, $reply, $thread, $emoji, $museEdit);
-    $box.append($meta, $bar);
+    const $sri = element(
+      "button",
+      "zo-sri-button zo-on-hover",
+      "\u2192 SRI question",
+    );
+    $sri.type = "button";
+    $sri.title =
+      "Make an SRI question from this message. You look it over in SRI before it is added; Muse phrases it if it can.";
+    $sri.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeMenus();
+      void startSriQuestion(id);
+    });
+    // Nothing appears by itself when the pointer passes: the menu opens on
+    // a click on this button and closes on a press anywhere else.
+    const $more = element("button", "zo-more-button", "⋯");
+    $more.type = "button";
+    $more.title = "Thread, reactions, SRI question";
+    $more.setAttribute("aria-label", "More: thread, reactions, SRI question");
+    $more.setAttribute("aria-expanded", "false");
+    $more.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const open = !$actions.classList.contains("zo-open");
+      closeMenus();
+      $actions.classList.toggle("zo-open", open);
+      $more.setAttribute("aria-expanded", String(open));
+      if (open) {
+        markReacted($row);
+      }
+    });
+    $meta.append($threads, $count);
+    $bar.append($thread, $emoji, $museEdit, $sri);
+    $actions.append($bar, $votes, $more, $reply);
+    // Last in Zulip's controls column, so Reply sits right next to the
+    // time. Without that column the gray controls take a line of their own
+    // under the message (see overlay.css).
+    const $controls = $box.querySelector(":scope > .message_controls");
+    if ($controls === null) {
+      $box.append($actions);
+    } else {
+      $controls.append($actions);
+    }
+
+    $box.append($meta);
     renderAllVotes("message", id);
     renderVotes($votes);
     markReply($row, id);
@@ -2423,7 +2583,6 @@
         state.uncovered.add(id);
         $row.dataset.zoUncovered = "";
         $votes.remove();
-        $static.remove();
       }
 
       queue("message", id);
@@ -2446,14 +2605,16 @@
   // messages itself, with the asker's access). For an edit: the message id
   // and the instruction.
 
-  // [glyph, what it says about the text] in the order the panel offers them.
+  // [glyph, what it says about the text, the word on its button] in the
+  // order the panel offers them.
   // The first is the default: nothing here knows whether the user has read
   // the answer.
   const museLabels = [
-    ["\u{1F534}", "posted unread"],
-    ["\u{1F7E1}", "read, not verified"],
-    ["\u{1F7E2}", "endorsed"],
+    ["\u{1F534}", "posted unread", "Unread"],
+    ["\u{1F7E1}", "read, not verified", "Read"],
+    ["\u{1F7E2}", "endorsed", "Endorsed"],
   ];
+  const NO_MUSE_TOPIC = "give the draft a channel topic first";
   const MUSE_POLL_DELAYS = [2000, 3000, 5000]; // Then every ten seconds.
   const MUSE_POLL_LIMIT = 5 * 60_000;
 
@@ -2556,20 +2717,131 @@
     return typeof error === "string" ? error : `error ${response.status}`;
   }
 
-  // Keys typed in our own fields must not reach Zulip's keyboard shortcuts.
-  function keepKeys($field) {
+  // Zulip's hotkeys must not hear keys pressed inside our own controls.
+  // Escape is passed on unless `escape` takes it.
+  function keepKeys($field, escape) {
     for (const type of ["click", "mousedown", "keyup", "keypress", "keydown"]) {
       $field.addEventListener(type, (event) => {
         if (type !== "keydown" || event.key !== "Escape") {
           event.stopPropagation();
+        } else if (escape !== undefined) {
+          event.stopPropagation();
+          event.preventDefault();
+          escape();
         }
       });
     }
   }
 
-  function closeMusePanel() {
-    if (state.musePanel !== undefined) {
-      state.musePanel.hidden = true;
+  // The first of Zulip's icon-font glyphs that this page's stylesheet has,
+  // as a class name; undefined on a page without that font.
+  function museIcon() {
+    const $probe = element("i", "zulip-icon");
+    document.body.append($probe);
+    const icon = ["zulip-icon-smart-toy", "zulip-icon-bot"].find((name) => {
+      $probe.className = `zulip-icon ${name}`;
+      const {content} = getComputedStyle($probe, "::before");
+      return content !== "" && content !== "none" && content !== "normal";
+    });
+    $probe.remove();
+    return icon;
+  }
+
+  // A tooltip: Zulip's own kind where its compose buttons were found (it
+  // draws one for any element of this class), the browser's elsewhere.
+  function museTip($element, text) {
+    if (state.museStock) {
+      $element.classList.add("tippy-zulip-delayed-tooltip");
+      $element.dataset.tippyContent = text;
+    } else {
+      $element.title = text;
+    }
+  }
+
+  // The compose-box button shows what the panel is doing while it is closed.
+  function markMuseButton() {
+    const $button = document.querySelector(".zo-muse-button");
+    const $panel = state.musePanel;
+    if ($button === null) {
+      return;
+    }
+
+    const open = $panel !== undefined && !$panel.hidden;
+    const usable = museContext() !== undefined;
+    $button.classList.toggle("zo-muse-open", open);
+    $button.classList.toggle("zo-muse-off", !usable);
+    $button.classList.toggle(
+      "zo-muse-busy",
+      !open && $panel?.dataset.state === "asking",
+    );
+    $button.classList.toggle(
+      "zo-muse-ready",
+      !open && $panel?.dataset.unseen !== undefined,
+    );
+    $button.setAttribute("aria-expanded", String(open));
+    const tip = usable
+      ? $panel?.dataset.unseen === undefined
+        ? "Ask Muse"
+        : "Ask Muse: an answer is waiting"
+      : "Ask Muse (in a channel topic)";
+    const $slot = $button.parentElement;
+    if ($slot.classList.contains("compose_button_tooltip")) {
+      $slot.dataset.tippyContent = tip;
+      // Zulip reads the attribute when it first shows the tooltip; after
+      // that the tooltip itself has to be told, where this script can
+      // reach it (it cannot from a browser extension).
+      $slot._tippy?.setContent(tip);
+    } else {
+      $button.title = tip;
+    }
+  }
+
+  // The compose box grows upwards from the window's bottom edge, and Zulip
+  // sizes its own parts of it without knowing of the panel. Keep the panel's
+  // top below Zulip's top bar: first by shortening the answer, which scrolls,
+  // then by letting the whole panel scroll.
+  function fitMuse() {
+    const $panel = state.musePanel;
+    if ($panel === undefined || $panel.hidden || !$panel.isConnected) {
+      return;
+    }
+
+    const $answer = $panel.querySelector(".zo-muse-answer");
+    $answer.style.maxHeight = "";
+    $panel.style.maxHeight = "";
+    const floor =
+      (document
+        .querySelector("#navbar-fixed-container")
+        ?.getBoundingClientRect().bottom ?? 0) + 8;
+    let over = floor - $panel.getBoundingClientRect().top;
+    if (over <= 0) {
+      return;
+    }
+
+    if (!$answer.hidden) {
+      const height = $answer.getBoundingClientRect().height;
+      const shorter = Math.max(60, height - over);
+      $answer.style.maxHeight = `${shorter}px`;
+      over -= height - shorter;
+    }
+
+    if (over > 0) {
+      const height = $panel.getBoundingClientRect().height;
+      $panel.style.maxHeight = `${Math.max(100, height - over)}px`;
+    }
+  }
+
+  // `refocus` puts the caret back in the draft, for a close from the keyboard.
+  function closeMusePanel(refocus) {
+    const $panel = state.musePanel;
+    if ($panel === undefined || $panel.hidden) {
+      return;
+    }
+
+    $panel.hidden = true;
+    markMuseButton();
+    if (refocus === true) {
+      document.querySelector("#compose-textarea")?.focus();
     }
   }
 
@@ -2581,52 +2853,97 @@
     }
 
     const $panel = element("div", "zo-muse");
-    const $about = element("div", "zo-muse-about");
-    const $close = element("button", "zo-muse-close", "×");
+    $panel.setAttribute("role", "group");
+    $panel.setAttribute("aria-label", "Ask Muse");
+    $panel.dataset.state = "idle";
+    const escape = () => {
+      closeMusePanel(true);
+    };
+
+    const $head = element("div", "zo-muse-head");
+    const $glyph = element("i", `zo-muse-glyph zulip-icon ${museIcon() ?? ""}`);
+    $glyph.setAttribute("aria-hidden", "true");
+    const $title = element("span", "zo-muse-title", "Ask Muse");
+    const $about = element("span", "zo-muse-about");
+    const $close = element("button", "zo-muse-close");
     $close.type = "button";
-    $close.title = "Close (the answer is kept until you ask again)";
-    $close.addEventListener("click", closeMusePanel);
+    museTip($close, "Close (Esc); the answer is kept");
+    $close.setAttribute("aria-label", "Close Ask Muse");
+    const $cross = element("i", "zulip-icon zulip-icon-close");
+    $cross.setAttribute("aria-hidden", "true");
+    $close.append($cross);
+    $close.addEventListener("click", () => {
+      closeMusePanel(true);
+    });
+    $head.append($glyph, $title, $about, $close);
+
+    const $form = element("div", "zo-muse-form");
     const $question = element("textarea", "zo-muse-question");
-    $question.rows = 2;
+    $question.rows = 1;
     $question.maxLength = state.muse.limits.question_chars;
-    $question.placeholder =
-      "Ask Muse. Only you see the answer; nothing is posted.";
-    keepKeys($question);
+    $question.placeholder = "Ask about this topic or your draft";
+    $question.setAttribute("aria-label", "Your question for Muse");
+    const $ask = element(
+      "button",
+      "zo-muse-ask-button action-button action-button-solid-brand",
+      "Ask",
+    );
+    $ask.type = "button";
+    museTip($ask, "Ask Muse (Enter)");
+    $form.append($question, $ask);
+
+    const $sent = element("div", "zo-muse-sent");
     const $include = element("label", "zo-muse-include");
     const $includeBox = element("input");
     $includeBox.type = "checkbox";
-    $include.append($includeBox, " Include the selected message");
-    const $sent = element(
-      "div",
-      "zo-muse-sent",
-      "Sent to Muse: your question, your draft so far, and which topic (and selected message) it is about.",
+    $include.append($includeBox, "Include the selected message");
+    $sent.append(
+      element(
+        "span",
+        "zo-muse-note",
+        "Only you see the answer; nothing is posted. Muse gets your question, your draft and this topic.",
+      ),
+      $include,
     );
-    const $ask = element("button", "zo-muse-ask-button", "Ask Muse");
-    $ask.type = "button";
+
     const $status = element("div", "zo-muse-status");
+    $status.setAttribute("role", "status");
     const $answer = element("pre", "zo-muse-answer");
+    $answer.tabIndex = 0;
+    $answer.setAttribute("aria-label", "Muse's answer");
     $answer.hidden = true;
     const $actions = element("div", "zo-muse-actions");
     $actions.hidden = true;
     const $labels = element("span", "zo-muse-labels");
-    for (const [glyph, meaning] of museLabels) {
-      const $label = element("button", "zo-muse-label", glyph);
+    $labels.setAttribute("role", "radiogroup");
+    $labels.setAttribute("aria-label", "Label for the inserted block");
+    for (const [glyph, meaning, word] of museLabels) {
+      const $label = element("button", "zo-muse-label");
       $label.type = "button";
-      $label.title = `Label the inserted block ${glyph}: ${meaning}`;
+      museTip($label, `Label the block ${glyph}: ${meaning}`);
       $label.dataset.label = glyph;
+      $label.setAttribute("role", "radio");
+      $label.append(
+        element("span", "zo-muse-label-glyph", glyph),
+        element("span", "zo-muse-label-word", word),
+      );
       $label.addEventListener("click", () => {
         $panel.dataset.label = glyph;
         for (const $other of $labels.children) {
           $other.classList.toggle("zo-mine", $other === $label);
+          $other.setAttribute("aria-checked", String($other === $label));
         }
       });
       $labels.append($label);
     }
 
-    const $insert = element("button", "zo-muse-insert", "Insert into draft");
+    const $insert = element(
+      "button",
+      "zo-muse-insert action-button action-button-solid-brand",
+      "Insert into draft",
+    );
     $insert.type = "button";
-    $insert.title =
-      "Adds the answer to your draft in a labelled spoiler block. Nothing is sent.";
+    museTip($insert, "Add to your draft; nothing is sent");
     $insert.addEventListener("click", async () => {
       const $textarea = document.querySelector("#compose-textarea");
       if ($textarea === null || $textarea.offsetParent === null) {
@@ -2644,20 +2961,86 @@
       $textarea.value =
         draft + (draft === "" || draft.endsWith("\n\n") ? "" : "\n\n") + block;
       $textarea.dispatchEvent(new Event("input", {bubbles: true}));
-      $textarea.focus();
+      // The answer is in the draft now; the panel gives its room back and
+      // keeps the answer for the button to show again.
+      closeMusePanel(true);
+      $textarea.scrollTop = $textarea.scrollHeight;
     });
-    const $copy = element("button", "zo-muse-copy", "Copy");
+    const $copy = element(
+      "button",
+      "zo-muse-copy action-button action-button-subtle-neutral",
+      "Copy",
+    );
     $copy.type = "button";
-    $copy.title = "Copy the answer's text, without a label";
-    $copy.addEventListener("click", () => {
-      void navigator.clipboard.writeText($answer.textContent);
+    museTip($copy, "Copy the answer's text, without a label");
+    $copy.addEventListener("click", async () => {
+      await navigator.clipboard.writeText($answer.textContent);
+      $status.textContent = "Copied the answer's text, without a label.";
     });
-    $actions.append($labels, $insert, $copy);
+    $actions.append($labels, $copy, $insert);
+
+    // As tall as its text, up to the stylesheet's max-height; a scroll bar
+    // only beyond that.
+    const grow = () => {
+      $question.style.height = "auto";
+      const height = $question.scrollHeight + 2;
+      const changed = $question.style.height !== `${height}px`;
+      $question.style.height = `${height}px`;
+      $question.style.overflowY =
+        height > $question.getBoundingClientRect().height + 1
+          ? "auto"
+          : "hidden";
+      if (changed) {
+        fitMuse();
+      }
+    };
+
+    $question.addEventListener("input", () => {
+      grow();
+      // A refusal was about the question as it stood.
+      if ($panel.dataset.state === "failed") {
+        $panel.dataset.state = "idle";
+        $status.textContent = "";
+        fitMuse();
+      }
+    });
+    $question.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        $ask.click();
+      }
+    });
+
+    // What the status line says while Muse works; the seconds tick on their
+    // own, since Muse is asked about only every ten seconds.
+    const waiting = (phase, began) => {
+      const seconds = Math.round((Date.now() - began) / 1000);
+      const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+      $status.textContent = `Muse is ${phase} (${clock}). An answer usually takes 30 s to a few minutes; you can keep writing.`;
+    };
+
+    const finish = (stateName, text) => {
+      $panel.dataset.state = stateName;
+      $status.textContent = text;
+      $ask.disabled = false;
+      if ($panel.hidden) {
+        $panel.dataset.unseen = "";
+      }
+
+      markMuseButton();
+      fitMuse();
+    };
 
     $ask.addEventListener("click", async () => {
       const context = museContext();
       const question = $question.value.trim();
-      if (context === undefined || question === "") {
+      if (context === undefined) {
+        finish("failed", `Not asked: ${NO_MUSE_TOPIC}.`);
+        return;
+      }
+
+      if (question === "") {
+        $question.focus();
         return;
       }
 
@@ -2666,9 +3049,13 @@
           .querySelector("#compose-textarea")
           ?.value.slice(0, state.muse.limits.draft_chars) ?? "";
       const selected = $includeBox.checked ? museSelected(context) : undefined;
+      // Not left on the button: a disabled button hears no keys, and Escape
+      // would reach Zulip, which closes the compose box.
+      $question.focus();
       $ask.disabled = true;
       $answer.hidden = true;
       $actions.hidden = true;
+      $panel.dataset.state = "asking";
       $status.textContent = "Asking Muse…";
       const accepted = await muse("POST", "/ask", {
         stream_id: context.streamId,
@@ -2678,47 +3065,77 @@
         selected_message_ids: selected === undefined ? [] : [selected],
       });
       if (accepted?.status !== 202) {
-        $status.textContent = `Not asked: ${museRefusal(accepted)}`;
-        $ask.disabled = false;
+        finish("failed", `Not asked: ${museRefusal(accepted)}`);
         return;
       }
 
       const began = Date.now();
+      let phase = "about to start";
+      waiting(phase, began);
+      fitMuse();
+      const ticking = setInterval(() => {
+        waiting(phase, began);
+      }, 1000);
       const told = await museWait(accepted.body.id, (now) => {
-        const seconds = Math.round((Date.now() - began) / 1000);
-        $status.textContent = `Muse is ${now.status === "queued" ? "about to start" : "working"} (${seconds} s; an answer usually takes 30 s to a few minutes). You can keep writing.`;
+        phase = now.status === "queued" ? "about to start" : "working";
       });
-      $ask.disabled = false;
+      clearInterval(ticking);
       if (told?.status !== "done") {
-        $status.textContent =
+        finish(
+          "failed",
           told === undefined
             ? "No answer came back in five minutes, or Muse went out of reach."
-            : "Muse produced no answer. Ask again.";
+            : "Muse produced no answer. Ask again.",
+        );
         return;
       }
 
-      $status.textContent =
-        "Muse's answer, shown only to you. Read it before you use it.";
       $answer.textContent = told.answer;
       $answer.hidden = false;
+      $answer.scrollTop = 0;
       $actions.hidden = false;
       $labels.firstElementChild.click();
+      finish("done", "Muse's answer. Read it before you use it.");
     });
-    $panel.append(
-      $close,
-      $about,
-      $question,
-      $include,
-      $sent,
-      $ask,
-      $status,
-      $answer,
-      $actions,
-    );
+
+    $panel.append($head, $form, $sent, $status, $answer, $actions);
+    // Keys in the panel are ours: Zulip must not hear its shortcuts typed
+    // into the question, and Escape closes the panel, not the compose box.
+    keepKeys($panel, escape);
     $panel.hidden = true;
-    document.body.append($panel);
     state.musePanel = $panel;
     return $panel;
+  }
+
+  // "channel > topic" in the panel's heading, for the draft's current topic.
+  async function nameMuseTopic() {
+    const context = museContext();
+    const $about = state.musePanel?.querySelector(".zo-muse-about");
+    if ($about === undefined || $about === null) {
+      return;
+    }
+
+    // The topic was cleared, or the draft now goes somewhere else.
+    if (context === undefined) {
+      if ($about.textContent !== NO_MUSE_TOPIC) {
+        $about.textContent = NO_MUSE_TOPIC;
+      }
+
+      return;
+    }
+
+    if (!state.museChannels.has(context.streamId)) {
+      const channel = await zulipGet(`/streams/${context.streamId}`);
+      state.museChannels.set(
+        context.streamId,
+        channel?.stream?.name ?? `channel ${context.streamId}`,
+      );
+    }
+
+    const text = `${state.museChannels.get(context.streamId)} > ${context.topic}`;
+    if ($about.textContent !== text) {
+      $about.textContent = text;
+    }
   }
 
   async function openMusePanel() {
@@ -2732,7 +3149,7 @@
 
     const $panel = musePanel();
     if (!$panel.hidden) {
-      closeMusePanel();
+      closeMusePanel(true);
       return;
     }
 
@@ -2740,18 +3157,28 @@
     const $include = $panel.querySelector(".zo-muse-include");
     $include.hidden = selected === undefined;
     $include.querySelector("input").checked = false;
-    const channel = await zulipGet(`/streams/${context.streamId}`);
-    $panel.querySelector(".zo-muse-about").textContent =
-      `Ask Muse about ${channel?.stream?.name ?? `channel ${context.streamId}`} > ${context.topic}`;
+    await nameMuseTopic();
+    // A refusal that was read before the panel was closed is not said again.
+    if (
+      $panel.dataset.state === "failed" &&
+      $panel.dataset.unseen === undefined
+    ) {
+      $panel.dataset.state = "idle";
+      $panel.querySelector(".zo-muse-status").textContent = "";
+    }
+
+    delete $panel.dataset.unseen;
     $panel.hidden = false;
     placeMuse();
+    fitMuse();
     $panel.querySelector(".zo-muse-question").focus();
   }
 
-  // The Ask Muse button sits just above the compose box's top right corner
-  // while that box is open, and the panel above the button. Both are placed
-  // from the text box's position, so nothing of Zulip's own compose markup
-  // is depended on beyond #compose-textarea.
+  // The Ask Muse button is one more button in Zulip's own row of compose
+  // buttons, after "Add saved snippet", and the panel opens inside the
+  // compose box where Zulip shows its banners. Both are therefore part of
+  // the compose box: Zulip closes that box on a click anywhere outside it.
+  // On a page without that row, a plain button goes under the text box.
   function placeMuse() {
     const $textarea = document.querySelector("#compose-textarea");
     const open =
@@ -2761,33 +3188,81 @@
       $textarea.offsetParent !== null;
     let $button = document.querySelector(".zo-muse-button");
     if (!open) {
-      $button?.remove();
+      $button?.parentElement.remove();
       closeMusePanel();
       return;
     }
 
     if ($button === null) {
-      $button = element("button", "zo-muse-button", "Ask Muse");
-      $button.type = "button";
-      $button.title =
-        "Ask Muse a question while you write. Only you see the answer; nothing is posted.";
+      const $slot = element("div", "zo-muse-slot");
+      $button = element("a", "zo-muse-button");
+      $button.setAttribute("role", "button");
+      $button.setAttribute("aria-label", "Ask Muse");
+      $button.tabIndex = 0;
       $button.addEventListener("mousedown", (event) => {
-        // Keep the compose box's focus, or Zulip may close it.
+        // Keep the caret in the draft.
         event.preventDefault();
       });
-      $button.addEventListener("click", () => {
+      $button.addEventListener("click", (event) => {
+        event.preventDefault();
         void openMusePanel();
       });
-      document.body.append($button);
+      $button.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          event.stopPropagation();
+          void openMusePanel();
+        }
+      });
+      $slot.append($button);
+      const $row = document.querySelector(
+        "#message-formatting-controls-container .compose-control-buttons-container",
+      );
+      const icon = $row === null ? undefined : museIcon();
+      state.museStock = icon !== undefined;
+      if (icon === undefined) {
+        $slot.classList.add("zo-muse-plain");
+        $button.textContent = "Ask Muse";
+        $textarea.after($slot);
+      } else {
+        $slot.classList.add(
+          "compose_control_button_container",
+          "compose_button_tooltip",
+        );
+        $button.classList.add("compose_control_button", "zulip-icon", icon);
+        const $before = (
+          $row.querySelector(".saved_snippets_widget") ??
+          $row.querySelector(".emoji_map")
+        )?.closest(".compose_control_button_container");
+        if ($before === undefined || $before === null) {
+          $row.prepend($slot);
+        } else {
+          $before.after($slot);
+        }
+      }
     }
 
-    const box = $textarea.getBoundingClientRect();
-    $button.style.left = `${Math.round(box.right - $button.offsetWidth)}px`;
-    $button.style.top = `${Math.round(box.top - $button.offsetHeight - 6)}px`;
     const $panel = state.musePanel;
+    if ($panel !== undefined && !$panel.isConnected) {
+      const $banners = document.querySelector("#compose_banners");
+      if ($banners === null) {
+        $textarea.before($panel);
+      } else {
+        $banners.after($panel);
+      }
+
+      // Whatever else is in the compose box changes height after the
+      // events this script hears: the text box as the draft grows, Zulip's
+      // banners as they come and go.
+      if (globalThis.ResizeObserver !== undefined) {
+        new ResizeObserver(fitMuse).observe($panel.parentElement);
+      }
+    }
+
+    markMuseButton();
     if ($panel !== undefined && !$panel.hidden) {
-      $panel.style.right = `${Math.round(globalThis.innerWidth - box.right)}px`;
-      $panel.style.bottom = `${Math.round(globalThis.innerHeight - box.top + $button.offsetHeight + 12)}px`;
+      void nameMuseTopic();
+      fitMuse();
     }
   }
 
@@ -2808,41 +3283,73 @@
   }
 
   // Muse edits only its replies to the person asking, and decides the new
-  // wording itself; its refusal, or what it says instead, is shown here.
-  function askMuseEdit($button, id) {
+  // wording itself; its refusal, or what it says instead, is shown in a
+  // notice. The instruction is typed in a row under the message, in the
+  // message's own flow, which then shows that Muse is working. The outcome
+  // is a notice because Zulip redraws an edited message, and the row with it.
+  function askMuseEdit($meta, id) {
     document.querySelector(".zo-muse-ask")?.remove();
-    const $ask = element("span", "zo-muse-ask");
-    const $input = element("input");
+    const $ask = element("div", "zo-muse-ask");
+    const $input = element("input", "zo-muse-ask-input");
     $input.type = "text";
     $input.maxLength = state.muse.limits.instruction_chars;
-    $input.placeholder = "What should Muse change? Then Enter";
-    keepKeys($input);
-    $input.addEventListener("keydown", async (event) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        $ask.remove();
-        return;
-      }
-
-      const instruction = $input.value.trim();
-      if (event.key !== "Enter" || instruction === "") {
-        return;
-      }
-
+    $input.placeholder = "What should Muse change in this reply?";
+    $input.setAttribute("aria-label", "What Muse should change in this reply");
+    const $go = element(
+      "button",
+      "zo-muse-ask-go action-button action-button-subtle-brand",
+      "Ask Muse",
+    );
+    $go.type = "button";
+    $go.title = "Ask Muse to edit its reply (Enter)";
+    const $cancel = element(
+      "button",
+      "zo-muse-ask-cancel action-button action-button-text-neutral",
+      "Cancel",
+    );
+    $cancel.type = "button";
+    $cancel.title = "Cancel (Esc)";
+    const $status = element("span", "zo-muse-ask-status");
+    $status.setAttribute("role", "status");
+    $status.hidden = true;
+    const cancel = () => {
       $ask.remove();
+    };
+
+    const submit = async () => {
+      const instruction = $input.value.trim();
+      if (instruction === "") {
+        $input.focus();
+        return;
+      }
+
+      for (const $control of [$input, $go, $cancel]) {
+        $control.hidden = true;
+      }
+
+      $status.hidden = false;
+      $status.textContent = "Asking Muse…";
       const accepted = await muse("POST", "/edit", {
         message_id: id,
         instruction,
       });
       if (accepted?.status !== 202) {
+        $ask.remove();
         notice(`Muse did not take the edit: ${museRefusal(accepted)}`);
         return;
       }
 
-      notice(
-        "Muse is working on the edit; this usually takes 30 s to a few minutes",
-      );
+      const began = Date.now();
+      const tick = () => {
+        const seconds = Math.round((Date.now() - began) / 1000);
+        $status.textContent = `Muse is working on the edit (${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}); this usually takes 30 s to a few minutes.`;
+      };
+
+      tick();
+      const ticking = setInterval(tick, 1000);
       const told = await museWait(accepted.body.id, () => {});
+      clearInterval(ticking);
+      $ask.remove();
       if (told?.status !== "done") {
         notice("Muse did not finish the edit; its reply is unchanged");
       } else if (told.edited) {
@@ -2854,10 +3361,111 @@
       } else {
         notice(`Muse left its reply unchanged: ${told.answer}`);
       }
+    };
+
+    keepKeys($ask, cancel);
+    $input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        void submit();
+      }
     });
-    $ask.append($input);
-    $button.after($ask);
+    $go.addEventListener("click", () => {
+      void submit();
+    });
+    $cancel.addEventListener("click", cancel);
+    $ask.append($input, $go, $cancel, $status);
+    $meta.append($ask);
     $input.focus();
+  }
+
+  // ------------------------------------------------------- F8: SRI question
+
+  // What Muse is asked to do with the message. It reads the message and its
+  // topic itself; the answer is taken apart by sriWording.
+  const SRI_QUESTION_ASK =
+    "Turn the selected message into a research question for our list of open questions. Answer with two parts and nothing else. First a single line that starts with 'Question:' and states the question in one self-contained sentence. Then a part that starts with 'Details:' and gives what someone outside this conversation needs: what is known, what was tried, and what would count as an answer. Use only what the message and its topic say. Do not answer the question.";
+
+  // Muse's answer as a title and a statement; undefined if it has neither
+  // part.
+  function sriWording(answer) {
+    const text = /^[\s*#>_-]*Question:\**[ \t]*(.+)$/im.exec(answer)?.[1];
+    const detail = /^[\s*#>_-]*Details:\**\s*([\s\S]+)$/im.exec(answer)?.[1];
+    if (text === undefined || detail === undefined) {
+      return undefined;
+    }
+
+    return {
+      text: text.replaceAll("**", "").trim().slice(0, 500),
+      detail: detail.trim().slice(0, 5000),
+    };
+  }
+
+  // Hands a message to the app's SRI side as a question to look over: at
+  // once in the message's own words, and again in Muse's wording if Muse
+  // can be asked and answers. Nothing is added to SRI by this; the person
+  // does that there.
+  async function startSriQuestion(id) {
+    const message = (
+      await zulipGet(`/messages/${id}`, {apply_markdown: "false"})
+    )?.message;
+    if (message === undefined || message.type !== "stream") {
+      notice("that message could not be read, so no question was made");
+      return;
+    }
+
+    // Without the line our own replies and threads begin with.
+    const source = message.content
+      .replace(/^@_\*\*[^\n]*\]\([^\n)]*\/near\/\d+\)\s*/, "")
+      .trim();
+    const own = {
+      draft: `${id}-${Date.now()}`,
+      text: shorten(plainText(source), 200),
+      detail: source.slice(0, 5000),
+      thread: `${location.origin}/${topicHash(message.stream_id, message.subject)}/near/${id}`,
+      askedBy: String(message.sender_full_name ?? "").slice(0, 120),
+    };
+    const ask =
+      state.muse !== undefined &&
+      isOn("muse") &&
+      SRI_QUESTION_ASK.length <= state.muse.limits.question_chars;
+    try {
+      await bridge.sriQuestion({...own, muse: ask ? "asked" : "none"});
+    } catch {
+      notice("the app did not take the message, so no question was made");
+      return;
+    }
+
+    if (!ask) {
+      return;
+    }
+
+    const accepted = await muse("POST", "/ask", {
+      stream_id: message.stream_id,
+      topic: message.subject,
+      question: SRI_QUESTION_ASK,
+      draft: "",
+      selected_message_ids: [id],
+    });
+    const told =
+      accepted?.status === 202
+        ? await museWait(accepted.body.id, () => undefined)
+        : undefined;
+    const wording =
+      told?.status === "done" ? sriWording(String(told.answer)) : undefined;
+    // The dialog may be gone by now; the app then lets this pass.
+    await bridge
+      .sriQuestion(
+        wording === undefined
+          ? {...own, muse: "failed"}
+          : {
+              ...own,
+              ...wording,
+              askedBy: `${own.askedBy}, phrased by Muse`.slice(0, 120),
+              muse: "done",
+            },
+      )
+      .catch(() => undefined);
   }
 
   // Offer the feature only where Muse's compose API answers this sign-in.
@@ -2868,13 +3476,16 @@
     }
 
     state.muse = me.body;
-    for (const type of ["focusin", "focusout"]) {
+    // The topic box's "input" is here because the button is dimmed while
+    // the draft has no topic.
+    for (const type of ["focusin", "focusout", "input"]) {
       document.addEventListener(type, () => {
         // Let Zulip finish opening or closing its compose box first.
         setTimeout(placeMuse, 0);
       });
     }
 
+    globalThis.addEventListener("hashchange", placeMuse);
     globalThis.addEventListener("resize", placeMuse);
     markMuse();
     placeMuse();
@@ -2969,6 +3580,13 @@
       ) {
         closeSettingsPanel();
       }
+
+      if (
+        !(event.target instanceof Element) ||
+        event.target.closest(".zo-actions.zo-open") === null
+      ) {
+        closeMenus();
+      }
     });
     document.addEventListener(
       "keydown",
@@ -2979,6 +3597,14 @@
         ) {
           event.stopPropagation();
           closeSettingsPanel();
+        }
+
+        if (
+          event.key === "Escape" &&
+          document.querySelector(".zo-actions.zo-open") !== null
+        ) {
+          event.stopPropagation();
+          closeMenus();
         }
       },
       true,
@@ -3019,5 +3645,6 @@
 
   globalThis.__zulipOverlay.renderThreads = renderThreads; // For the test harness.
   globalThis.__zulipOverlay.museBlock = museBlock; // For extension/test-muse.mjs.
+  globalThis.__zulipOverlay.sriWording = sriWording; // For extension/test-sri.mjs.
   void start();
 })();

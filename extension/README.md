@@ -4,13 +4,15 @@ The same overlay the desktop app injects (`app/overlay/overlay.js`, `overlay.css
 content script on `alignment-theory.zulipchat.com`. Nothing else is installed and no second
 browser engine runs.
 
-| File | Job |
-| --- | --- |
-| `bridge.js` | Gives the overlay script the `zulip_overlay.request` call the desktop app's preload script provides. |
-| `background.js` | Relays those requests to the overlay service, and `zulip_overlay.muse` ones to Muse's compose API; the Zulip page's content security policy does not let the page do it. |
-| `build.mjs` | Writes `dist/chromium`, `dist/firefox` and `dist/firefox-selfhosted` (they differ only in the manifest). `--test` adds builds that run logged out on chat.zulip.org against a service on this machine. |
-| `spectator-shim.js` | Test builds only. |
-| `test-muse.mjs` | Checks the Ask Muse code of `overlay.js` against a stand-in page and a stand-in Muse: `node extension/test-muse.mjs`. |
+| File                | Job                                                                                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bridge.js`         | Gives the overlay script the `zulip_overlay.request` call the desktop app's preload script provides.                                                                                                   |
+| `background.js`     | Relays those requests to the overlay service, and `zulip_overlay.muse` ones to Muse's compose API; the Zulip page's content security policy does not let the page do it.                               |
+| `build.mjs`         | Writes `dist/chromium`, `dist/firefox` and `dist/firefox-selfhosted` (they differ only in the manifest). `--test` adds builds that run logged out on chat.zulip.org against a service on this machine. |
+| `spectator-shim.js` | Test builds only.                                                                                                                                                                                      |
+| `test-muse.mjs`     | Checks the Ask Muse code of `overlay.js` against a stand-in page and a stand-in Muse: `node extension/test-muse.mjs`.                                                                                  |
+| `test-sri.mjs`      | Checks the "SRI question" item of `overlay.js` (desktop app only) against a stand-in page, app and Muse: `node extension/test-sri.mjs`.                                                                |
+| `test-votes.mjs`    | Checks what `overlay.js` draws on a message (vote, Reply, the hover toolbar, the best-voted message) against a stand-in page: `node extension/test-votes.mjs`.                                         |
 
 The extension asks for no permissions beyond running on the organization's Zulip pages. The
 overlay service accepts cross-origin calls, which a token authorises, not a cookie.
@@ -59,13 +61,16 @@ website activity (votes, inline reactions) go to the overlay service.
         --start-url 'https://chat.zulip.org/#narrow/channel/137-feedback'
     pnpm dlx web-ext lint --source-dir extension/dist/firefox
 
-Ask Muse (F7 in `overlay.js`, 1 December 2026) has been run only by `test-muse.mjs`, never in a
-browser and never against a real Muse: the server side is an unmerged pull request on
-`iliad-team/discord-mcp` (its `docs/compose-api.md` is the API). Until that is deployed, Muse
-answers the overlay's first call with a refusal and nothing of the feature is drawn. Before a
-release that carries it: check in a browser where the button lands above the compose box, and
-update the Chrome Web Store's data-use answers (`store-listing.md`), which say no message text is
-sent.
+Ask Muse (F7 in `overlay.js`): besides `test-muse.mjs`, it was run on 1 December 2026 in the
+desktop app on the real organization, against a stand-in Muse for every state and against the
+real Muse for one question (answered in 24 s), whose answer was inserted, labelled and sent in
+`testing-spam`. Not run: the extension builds in a browser (same script and stylesheet, but the
+extension cannot reach Zulip's tooltip object, so the button's tooltip keeps its first text), and
+a real "Ask Muse to edit" (Muse is not in `testing-spam`, and edits only its replies to the
+asker). The button is drawn among Zulip's compose buttons and the panel inside the compose box;
+both must stay inside it, because Zulip closes the compose box on a click anywhere else. Before
+a release that carries it: update the Chrome Web Store's data-use answers (`store-listing.md`),
+which say no message text is sent.
 
 Checked on 20 November 2026 in Chromium and Firefox 160 with the test builds: the overlay draws,
 a vote reaches the service through the relay. Not checked: a signed-in session on the real
