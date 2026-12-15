@@ -39,6 +39,38 @@ export async function zulipPeople(): Promise<unknown> {
   };
 }
 
+// Posts a message in a topic of a channel, as whoever is signed in. Says
+// whether Zulip took it, and the message's number or why not.
+export async function zulipPost(message: {
+  channel: number;
+  topic: string;
+  content: string;
+}): Promise<unknown> {
+  const token = document.querySelector<HTMLInputElement>(
+    'input[name="csrfmiddlewaretoken"]',
+  )?.value;
+  if (token === undefined) {
+    return {ok: false, error: "Nobody is signed in to Zulip there."};
+  }
+
+  const response = await fetch("/json/messages", {
+    method: "POST",
+    headers: {"X-CSRFToken": token},
+    body: new URLSearchParams({
+      type: "stream",
+      to: String(message.channel),
+      topic: message.topic,
+      content: message.content,
+    }),
+  });
+  const said: {id?: number; msg?: string} = await response
+    .json()
+    .catch(() => ({}));
+  return response.ok && typeof said.id === "number"
+    ? {ok: true, id: said.id}
+    : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
+}
+
 // A function of this file as a script for the page, with its argument.
 export function zulipScript<Argument>(
   run: (argument: Argument) => Promise<unknown>,

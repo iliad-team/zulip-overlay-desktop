@@ -187,6 +187,40 @@ export const sriScheduleSchema = z.object({
   dismissed: z.boolean().default(false),
 });
 
+// A meeting that is planned, in a project: when it is, who is in it and
+// what each is there as, and the questions it is about. For each question
+// it says what the meeting is to reach (`goal`), who owns that, what would
+// count as success, what is going to be tried and what has been tried; and,
+// once it was held, what was agreed and what happens next (`outcome`).
+// `thread` is the Zulip conversation it was posted as.
+export const sriPlanRoles = ["Moderator", "Lead", "Audit"] as const;
+const planText = z.string().max(2000);
+const planItem = z.object({
+  questionId: z.uuid(),
+  goal: planText.default(""),
+  ownerId: z.uuid().nullable().default(null),
+  success: planText.default(""),
+  toTry: planText.default(""),
+  tried: planText.default(""),
+  outcome: z.string().max(5000).default(""),
+});
+const planRole = z.string().trim().max(40);
+const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/v);
+const planLength = z.number().int().min(5).max(1440);
+export const sriPlanSchema = z.object({
+  id: z.uuid(),
+  projectId: z.uuid(),
+  title,
+  date: day.nullable(),
+  time: clock.nullable(), // In the time of this computer
+  minutes: planLength.default(60),
+  people: z.array(z.object({personId: z.uuid(), role: planRole})).max(200),
+  items: z.array(planItem).max(50),
+  held: z.boolean().default(false),
+  thread: z.string().max(2000).default(""),
+  createdAt: z.string(),
+});
+
 // Questions, answers and the schedule were added after the first libraries
 // were written, so a file without them is still a valid library. A null
 // schedule means none was ever set; see SriStore.seedSchedule.
@@ -202,6 +236,7 @@ export const sriLibrarySchema = z.object({
   // computer is, once Zulip has said.
   people: z.array(sriPersonSchema).max(5000).default([]),
   me: z.uuid().nullable().default(null),
+  plans: z.array(sriPlanSchema).max(2000).default([]),
   sampled: z.boolean().default(false), // The sample questions were added.
   sampleRound: z.number().int().default(0), // Which edition of them.
 });
@@ -257,6 +292,61 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     id: z.uuid(),
     personId: z.uuid(),
   }),
+  // Plans a meeting in a project: about one of its questions, or about none
+  // yet. It is the last of the library's plans afterwards.
+  z.object({
+    type: z.literal("plan-meeting"),
+    projectId: z.uuid(),
+    questionId: z.uuid().nullable(),
+    title: title.optional(),
+  }),
+  z.object({
+    type: z.literal("save-plan"),
+    id: z.uuid(),
+    title,
+    date: day.nullable(),
+    time: clock.nullable(),
+    minutes: planLength,
+  }),
+  z.object({
+    type: z.literal("plan-question"),
+    id: z.uuid(),
+    questionId: z.uuid(),
+    on: z.boolean(), // On the meeting's list, or off it
+  }),
+  // What the meeting is to reach on one of its questions; what is left out
+  // stays as it is.
+  z.object({
+    type: z.literal("plan-item"),
+    id: z.uuid(),
+    questionId: z.uuid(),
+    goal: planText.optional(),
+    ownerId: z.uuid().nullable().optional(),
+    success: planText.optional(),
+    toTry: planText.optional(),
+    tried: planText.optional(),
+    outcome: z.string().max(5000).optional(),
+  }),
+  // Puts someone in a meeting, by name, as add-member does in a project.
+  z.object({type: z.literal("plan-person"), id: z.uuid(), name: personName}),
+  z.object({
+    type: z.literal("plan-role"),
+    id: z.uuid(),
+    personId: z.uuid(),
+    role: planRole,
+  }),
+  z.object({
+    type: z.literal("plan-drop-person"),
+    id: z.uuid(),
+    personId: z.uuid(),
+  }),
+  z.object({type: z.literal("plan-held"), id: z.uuid(), held: z.boolean()}),
+  z.object({
+    type: z.literal("plan-thread"),
+    id: z.uuid(),
+    thread: z.union([z.literal(""), z.url({protocol: /^https$/v}).max(2000)]),
+  }),
+  z.object({type: z.literal("delete-plan"), id: z.uuid()}),
   z.object({type: z.literal("visit-project"), id: z.uuid()}),
   z.object({type: z.literal("delete-project"), id: z.uuid()}),
   z.object({
@@ -354,6 +444,7 @@ export const sriQuestionDraftSchema = z.object({
 export type SriQuestionDraft = z.infer<typeof sriQuestionDraftSchema>;
 
 export type SriPerson = z.infer<typeof sriPersonSchema>;
+export type SriPlan = z.infer<typeof sriPlanSchema>;
 export type SriPaper = z.infer<typeof sriPaperSchema>;
 export type SriProject = z.infer<typeof sriProjectSchema>;
 export type SriQuestion = z.infer<typeof sriQuestionSchema>;
@@ -413,6 +504,114 @@ export function personNamed(
   return library.people.find((one) => one.name.toLowerCase() === wanted);
 }
 
+// Who is in a planned meeting: those put in it, each with what they are
+// there as, and whoever owns one of its goals, who is in it for that
+// reason alone. `owns` says whether they own a goal.
+export function planPeople(
+  library: SriLibrary,
+  plan: SriPlan,
+): Array<{person: SriPerson; role: string; owns: boolean; added: boolean}> {
+  const owners = new Set(plan.items.map((item) => item.ownerId));
+  const roles = new Map(plan.people.map((one) => [one.personId, one.role]));
+  return [...new Set([...roles.keys(), ...owners])].flatMap((id) => {
+    const person = library.people.find((one) => one.id === id);
+    return person
+      ? [
+          {
+            person,
+            role: roles.get(person.id) ?? "",
+            owns: owners.has(person.id),
+            added: roles.has(person.id),
+          },
+        ]
+      : [];
+  });
+}
+
+// When a planned meeting starts and ends, in the time of this computer;
+// undefined until it has a day and a time.
+export function planTimes(plan: SriPlan): {start: Date; end: Date} | undefined {
+  if (plan.date === null || plan.time === null) {
+    return undefined;
+  }
+
+  const [year, month, date] = plan.date.split("-").map(Number);
+  const [hour, minute] = plan.time.split(":").map(Number);
+  const start = new Date(year!, month! - 1, date, hour, minute);
+  return {start, end: new Date(start.getTime() + plan.minutes * 60_000)};
+}
+
+// The meetings planned about a question: the next one still to be held
+// (the nearest with a day; failing that one without), and the one held
+// last.
+export function questionPlans(
+  library: SriLibrary,
+  questionId: string,
+): {next: SriPlan | undefined; last: SriPlan | undefined; all: SriPlan[]} {
+  const all = library.plans.filter((plan) =>
+    plan.items.some((item) => item.questionId === questionId),
+  );
+  const byDay = (a: SriPlan, b: SriPlan): number =>
+    (a.date ?? "9999").localeCompare(b.date ?? "9999") ||
+    (a.time ?? "").localeCompare(b.time ?? "");
+  return {
+    next: all.filter((plan) => !plan.held).toSorted(byDay)[0],
+    last: all
+      .filter((plan) => plan.held)
+      .toSorted(byDay)
+      .at(-1),
+    all,
+  };
+}
+
+// A planned meeting as text for its thread in Zulip: when it is and who is
+// in it, then each question with what the meeting is to reach on it; once
+// it was held, what was agreed.
+export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
+  const people = planPeople(library, plan);
+  const name = (id: string | null): string =>
+    library.people.find((one) => one.id === id)?.name ?? "";
+  const line = (label: string, text: string): string[] =>
+    text.trim() === "" ? [] : [`- **${label}:** ${text.trim()}`];
+  const when =
+    plan.date === null
+      ? "No day yet"
+      : `${plan.date}${plan.time === null ? "" : ` ${plan.time}`}`;
+  return [
+    `**${plan.held ? "Held" : "Planned"}:** ${when}${
+      plan.date !== null && plan.time !== null
+        ? `, ${plan.minutes} minutes`
+        : ""
+    }`,
+    ...(people.length === 0
+      ? []
+      : [
+          `**People:** ${people
+            .map((one) =>
+              one.role === ""
+                ? one.person.name
+                : `${one.person.name} (${one.role})`,
+            )
+            .join(", ")}`,
+        ]),
+    ...plan.items.flatMap((item, index) => {
+      const question = library.questions.find(
+        (one) => one.id === item.questionId,
+      );
+      return [
+        "",
+        `**${index + 1}. ${question?.text ?? "A question since deleted"}**`,
+        ...line("Goal", item.goal),
+        ...line("Owner", name(item.ownerId)),
+        ...line("Success", item.success),
+        ...line("To try", item.toTry),
+        ...line("Tried already", item.tried),
+        ...(plan.held ? line("Agreed", item.outcome) : []),
+      ];
+    }),
+  ].join("\n");
+}
+
 export function emptyLibrary(): SriLibrary {
   return {
     version: 1,
@@ -424,6 +623,7 @@ export function emptyLibrary(): SriLibrary {
     events: [],
     people: [],
     me: null,
+    plans: [],
     sampled: false,
     sampleRound: 0,
   };
@@ -456,6 +656,57 @@ export function threadLabel(url: string): string {
   const topic = decode(match.groups.topic ?? "");
   const shown = [channel, topic].filter(Boolean).join(" › ");
   return shown === "" ? new URL(url).host : shown;
+}
+
+// A Zulip topic's name as Zulip writes it into a link, and back.
+function topicInLink(topic: string): string {
+  return encodeURIComponent(topic).replaceAll(".", "%2E").replaceAll("%", ".");
+}
+
+// The channel a link leads to: the organization it is in, its number and
+// its name as the link has it. Undefined if the link is to no channel.
+export function zulipChannel(
+  url: string,
+): {origin: string; id: number; slug: string} | undefined {
+  const match =
+    /#narrow\/(?:channel|stream)\/(?<id>\d+)(?<slug>-[^\/]*)?/v.exec(url);
+  if (!match?.groups || !URL.canParse(url)) {
+    return undefined;
+  }
+
+  return {
+    origin: new URL(url).origin,
+    id: Number(match.groups.id),
+    slug: match.groups.slug ?? "",
+  };
+}
+
+// A link to a topic of that channel, at one of its messages if one is
+// named.
+export function zulipTopicLink(
+  channel: {origin: string; id: number; slug: string},
+  topic: string,
+  message?: number,
+): string {
+  return `${channel.origin}/#narrow/channel/${channel.id}${channel.slug}/topic/${topicInLink(
+    topic,
+  )}${message === undefined ? "" : `/near/${message}`}`;
+}
+
+// The topic a link to a Zulip conversation leads to, or undefined.
+export function zulipTopic(url: string): string | undefined {
+  const part =
+    /#narrow\/(?:channel|stream)\/[^\/]*\/topic\/(?<topic>[^\/]*)/v.exec(url)
+      ?.groups?.topic;
+  if (part === undefined) {
+    return undefined;
+  }
+
+  try {
+    return decodeURIComponent(part.replaceAll(/\.(?=[\dA-F]{2})/gv, "%"));
+  } catch {
+    return undefined;
+  }
 }
 
 // Every link in a piece of writing (notes, a description), in order and

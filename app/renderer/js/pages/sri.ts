@@ -22,6 +22,7 @@ import {
   type SriMeeting,
   type SriMeetingDownload,
   type SriMeetingsStep,
+  type SriPlan,
   type SriProject,
   type SriQuestionDraft,
   type SriSchedule,
@@ -32,11 +33,16 @@ import {
   eventText,
   knownPeople,
   parseThreads,
+  planMarkdown,
   sprintStatus,
   sriDestinations,
   sriVerdicts,
+  threadLabel,
   toDay,
   upcomingEvents,
+  zulipChannel,
+  zulipTopic,
+  zulipTopicLink,
 } from "../../../common/sri.ts";
 import {ipcRenderer} from "../typed-ipc-renderer.ts";
 
@@ -60,7 +66,7 @@ import {
   soleProject,
   summaryMarkdown,
 } from "./sri-views.ts";
-import {zulipPeople, zulipScript} from "./sri-zulip.ts";
+import {zulipPeople, zulipPost, zulipScript} from "./sri-zulip.ts";
 
 // Artifacts are "papers" inside the code and the library file, from when
 // that was all they were.
@@ -112,16 +118,26 @@ type Place = {
   page: Page;
   projectId: string | undefined;
   questionId: string | undefined;
+  planId: string | undefined;
   meetingId: string | undefined;
   eventId: string | undefined;
   reader: View["reader"];
 };
+
+// Whether Zulip took a message, as zulipPost says it.
+const zulipPostedSchema = z.union([
+  z.object({ok: z.literal(true), id: z.number().int().positive()}),
+  z.object({ok: z.literal(false), error: z.string().catch("")}),
+]);
 type Values = Record<string, string>;
 
 function field(data: FormData, name: string): string {
   const value = data.get(name);
   return typeof value === "string" ? value.trim() : "";
 }
+
+// What a planned meeting says of each of its questions, in boxes typed into.
+const planFields = ["goal", "success", "toTry", "tried", "outcome"] as const;
 
 // A day chosen in a form, or null if the box was left empty.
 function dayField(data: FormData, name: string): string | null {
@@ -208,6 +224,7 @@ export class SriWorkspace {
 
   private readonly expanded = new Set<string>(); // Questions shown open
   private questionId: string | undefined; // The question whose page is open
+  private planId: string | undefined; // The planned meeting whose page is open
   private reader: View["reader"]; // The artifact whose page is open
   private editingNotes = false;
   private eventId: string | undefined; // The event whose page is open
@@ -495,6 +512,59 @@ export class SriWorkspace {
     "delete-project": (id) => {
       this.page = "projects";
       void this.send({type: "delete-project", id}, "Project deleted.");
+    },
+    "show-plan": (id) => {
+      this.navigate("plan", id);
+    },
+    // A meeting is planned about a question, in that question's project,
+    // or with no question named in the project whose page is open.
+    "plan-meeting": (id) => {
+      const question = this.library.questions.find((item) => item.id === id);
+      const projectId = question ? question.projectId : this.projectId;
+      if (projectId !== null && projectId !== undefined) {
+        void this.planMeeting(projectId, question?.id ?? null);
+      }
+    },
+    "new-plan": () => {
+      this.planDialog();
+    },
+    "edit-plan": (id) => {
+      this.planDialog(this.library.plans.find((item) => item.id === id));
+    },
+    "delete-plan": (id) => {
+      this.restore(this.trail.pop());
+      void this.send({type: "delete-plan", id}, "Meeting deleted.");
+    },
+    "plan-drop-question": (id) => {
+      if (this.planId !== undefined) {
+        void this.send({
+          type: "plan-question",
+          id: this.planId,
+          questionId: id,
+          on: false,
+        });
+      }
+    },
+    "plan-drop-person": (id) => {
+      if (this.planId !== undefined) {
+        void this.send({
+          type: "plan-drop-person",
+          id: this.planId,
+          personId: id,
+        });
+      }
+    },
+    "plan-held": (id) => {
+      void this.send(
+        {type: "plan-held", id, held: true},
+        "Marked as held. Each question now has a box for what was agreed.",
+      );
+    },
+    "plan-unheld": (id) => {
+      void this.send({type: "plan-held", id, held: false});
+    },
+    "plan-post": (id) => {
+      void this.postPlan(id);
     },
     "drop-member": (id) => {
       if (this.projectId !== undefined) {
@@ -851,6 +921,14 @@ export class SriWorkspace {
     root.addEventListener("change", (event) => {
       const {target} = event;
       if (
+        target instanceof HTMLTextAreaElement &&
+        target.dataset.change === "plan-item"
+      ) {
+        this.changePlanItem(target);
+        return;
+      }
+
+      if (
         !(target instanceof HTMLInputElement) &&
         !(target instanceof HTMLSelectElement)
       ) {
@@ -869,6 +947,28 @@ export class SriWorkspace {
         }));
       } else if (id !== undefined && change?.startsWith("paper-")) {
         void this.changePaper(id, change, target);
+      } else if (change === "plan-add-question" && target.value !== "") {
+        void this.send({
+          type: "plan-question",
+          id: this.planId ?? "",
+          questionId: target.value,
+          on: true,
+        });
+      } else if (id !== undefined && change === "plan-owner") {
+        // Drawn afresh: whoever owns a goal is in the meeting.
+        void this.send({
+          type: "plan-item",
+          id: this.planId ?? "",
+          questionId: id,
+          ownerId: target.value === "" ? null : target.value,
+        });
+      } else if (id !== undefined && change === "plan-role") {
+        void this.quietly({
+          type: "plan-role",
+          id: this.planId ?? "",
+          personId: id,
+          role: target.value.trim().slice(0, 40),
+        });
       } else if (id !== undefined && change === "member-role") {
         void this.quietly({
           type: "member-role",
@@ -1170,6 +1270,7 @@ export class SriWorkspace {
       page: this.page,
       projectId: this.projectId,
       questionId: this.questionId,
+      planId: this.planId,
       meetingId: this.meetingId,
       eventId: this.eventId,
       reader: this.reader,
@@ -2101,6 +2202,8 @@ export class SriWorkspace {
       void this.run(async () => this.apply({type: "visit-project", id}));
     } else if (page === "question") {
       this.questionId = id;
+    } else if (page === "plan") {
+      this.planId = id;
     } else if (page === "event") {
       this.eventId = id;
     }
@@ -2120,6 +2223,7 @@ export class SriWorkspace {
     this.page = place?.page ?? "home";
     this.projectId = place?.projectId ?? this.projectId;
     this.questionId = place?.questionId;
+    this.planId = place?.planId;
     this.meetingId = place?.meetingId ?? this.meetingId;
     this.eventId = place?.eventId ?? this.eventId;
     this.reader = place?.reader;
@@ -2200,6 +2304,22 @@ export class SriWorkspace {
             form,
           ).then(() => {
             this.main.querySelector<HTMLElement>(".sri-member-input")?.focus();
+          });
+        }
+
+        break;
+      }
+
+      case "plan-person": {
+        if (this.planId !== undefined) {
+          void this.send(
+            {type: "plan-person", id: this.planId, name: text},
+            "",
+            form,
+          ).then(() => {
+            this.main
+              .querySelector<HTMLElement>(".sri-plan-person-input")
+              ?.focus();
           });
         }
 
@@ -2504,6 +2624,15 @@ export class SriWorkspace {
           ?.description ?? "";
     }
 
+    const plan = this.library.plans.find((item) => item.id === this.planId);
+    for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(
+      '[data-change="plan-item"]',
+    )) {
+      const item = plan?.items.find((one) => one.questionId === box.dataset.id);
+      const name = planFields.find((one) => one === box.dataset.field);
+      box.value = item && name ? item[name] : "";
+    }
+
     for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(
       "[data-event-detail]",
     )) {
@@ -2525,6 +2654,7 @@ export class SriWorkspace {
     const owners: Partial<Record<Page, string>> = {
       project: "projects",
       question: "questions",
+      plan: "meetings",
       artifact: "papers",
       reading: "papers",
       meeting: "meetings",
@@ -2591,6 +2721,7 @@ export class SriWorkspace {
       verdict: this.verdict,
       expanded: this.expanded,
       questionId: this.questionId,
+      planId: this.planId,
       reader: this.reader,
       editingNotes: this.editingNotes,
       eventId: this.eventId,
@@ -3048,6 +3179,220 @@ export class SriWorkspace {
     await this.send(
       {type: "save-event", id, label, date, end, place, detail},
       "Saved.",
+    );
+  }
+
+  // ------------------------------------------------------ planned meetings
+
+  private async planMeeting(
+    projectId: string,
+    questionId: string | null,
+    title?: string,
+  ): Promise<void> {
+    const made = await this.send({
+      type: "plan-meeting",
+      projectId,
+      questionId,
+      ...(title !== undefined && {title}),
+    });
+    const plan = this.library.plans.at(-1);
+    if (made && plan) {
+      this.navigate("plan", plan.id);
+      this.notify(
+        "Meeting planned. Say what it is to reach, who owns that, and when it is.",
+      );
+    }
+  }
+
+  // A box of a planned meeting was typed into and left: what it says is
+  // kept, and the page is left as it is.
+  private changePlanItem(box: HTMLTextAreaElement): void {
+    const name = planFields.find((one) => one === box.dataset.field);
+    const {id} = box.dataset;
+    if (name !== undefined && id !== undefined && this.planId !== undefined) {
+      void this.quietly({
+        type: "plan-item",
+        id: this.planId,
+        questionId: id,
+        [name]: box.value,
+      });
+    }
+  }
+
+  // A new meeting, which needs its project said, or a planned one's name
+  // and time.
+  private planDialog(plan?: SriPlan): void {
+    if (!plan && this.library.projects.length === 0) {
+      this.notify(
+        "A meeting is planned in a project. Make a project first, under My projects.",
+        true,
+      );
+      return;
+    }
+
+    this.showDialog({
+      title: plan ? "Edit meeting" : "New meeting",
+      submit: plan ? "Save" : "Plan",
+      body: html`
+        <label class="sri-field"
+          >Name
+          <input
+            class="sri-input"
+            name="title"
+            maxlength="240"
+            placeholder="${plan ? "" : "Meeting"}"
+            ${plan ? html`required` : none}
+        /></label>
+        ${
+          plan
+            ? html`<div class="sri-field-pair">
+                  <label class="sri-field"
+                    >Day
+                    <input
+                      class="sri-input"
+                      name="date"
+                      type="date"
+                      max="9999-12-31"
+                  /></label>
+                  <label class="sri-field"
+                    >Starts at <input class="sri-input" name="time" type="time"
+                  /></label>
+                </div>
+                <label class="sri-field"
+                  >Minutes
+                  <input
+                    class="sri-input"
+                    name="minutes"
+                    type="number"
+                    min="5"
+                    max="1440"
+                    step="5"
+                    required
+                /></label>`
+            : html`<label class="sri-field"
+                >Project
+                <select class="sri-select" name="projectId" required>
+                  ${join(
+                    this.library.projects.map(
+                      (project) =>
+                        html`<option value="${project.id}">
+                          ${project.title}
+                        </option>`,
+                    ),
+                  )}
+                </select>
+              </label>`
+        }
+      `,
+      values: plan
+        ? {
+            title: plan.title,
+            date: plan.date ?? "",
+            time: plan.time ?? "",
+            minutes: String(plan.minutes),
+          }
+        : {
+            title: "",
+            // The project last looked at, if it is still there.
+            projectId: (this.project() ?? this.library.projects[0])?.id ?? "",
+          },
+      onSubmit: async (data) => {
+        const title = field(data, "title");
+        if (!plan) {
+          await this.apply({
+            type: "plan-meeting",
+            projectId: field(data, "projectId"),
+            questionId: null,
+            ...(title !== "" && {title}),
+          });
+          this.leave();
+          this.planId = this.library.plans.at(-1)?.id;
+          this.page = "plan";
+          return;
+        }
+
+        const date = dayField(data, "date");
+        const time = field(data, "time");
+        if (date === null && time !== "") {
+          throw new Error("Say the day as well as the time.");
+        }
+
+        await this.apply({
+          type: "save-plan",
+          id: plan.id,
+          title,
+          date,
+          time: /^\d{2}:\d{2}$/v.test(time) ? time : null,
+          minutes: Number(field(data, "minutes")),
+        });
+      },
+    });
+  }
+
+  // Posts a planned meeting, as it stands, as a thread in its project's
+  // Zulip channel, under the name of whoever is signed in to Zulip: a new
+  // thread the first time, the same one after that.
+  private async postPlan(id: string): Promise<void> {
+    const plan = this.library.plans.find((item) => item.id === id);
+    const project = this.library.projects.find(
+      (item) => item.id === plan?.projectId,
+    );
+    if (!plan || !project) {
+      return;
+    }
+
+    const channel = zulipChannel(project.channel);
+    if (!channel) {
+      this.notify(
+        project.channel === ""
+          ? "The project has no Zulip channel yet. Give it one with Edit on the project's page."
+          : "The project's Zulip channel is not a link to a channel.",
+        true,
+      );
+      return;
+    }
+
+    const topic =
+      zulipTopic(plan.thread) ??
+      [plan.date ?? "", plan.title].join(" ").trim().slice(0, 60).trim();
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        channel.origin,
+        zulipScript(zulipPost, {
+          channel: channel.id,
+          topic,
+          content: planMarkdown(this.library, plan),
+        }),
+      );
+    } catch {
+      said = {ok: false, error: "Zulip could not be asked."};
+    }
+
+    if (said === undefined) {
+      this.notify(
+        "No Zulip tab is open on that organization, so nothing was posted.",
+        true,
+      );
+      return;
+    }
+
+    const posted = zulipPostedSchema.safeParse(said);
+    if (!posted.success || !posted.data.ok) {
+      this.notify(
+        `Not posted. ${posted.success && !posted.data.ok ? posted.data.error : ""}`.trim(),
+        true,
+      );
+      return;
+    }
+
+    await this.send(
+      {
+        type: "plan-thread",
+        id,
+        thread: zulipTopicLink(channel, topic, posted.data.id),
+      },
+      `Posted in ${threadLabel(zulipTopicLink(channel, topic))}.`,
     );
   }
 

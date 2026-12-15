@@ -358,6 +358,34 @@ it is kept).
   nobody is told that they were added, and nobody else sees the project.
   Sharing a project with the people in it needs the overlay service to
   keep projects, which it does not do yet.
+- **Planned meetings** (`plans` in the library, `SriPlan`) are a second
+  kind of meeting beside those with a transcript: one that is still to be
+  held. A planned meeting lives in one project and is about questions of
+  that project only; a question filed elsewhere or deleted is off it, and
+  a project that is deleted takes its meetings with it (`tidyPlans`).
+  - It is planned with **Plan a meeting** on a question's page (the
+    question is then on its list, and names it), on a project's page, or
+    with New meeting on the Meetings page, which lists what is planned
+    across the projects above the meetings held. A question's page says
+    when the next meeting about it is and when the last was held
+    (`questionPlans`); a question in no project says that it needs one.
+  - On its own page each question has what the meeting is to reach on it:
+    the goal, who owns it, what counts as success, what is going to be
+    tried and what has been tried. The boxes are typed into where they
+    stand and kept when left, without the page being drawn afresh
+    (`changePlanItem`). More questions of the project are added from a
+    list of those not yet on it.
+  - **Who is in it** (`planPeople`): whoever owns a goal, for that reason
+    alone, and anyone added by name. Each may have a role, typed freely,
+    with Moderator, Lead and Audit offered (`sriPlanRoles`).
+  - Its name, day, time and length are changed with Edit. **Mark as held**
+    gives each question a box for what was agreed and what happens next.
+  - **Post as a thread in the project's Zulip channel** posts the meeting
+    as it stands (`planMarkdown`) into the channel the project names, in a
+    topic made of its day and name, under the name of whoever is signed in
+    to Zulip (`zulipPost` in `sri-zulip.ts`). The link to the thread is
+    kept; posting again goes to the same thread. With no Zulip tab open on
+    that organization nothing is posted, and the page says so.
 - **One-line boxes keep what is typed into them** (a next step, a question,
   a name): the page is drawn afresh for many reasons, such as a click into
   the notes, notes being saved, or coming back from the Zulip side, and

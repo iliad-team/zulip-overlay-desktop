@@ -1311,6 +1311,53 @@ body {
   margin-top: 2px;
 }
 
+/* A planned meeting: each of its questions a block of boxes typed into
+   where they stand. */
+.sri-plan-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.sri-plan-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  max-width: none;
+}
+
+.sri-plan-field {
+  margin: 0;
+}
+
+.sri-plan-add {
+  width: auto;
+  max-width: 100%;
+}
+
+.sri-plan-role {
+  flex: none;
+  width: 180px;
+}
+
+.sri-member-fixed {
+  flex: none;
+  width: 12px;
+}
+
+.sri-question-meetings,
+.sri-plan-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.sri-question-meetings {
+  gap: 6px 18px;
+}
+
 /* Who is working on a question: each name a small tag. */
 .sri-people {
   display: inline-flex;

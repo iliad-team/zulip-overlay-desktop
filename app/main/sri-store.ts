@@ -8,6 +8,7 @@ import {
   type SriAction,
   type SriLibrary,
   type SriPaper,
+  type SriPerson,
   emptyLibrary,
   personNamed,
   sriActionSchema,
@@ -57,9 +58,35 @@ function remove<Item extends {id: string}>(
   items.splice(items.indexOf(find(items, id, what)), 1);
 }
 
+// The person the library knows under a name, or a new one under it.
+function personFor(library: SriLibrary, name: string): SriPerson {
+  let person = personNamed(library, name);
+  if (!person) {
+    person = {id: crypto.randomUUID(), name, zulipId: null, google: ""};
+    library.people.push(person);
+  }
+
+  return person;
+}
+
+// A meeting is about questions of its own project: one that is deleted or
+// filed elsewhere is off every meeting it no longer belongs to.
+function tidyPlans(library: SriLibrary): void {
+  const projectOf = new Map(
+    library.questions.map((question) => [question.id, question.projectId]),
+  );
+  for (const plan of library.plans) {
+    plan.items = plan.items.filter(
+      (item) => projectOf.get(item.questionId) === plan.projectId,
+    );
+  }
+}
+
 // A project's papers and questions stay, no longer filed under a project.
+// The meetings planned in it go with it.
 function removeProject(library: SriLibrary, id: string): void {
   remove(library.projects, id, "Project");
+  library.plans = library.plans.filter((plan) => plan.projectId !== id);
   for (const item of [...library.papers, ...library.questions]) {
     if (item.projectId === id) {
       item.projectId = null;
@@ -464,18 +491,7 @@ export class SriStore {
 
       case "add-member": {
         const project = find(library.projects, action.id, "Project");
-        let person = personNamed(library, action.name);
-        if (!person) {
-          person = {
-            id: crypto.randomUUID(),
-            name: action.name,
-            zulipId: null,
-            google: "",
-          };
-          library.people.push(person);
-        }
-
-        const {id} = person;
+        const {id} = personFor(library, action.name);
         if (project.members.every((one) => one.personId !== id)) {
           // A project nobody is in yet gets its first owner.
           project.members.push({
@@ -517,6 +533,156 @@ export class SriStore {
           tasks: action.tasks,
           ...(action.channel !== undefined && {channel: action.channel}),
         });
+        break;
+      }
+
+      case "plan-meeting": {
+        find(library.projects, action.projectId, "Project");
+        const question =
+          action.questionId === null
+            ? undefined
+            : find(library.questions, action.questionId, "Question");
+        if (question && question.projectId !== action.projectId) {
+          throw new Error("A meeting is about questions of its own project.");
+        }
+
+        library.plans.push({
+          id: crypto.randomUUID(),
+          projectId: action.projectId,
+          title:
+            action.title ??
+            (question
+              ? `Meeting on ${question.text}`.slice(0, 240)
+              : "Meeting"),
+          date: null,
+          time: null,
+          minutes: 60,
+          people: [],
+          items: question
+            ? [
+                {
+                  questionId: question.id,
+                  goal: "",
+                  ownerId: null,
+                  success: "",
+                  toTry: "",
+                  tried: "",
+                  outcome: "",
+                },
+              ]
+            : [],
+          held: false,
+          thread: "",
+          createdAt: now,
+        });
+        break;
+      }
+
+      case "save-plan": {
+        Object.assign(find(library.plans, action.id, "Meeting"), {
+          title: action.title,
+          date: action.date,
+          time: action.time,
+          minutes: action.minutes,
+        });
+        break;
+      }
+
+      case "plan-question": {
+        const plan = find(library.plans, action.id, "Meeting");
+        const question = find(library.questions, action.questionId, "Question");
+        if (!action.on) {
+          plan.items = plan.items.filter(
+            (item) => item.questionId !== question.id,
+          );
+        } else if (question.projectId !== plan.projectId) {
+          throw new Error("A meeting is about questions of its own project.");
+        } else if (
+          plan.items.every((item) => item.questionId !== question.id)
+        ) {
+          plan.items.push({
+            questionId: question.id,
+            goal: "",
+            ownerId: null,
+            success: "",
+            toTry: "",
+            tried: "",
+            outcome: "",
+          });
+        }
+
+        break;
+      }
+
+      case "plan-item": {
+        const {type, id, questionId, ...changes} = action;
+        const item = find(library.plans, id, "Meeting").items.find(
+          (one) => one.questionId === questionId,
+        );
+        if (!item) {
+          throw new Error("That question is not on this meeting.");
+        }
+
+        if (changes.ownerId !== undefined && changes.ownerId !== null) {
+          find(library.people, changes.ownerId, "Person");
+        }
+
+        Object.assign(
+          item,
+          Object.fromEntries(
+            Object.entries(changes).filter(([, value]) => value !== undefined),
+          ),
+        );
+        break;
+      }
+
+      case "plan-person": {
+        const plan = find(library.plans, action.id, "Meeting");
+        const {id} = personFor(library, action.name);
+        if (plan.people.every((one) => one.personId !== id)) {
+          plan.people.push({personId: id, role: ""});
+        }
+
+        break;
+      }
+
+      // Someone who is in the meeting only as the owner of a goal is put in
+      // it by being given a role.
+      case "plan-role": {
+        const plan = find(library.plans, action.id, "Meeting");
+        find(library.people, action.personId, "Person");
+        const one = plan.people.find(
+          (candidate) => candidate.personId === action.personId,
+        );
+        if (one) {
+          one.role = action.role;
+        } else {
+          plan.people.push({personId: action.personId, role: action.role});
+        }
+
+        break;
+      }
+
+      case "plan-drop-person": {
+        const plan = find(library.plans, action.id, "Meeting");
+        plan.people = plan.people.filter(
+          (one) => one.personId !== action.personId,
+        );
+        break;
+      }
+
+      case "plan-held": {
+        find(library.plans, action.id, "Meeting").held = action.held;
+        break;
+      }
+
+      case "plan-thread": {
+        find(library.plans, action.id, "Meeting").thread = action.thread;
+        break;
+      }
+
+      case "delete-plan": {
+        remove(library.plans, action.id, "Meeting");
         break;
       }
 
@@ -695,6 +861,8 @@ export class SriStore {
         break;
       }
     }
+
+    tidyPlans(library);
 
     // The file an answer names is that answer's own from then on; and an
     // answer's file that no answer names any more goes, unless it was only
