@@ -268,6 +268,8 @@ function git(root, ...parameters) {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
+    // What git complains of comes with the error it throws, not on screen.
+    stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
