@@ -210,7 +210,16 @@ export function isVersionOnly(file, changedLines) {
 // line may stand in a commit message or in the pull request's description.
 // What a description's template leaves in a comment is no reason.
 export function unchangedReason(text) {
-  const written = text.replaceAll(/<!--[\s\S]*?-->/g, "");
+  // Taken out until none is left, so that no comment is put together from
+  // the pieces around one that was taken out. One that is never closed
+  // runs to the end.
+  let written = text;
+  let before;
+  do {
+    before = written;
+    written = written.replaceAll(/<!--[\s\S]*?(?:-->|$)/g, "");
+  } while (written !== before);
+
   for (const match of written.matchAll(/^\s*Features:\s*unchanged\b(.*)$/gim)) {
     const reason = match[1]
       .replace(/^[\s,;:.()–—-]*(because\b)?[\s,:]*/i, "")

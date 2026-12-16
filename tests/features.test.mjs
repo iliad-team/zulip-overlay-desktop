@@ -253,6 +253,15 @@ test("the line that says the register is still true needs a reason", () => {
     "it only renames a file",
   );
 
+  // Nor does a comment made of the pieces around another, or one left open.
+  for (const none of [
+    "Features: unchanged, because <!<!-- a -->-- the reason goes here -->",
+    "Features: unchanged, because <!-- the reason goes here",
+    "<!--\nFeatures: unchanged, because it only renames a file\n",
+  ]) {
+    assert.equal(unchangedReason(none), undefined, none);
+  }
+
   // A line without a reason does not hide a later one that has it.
   assert.equal(
     unchangedReason(
