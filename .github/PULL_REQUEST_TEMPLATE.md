@@ -7,6 +7,14 @@ Fixes: <!-- Issue link, or clear description.-->
 Tooling tips: https://zulip.readthedocs.io/en/latest/tutorials/screenshot-and-gif-software.html
 -->
 
+**Feature register** (`features.md`; see `development.md`, "Feature register"). One of the two:
+
+- [ ] This changes what the app or the extension does, keeps or sends, or what a feature needs
+      from Zulip's page or from another feature, and `features.md` in this pull request says so.
+- [ ] `features.md` is still true as it stands, and this line says why (the check reads it):
+
+Features: unchanged, because <!-- the reason; delete this line if features.md is changed -->
+
 **Screenshots and screen captures:**
 
 **Platforms this PR was tested on:**

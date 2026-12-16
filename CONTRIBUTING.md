@@ -49,3 +49,6 @@ Pull Requests are always welcome.
    - The operating system on which you tested.
    - The Zulip-Desktop version on which you tested.
    - The relevant issue number, if applicable.
+3. A pull request to this fork's `overlay` branch that changes the app or the extension also
+   takes the documentation step: it brings [`features.md`](./features.md) up to date, or says why
+   it is still true. See "Feature register" in the [development guide](./development.md).
