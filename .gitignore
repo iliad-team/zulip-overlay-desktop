@@ -1,6 +1,9 @@
 # Dependency directory
 /node_modules/
 
+# pnpm's package store, when it is kept inside the checkout
+/.pnpm-store/
+
 # Compiled binary build directory
 /dist/
 /out/
@@ -27,3 +30,7 @@ config.gypi
 
 # Built browser extension
 /extension/dist/
+
+# The Google client description a release is built with, for meetings;
+# written by the overlay build from a secret, never committed
+/build/google-client.json

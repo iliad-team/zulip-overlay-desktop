@@ -1,0 +1,35 @@
+name: Overlay feature register
+
+# The documentation step of a pull request to `overlay` (development.md, "Feature register"):
+# one that changes code of the app or the extension must change features.md, or say in a line
+# "Features: unchanged, because ..." of a commit message or of its description why features.md
+# is still true. `edited` is here so that a change to the description is read.
+
+on:
+  pull_request:
+    branches: [overlay]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  register:
+    name: Feature register
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request merged into `overlay`, with the history the comparison needs:
+          # HEAD^1 is `overlay`, and HEAD^1..HEAD holds the pull request's commits.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: lts/*
+      - name: Tests of the check
+        run: node --test tests/features.test.mjs
+      - name: Feature documentation step
+        env:
+          FEATURES_PR_BODY: ${{ github.event.pull_request.body }}
+        run: node tools/check-features.mjs --base HEAD^1

@@ -1,0 +1,603 @@
+# Feature register
+
+Everything this app and its browser extension do beyond the stock Zulip
+desktop app, one entry a feature. It is here so that nobody has to read the
+code to learn what the app does, what it keeps and sends, how a feature is
+switched off, and which features lean on each other.
+
+It describes the code of the branch it is in. Whether a feature has reached
+installed copies is its **Since**.
+
+## How it is kept true
+
+A pull request that changes code of the app or the extension is not merged
+until it has taken the documentation step: it changes this file so that it
+is true of the app as the pull request leaves it, or it says in one line why
+this file is still true. The check "Feature register" on every pull request
+to `overlay` fails until one of the two is done. `development.md`, "Feature
+register", says how.
+
+## The form of an entry
+
+A heading `### <id> · <name>` and under it these eight items, all of them,
+in this order. If there is nothing to say, say so in words.
+
+- **Does:** what a person sees and can do, in the words of someone who uses
+  the app.
+- **Where:** the desktop app, the extension or both, and in which part.
+- **Switch:** how a person turns it off, and what is then still done. An
+  overlay feature names its switch as it is spelled in the code.
+- **Data:** what it reads, what it keeps and where, what it sends and to
+  whom.
+- **Meets:** the parts of Zulip's page it stands on and the other features
+  it shares ground with or needs, by id, and what becomes of it when they
+  are off or missing. This is the item to think longest about.
+- **Code:** where it is.
+- **Checked by:** the tests that cover it and whether the pull-request
+  checks run them, or that nothing does.
+- **Since:** the first release that carried it, or "Not released".
+
+Ids are a letter and a number and are never used again for something else:
+**F** the overlay on Zulip's page, **A** the desktop app around it, **S** the
+SRI workspace, **X** the browser extension.
+
+## Where features meet
+
+Features surprise each other where they share something. Before adding or
+changing one, find the places it uses here, read the entries of the others
+that use them, and add it to the line.
+
+| Shared                                              | Used by                                            | What to know                                                                                                                                                                           |
+| --------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A message's top right corner                        | F1, F2, the ⋯ button                               | Appended to Zulip's own column of hover buttons; always shown, in gray.                                                                                                                |
+| A message's ⋯ menu                                  | F3, F4, F7, F8                                     | Opens on a click only. The button goes away when every feature in the menu is off.                                                                                                     |
+| The line under a message's text                     | F2, F3, F7                                         | Reply count, thread cards, the row for asking Muse to edit.                                                                                                                            |
+| The text of a message                               | F2, F3, F5, F6, F8                                 | F5 wraps passages in marks; F2 and F3 restyle the first line; F6 tints spoiler blocks. Whatever reads a message's text from the page must skip what the overlay added (`data-zo`).     |
+| The first line of a message, a mention and a link   | F2, F3, F8                                         | F2 writes it with ↩, F3 with "thread from this message". The link's text is all that tells them apart. Zulip's own quote-and-reply has the same shape and is drawn as a reply.         |
+| Topic names with " / " in them                      | F3                                                 | Any topic "A / B" is folded under a topic "A", whoever named it.                                                                                                                       |
+| The topic header bar                                | F1                                                 | The topic's vote stands after the topic's name.                                                                                                                                        |
+| The left sidebar's topic list                       | F1, F3                                             | One function draws the sort order and the tree. It changes the order with CSS, never by moving Zulip's elements.                                                                       |
+| Zulip's compose box                                 | F2, F3, F7                                         | F2 writes at the start of the draft, F7 at its end, F3 opens a new conversation and sets its topic. Zulip closes the box on a click outside it, so anything clicked must be inside it. |
+| Spoiler blocks that begin with ⚫, 🔴, 🟡 or 🟢     | F6, F7                                             | F7 writes them, F6 tints them, also those typed by hand.                                                                                                                               |
+| The sign-in to the overlay service                  | F0, F1, F5, F7, F8                                 | F0 signs in. Muse accepts the same token, so without the overlay service there is no Ask Muse either.                                                                                  |
+| One request for each screenful of messages          | F1, F5 from the service; F2, F3, F6, F7 from Zulip | Scores and inline reactions come from the service; who wrote a message, where and when comes from Zulip. It is sent whichever switches are off.                                        |
+| The browser's storage for the Zulip site            | F0, F1, F3                                         | `zo-settings`, `zo-token-<user id>`, `zo-sort`, `zo-folded`. Kept on this computer only, apart for each browser and for the app.                                                       |
+| The bar across the top of the app's window          | A1, S6                                             | The Zulip / SRI switch, an event's countdown, the sprint.                                                                                                                              |
+| The passage between the Zulip side and the SRI side | F8, S2, A1                                         | F8 hands a message to SRI. A link to a Zulip conversation in SRI loads that conversation in the organization's tab, leaving whatever was open there.                                   |
+| The SRI library on this computer                    | S1 to S6                                           | One file, `library.json`, and the copies of the files, under the app's own data folder. Meetings are kept apart (S3).                                                                  |
+
+## The overlay on Zulip's page
+
+One script and one stylesheet (`app/overlay/`), the same in the desktop app
+and in the extension. It redraws Zulip's page and never changes Zulip's own
+code. Everything it adds to the page carries the attribute `data-zo`.
+
+### F0 · Overlay base
+
+- **Does:** Starts the overlay on the organization's Zulip page once a
+  person is signed in to Zulip. Adds the ◧ button to Zulip's top bar, which
+  opens the overlay's settings: a switch for each feature, the time-gap
+  threshold and the six one-click emoji. Signs in to the overlay service.
+  Says in a notice at the bottom left when the service cannot be reached
+  (it is then asked again every ten seconds), when it refuses the sign-in,
+  and, in the desktop app, when the service names a newer version. If
+  Zulip's page no longer has the parts a feature needs, that feature turns
+  itself off and a notice says so; if a message no longer has its box or its
+  text, the whole overlay does.
+- **Where:** Desktop app and extension, on `alignment-theory.zulipchat.com`
+  only. Any other organization added to the app is stock Zulip. Messages in
+  direct messages get none of the controls of F1 to F5 and F8.
+- **Switch:** None of its own. The sign-in to the service happens at every
+  start whichever features are switched off. The desktop app takes other
+  organizations from the environment variable `ZULIP_OVERLAY_HOSTS`.
+- **Data:** Reads who is signed in (`/json/users/me`). To sign in to the
+  service it posts one direct message from the person's account to the bot
+  "Overlay" with a one-time code, and deletes it when the service has
+  answered (it stays if the organization does not let people delete their
+  messages). The service's token is kept in the browser's storage for the
+  Zulip site (`zo-token-<user id>`), the settings beside it
+  (`zo-settings`). No Zulip password or API key is read. `PRIVACY.md` is
+  the public account of all this.
+- **Meets:** Zulip's top bar (the button stands left of the help menu) and
+  Zulip's request token, with which the sign-in message is posted. F1 and
+  F5 need its sign-in; so do F7 and F8, because Muse takes the same token.
+  A switch hides what its feature draws and stops what a person could do
+  with it; it does not stop the overlay from fetching that feature's data
+  (see F1, F5).
+- **Code:** `app/overlay/overlay.js` (settings, notices, `signIn`,
+  `exchange`, `breakFeature`, `start`); `app/common/overlay-config.ts`
+  (which organizations, which service); `app/renderer/js/components/webview.ts`
+  (puts the script into the page); `app/main/index.ts`, `overlay-request`,
+  and `app/renderer/js/preload.ts` (the way to the service, which only a
+  page of the organization may use).
+- **Checked by:** Nothing automated. The sign-in has only been tried by
+  hand.
+- **Since:** 0.3.0.
+
+### F1 · Votes
+
+- **Does:** An up arrow, a score and a down arrow after each topic's name in
+  its header ("Vote on topic"), and in gray at each message's top right. A
+  second click takes a vote back. The best-voted message of a topic on the
+  page is drawn as boldly as the topic's own vote. Above each channel's
+  topic list in the left sidebar, "Sort by": Recent (Zulip's order), Hot,
+  Most upvoted, Least upvoted; it sorts the topics the list shows.
+- **Where:** Desktop app and extension. Public channels only, and private
+  channels the service names; nowhere else are the controls drawn.
+- **Switch:** `votes`, "Votes and vote sorting". Off hides the arrows, the
+  scores and the sort control. The overlay still asks the service for the
+  scores of what is on screen.
+- **Data:** Sends to the overlay service: for a vote, the id of the message
+  (a topic is known by its first message), up, down or none, the channel's
+  id, the author's id and whether the author is a bot; for scores, the ids
+  of the public-channel topics and messages on screen. The service knows
+  who voted; other people see the score only. Reads from Zulip: whether a
+  channel is public, each topic's first message, the channel's topics and
+  the time of each one's latest message (for Hot). Keeps the chosen order in
+  the browser's storage (`zo-sort`).
+- **Meets:** The topic header bar, the top right of a message, and the
+  sidebar's topic list, which it shares with F3: the tree is sorted branch
+  by branch. Needs F0's sign-in; without the service its controls are
+  hidden. Its request for scores goes out together with F5's for inline
+  reactions. A topic that is renamed, moved or resolved keeps its votes,
+  because they belong to its first message. Turns itself off if the topic
+  header changes.
+- **Code:** `app/overlay/overlay.js`: `buildVotes`, `castVote`, `markTop`,
+  `attachHeader`, `sortControl`, `sortValue`, `loadSortData`, `flush`.
+- **Checked by:** `extension/test-votes.mjs`, what is drawn on a message.
+  Run by hand, not by the pull-request checks. Sorting is not tested.
+- **Since:** 0.3.0.
+
+### F2 · Replies
+
+- **Does:** A gray Reply arrow at each message's top right opens Zulip's
+  compose box in the same topic and puts a line at the start of the draft: a
+  silent mention of the author and a link to the message. The person writes
+  and sends. In a message that begins with such a line, the line is drawn as
+  a small reference above the text ("↩ Author: the first words"); a click on
+  it goes to the message replied to. Under a message stands how many replies
+  to it are on the page. A quote that follows the line is folded until
+  clicked.
+- **Where:** Desktop app and extension. Channel messages only.
+- **Switch:** `replies`, "Replies". Off hides the button, the reference and
+  the count, and shows the line and the quote as Zulip draws them.
+- **Data:** Nothing leaves Zulip. A reply is an ordinary message; people
+  without the overlay see its first line as a mention and a link. Reads from
+  Zulip the message replied to when it is not on the page.
+- **Meets:** Zulip's compose box, with F3 and F7. The first line of a
+  message, with F3: the two differ only in the link's text. F8 leaves that
+  line out of the question it makes. A message made with Zulip's own
+  quote-and-reply has the same first line and is drawn as a reply. The reply
+  count is of replies in the same topic that are on the page, not of all
+  there are. Turns itself off if the compose box is not found.
+- **Code:** `app/overlay/overlay.js`: `startReply`, `replyHeader`,
+  `markReply`, `renderReplyCounts`.
+- **Checked by:** `extension/test-votes.mjs` (the button and the toolbar).
+  Run by hand, not by the pull-request checks.
+- **Since:** 0.3.0.
+
+### F3 · Threads and nested topics
+
+- **Does:** "Thread" in a message's ⋯ menu asks for a name and opens Zulip's
+  compose box on a new topic "Parent / Name", its first line a mention of
+  the message's author and a link back to the message. The person writes and
+  sends. The message then shows its threads under its text, each with its
+  first words and "Open thread →". In the left sidebar a topic "A / B" is
+  folded under the topic "A" as a tree of any depth, each branch with a mark
+  to fold it; a folded branch shows the unread count of what it hides.
+- **Where:** Desktop app and extension. Channel messages only.
+- **Switch:** `threads`, "Threads and nested topics". Off hides the button
+  and the thread cards and draws the sidebar's list as Zulip does.
+- **Data:** Nothing leaves Zulip. A thread is an ordinary topic whose name
+  and first message carry the link. Reads from Zulip the channel's topics
+  and the first message of each sub-topic. Keeps which branches are folded
+  in the browser's storage (`zo-folded`).
+- **Meets:** The sidebar's topic list, with F1. Zulip's compose box and its
+  new-conversation button, with F2 and F7; starting a thread from another
+  view first goes to the message's channel. The first line of a message,
+  with F2. The ⋯ menu, with F4, F7 and F8. Every topic named "A / B" is
+  folded under "A", whether or not it was started as a thread. A thread's
+  whole name must fit Zulip's 60 characters. Turns itself off if the compose
+  box or the sidebar's list changes.
+- **Code:** `app/overlay/overlay.js`: `askThreadName`, `startThread`,
+  `findThreads`, `renderThreads`, `registerThread`, `nestTopics`.
+- **Checked by:** Nothing automated.
+- **Since:** 0.3.0.
+
+### F4 · One-click reactions
+
+- **Does:** Six emoji in each message's ⋯ menu. A click adds that reaction
+  to the message as the person, a second click takes it away. Which six is
+  chosen in the overlay's settings, from eighteen.
+- **Where:** Desktop app and extension. Channel messages only.
+- **Switch:** `reactions`, "One-click reactions". Off takes the six out of
+  the menu.
+- **Data:** Nothing leaves Zulip. They are ordinary Zulip reactions, added
+  and removed with the page's own session. The six are kept with the
+  settings (`zo-settings`).
+- **Meets:** The ⋯ menu, with F3, F7 and F8, which opens on a click and
+  never on hover. The same six emoji are what F5 offers for a passage, so
+  changing them changes both. Zulip's own event redraws the reaction.
+  Turns itself off if Zulip's request token is not found.
+- **Code:** `app/overlay/overlay.js`: `toggleReaction`, `emojiButtons`,
+  `markReacted`, `fillQuick`.
+- **Checked by:** Nothing automated.
+- **Since:** 0.3.0.
+
+### F5 · Inline reactions
+
+- **Does:** Selecting words in a message shows a small bar of the six emoji
+  above the selection. A click marks the passage with that emoji for
+  everyone who has the overlay; pointing at it shows who reacted, and a
+  click on a reaction of one's own takes it back.
+- **Where:** Desktop app and extension. Public channels only, and private
+  channels the service names.
+- **Switch:** `inline`, "Inline reactions". Off hides the marks and the bar.
+  The overlay still asks the service for the inline reactions of what is on
+  screen.
+- **Data:** Sends to the overlay service: the message's id, where the
+  passage starts and ends in the message's text, a short digest of the
+  passage and the emoji; and, to show them, the ids of the public-channel
+  messages on screen. The passage's words are never sent. Other people with
+  the overlay see who reacted. Reads people's names from Zulip.
+- **Meets:** The text of a message: it wraps the passage in a mark, so
+  anything else that reads a message's text from the page must skip what
+  carries `data-zo`. A reaction whose passage was edited away is not shown.
+  Takes its emoji from F4's six. Needs F0's sign-in and comes with F1's
+  request for scores.
+- **Code:** `app/overlay/overlay.js`: `selectedPassage`, `showSelectionBar`,
+  `putInline`, `renderInline`, `textNodes`, `digest`.
+- **Checked by:** Nothing automated.
+- **Since:** 0.3.0.
+
+### F6 · Time gaps and tinted AI blocks
+
+- **Does:** Between two messages of a topic that are more than 30 minutes
+  apart stands a divider that says how much later the second came; the
+  number of minutes is a setting. A spoiler block whose heading begins with
+  ⚫, 🔴, 🟡 or 🟢, Iliad's marks for AI-written text, is tinted in that
+  colour.
+- **Where:** Desktop app and extension. Dividers in channel topics only;
+  tinted blocks wherever Zulip draws a spoiler block, direct messages too.
+- **Switch:** Two: `gaps`, "Time-gap dividers", and `ai`, "Tinted AI
+  blocks".
+- **Data:** Nothing is sent or kept beyond the threshold in the settings.
+  The dividers use the messages' times, read from Zulip.
+- **Meets:** The times come with the request F1, F2, F3 and F7 also live
+  on. No divider is drawn where Zulip draws its own for a new day. F7
+  writes the spoiler blocks this tints; one typed by hand is tinted too.
+- **Code:** `app/overlay/overlay.js`: `markGaps`, `describeGap`, `tint`.
+- **Checked by:** Nothing automated.
+- **Since:** 0.3.0.
+
+### F7 · Ask Muse
+
+- **Does:** A robot button among the compose box's buttons opens a panel
+  inside the compose box. A question typed there is answered by Muse,
+  Iliad's assistant, to the asker alone. "Insert into draft" adds the answer
+  to the end of the draft as a spoiler block headed "Muse, via" and the
+  asker's name, after the mark the asker chose for it: 🔴 unread, 🟡 read
+  but not verified, or 🟢 endorsed. Sending is the person's own act. On Muse's replies, "Ask Muse to edit" in the ⋯ menu
+  takes an instruction, and Muse changes that reply or says why not. It
+  edits only its replies to the person asking.
+- **Where:** Desktop app and extension, in channel topics, public or
+  private; never in direct messages. The button is dimmed until the draft
+  has a topic. Shown only where Muse's service accepts the person's sign-in.
+- **Switch:** `muse`, "Ask Muse while drafting, and edits of Muse's
+  replies". Nothing goes to Muse until "Ask" is pressed or an edit is asked
+  for. At start the overlay asks Muse's service once whether it knows the
+  person, whatever the switch says.
+- **Data:** Sends to Muse's service (`mcp.iliad.ac/muse/compose`): the
+  overlay service's token, the question, the draft as it stands, the
+  channel's id and the topic, and the id of the selected message if the box
+  is ticked. Muse then reads that topic itself with the asker's access, and
+  passes the question, the draft and what it read to the model provider it
+  uses. For an edit: the message's id and the instruction. The overlay never
+  posts a message. `PRIVACY.md` says how long Muse keeps what.
+- **Meets:** Needs F0's sign-in, because Muse takes the overlay service's
+  token: with the service down or refusing, there is no Ask Muse. Zulip's
+  compose box, with F2 and F3: Zulip closes the box on any click outside
+  it, so the button and the panel are inside it. F6 tints the block it
+  inserts. F8 has it phrase questions, and stops doing so when this switch
+  is off. Which messages are Muse's is known from the request F1 shares.
+- **Code:** `app/overlay/overlay.js` from "F7: Muse" (`startMuse`,
+  `placeMuse`, `musePanel`, `museBlock`, `askMuseEdit`);
+  `app/main/index.ts`, `overlay-request` with `to: "muse"`;
+  `extension/background.js`.
+- **Checked by:** `extension/test-muse.mjs`, against a stand-in page and a
+  stand-in Muse. Run by hand, not by the pull-request checks.
+- **Since:** 0.3.5; in its present place in the compose box since 0.3.6.
+
+### F8 · SRI question from a message
+
+- **Does:** "→ SRI question" in a message's ⋯ menu switches to the SRI side
+  and shows a dialog with a question to look over: title and statement in
+  the message's own words, who posted it, and a link back. Nothing is added
+  until "Add question". Where Muse answers, it is asked to phrase the
+  message as a question; its wording arrives a minute or two later and
+  replaces only the fields the person has not changed.
+- **Where:** Desktop app only. Channel messages only.
+- **Switch:** `sri`, "SRI question from a message". With `muse` off the
+  message is still handed over, and Muse is not asked.
+- **Data:** Reads the message from Zulip and hands its text, its author's
+  name and its link to the app's SRI side on the same computer. If Muse is
+  asked: the channel's id, the topic, the message's id and a fixed request
+  go to Muse's service, as in F7.
+- **Meets:** F7 for the wording, with F7's switch and F7's need of F0's
+  sign-in. S2, whose dialog it fills. A1, because it brings the SRI side to
+  the front. The ⋯ menu, with F3, F4 and F7. It leaves out the first line
+  that F2 and F3 put in a message. The app takes a message only from a
+  Zulip page of the overlay's organization.
+- **Code:** `app/overlay/overlay.js` from "F8: SRI question"
+  (`startSriQuestion`, `sriWording`); `app/renderer/js/preload.ts`
+  (`sriQuestion`); `app/main/sri.ts`, `sri-question-from-post`;
+  `app/renderer/js/pages/sri.ts` (the dialog).
+- **Checked by:** `extension/test-sri.mjs`, against a stand-in page, app and
+  Muse, run by hand; the dialog in `tests/sri-ui.test.mjs`, run by the
+  pull-request checks.
+- **Since:** 0.3.5.
+
+## The desktop app around it
+
+### A1 · Zulip and SRI in one window
+
+- **Does:** A bar across the top of the window switches between **Zulip**,
+  the app as it was, and **SRI**, the research workspace (S1 to S8). The
+  same bar counts down to the nearest event and shows the sprint (S6).
+- **Where:** Desktop app.
+- **Switch:** None. The bar is always there.
+- **Data:** Nothing of its own.
+- **Meets:** SRI is drawn over the Zulip side, which stays loaded
+  underneath and takes no keys or clicks meanwhile. S6 fills the bar's
+  right side. F8 brings the SRI side to the front; a link to a Zulip
+  conversation in SRI brings the Zulip side to the front and loads the
+  conversation in the organization's tab.
+- **Code:** `app/renderer/js/pages/sri.ts`, `mountSri`;
+  `app/renderer/js/main.ts`, `openThread`; `app/renderer/css/sri.css`.
+- **Checked by:** `tests/sri-ui.test.mjs`, run by the pull-request checks.
+- **Since:** 0.3.5.
+
+### A2 · Self-update
+
+- **Does:** At start, and from the menu, the app looks for a newer release
+  of this fork on GitHub and installs it: on Windows and for a Linux
+  AppImage with the stock updater, on macOS with an updater of its own that
+  downloads the new version, checks it and asks before swapping it in. Any
+  other Linux copy cannot update itself and says where the downloads are.
+- **Where:** Desktop app. The extension is updated by the browser (X1).
+- **Switch:** Zulip's own setting for automatic updates, under the app's
+  General settings.
+- **Data:** Fetches the release's files from
+  `github.com/iliad-team/zulip-overlay-desktop`. Sends nothing about the
+  person. Never asks Zulip's own update servers.
+- **Meets:** Whoever can publish a release there updates every installed
+  copy; that is all the trust there is. A macOS copy run from the disk
+  image, or from a folder the person cannot write to, does not update;
+  there F0's notice of a newer version is what is left.
+- **Code:** `app/main/autoupdater.ts`, `app/main/mac-updater.ts`,
+  `app/common/overlay-config.ts`, `publish` in `package.json`;
+  `tools/overlay-mac-manifest.mjs`.
+- **Checked by:** The workflow "Overlay macOS update test", started by hand
+  before a release that changes the macOS updater. Windows and Linux:
+  nothing automated.
+- **Since:** 0.3.1 on Windows and for the Linux AppImage; 0.3.2 on macOS.
+
+### A3 · What the fork takes out of Zulip's app
+
+- **Does:** The app is named Iliad Overlay and has its own icon. Zulip's
+  crash reporting is not started, so no report of a crash goes to Zulip. To
+  Zulip's servers the app names itself as the Zulip desktop release it is
+  built on (5.14.2), because a server turns away desktop apps it takes to
+  be too old.
+- **Where:** Desktop app.
+- **Switch:** None.
+- **Data:** Sends less than the stock app: no crash reports. The address
+  they went to is in `app/main/sentry.ts`, which nothing calls any more. The
+  window's code still loads the reporting library, without an address to
+  send to.
+- **Meets:** The version given to Zulip's servers has to be raised by hand
+  when a newer Zulip release is merged in (`upstreamVersion`), or servers
+  may one day refuse the app. Everything else of the stock app (several
+  organizations, notifications, the tray, spell check) is unchanged.
+- **Code:** `app/main/index.ts`, `app/common/overlay-config.ts`,
+  `package.json`.
+- **Checked by:** Nothing automated. That no report leaves the app follows
+  from the code and has not been measured on a running copy.
+- **Since:** 0.3.0.
+
+## The SRI workspace
+
+The second side of the desktop app's window: a research workspace kept on
+this computer. It needs no Zulip account and sends nothing to the overlay
+service. `development.md`, "SRI workspace", describes each part at length;
+the entries here say what each is, what it keeps and sends, and what it
+meets. None of them has a switch.
+
+### S1 · Overview and command line
+
+- **Does:** SRI's start page: what waits for the person, what is coming up,
+  what was touched last. Above every SRI page a command line (Cmd/Ctrl+K)
+  searches everything in the library and runs commands; words that match
+  nothing can be asked as a question or made a project.
+- **Where:** Desktop app, SRI side.
+- **Switch:** None.
+- **Data:** Reads the library and the count of meetings waiting. Keeps and
+  sends nothing of its own.
+- **Meets:** Shows what S2 to S6 hold, so a new kind of thing in SRI has to
+  be added here to be found and counted.
+- **Code:** `app/renderer/js/pages/sri.ts`, `sri-views.ts`.
+- **Checked by:** `tests/sri-ui.test.mjs`, run by the pull-request checks.
+- **Since:** 0.3.5.
+
+### S2 · Questions and answers
+
+- **Does:** A list of research questions, each with a title, a statement,
+  who asked and the Zulip threads it came from, and a page of its own with
+  its answers. A question is open, then sent, then answered. "Bundle open
+  questions" copies the chosen questions as text and marks them sent. An
+  answer has who gave it, a verdict, key points and optionally a file; an
+  answer a model wrote is marked as unverified model output.
+- **Where:** Desktop app, SRI side.
+- **Switch:** None.
+- **Data:** Kept in the library on this computer. SRI itself sends nothing:
+  a bundle goes to the clipboard, and sending it is the person's act. A new
+  library starts with three sample questions and answers.
+- **Meets:** F8 fills its new-question dialog from a Zulip message. A link
+  to a Zulip conversation opens it on the Zulip side (A1). Belongs to
+  projects (S5). An answer's file is the answer's own and is not an
+  artifact (S4): it goes when the answer does.
+- **Code:** `app/renderer/js/pages/sri.ts`, `sri-views.ts`;
+  `app/main/sri-store.ts`; `app/common/sri.ts`; `app/main/sri-samples.ts`.
+- **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
+  run by the pull-request checks.
+- **Since:** 0.3.5.
+
+### S3 · Meetings
+
+- **Does:** Fetches the transcripts of the person's Google Meet meetings,
+  has a model write notes and a brief from each, and takes them through
+  review. The person says whether a meeting was a research meeting; for one
+  that was, passages are censored and only an approved version can be
+  saved, to the person's own Google Drive or to My artifacts. Notes and
+  brief are typed into where they are read. Meetings can be searched, and
+  each side of a meeting downloaded as a file. A notification says when a
+  new meeting is ready.
+- **Where:** Desktop app, SRI side. Does nothing until its three set-up
+  steps are done (`development.md`, "Setting up meetings").
+- **Switch:** None in the app. Without a connected Google account nothing
+  is fetched, and without Codex signed in nothing is written.
+- **Data:** This is the one part of SRI that sends anything. From Google it
+  reads Meet's conference records and transcripts and the names of the
+  transcript files, with the person's own sign-in, every two minutes while
+  the app is open; meetings from before Google was connected are not
+  fetched. Each new transcript is given to the `codex` command installed on
+  the computer, signed in as the person, which sends it to a model at
+  OpenAI;
+  that happens unasked for every new transcript, research meeting or not.
+  It writes to Google Drive only when the person saves approved notes
+  there. Kept on this computer: meetings under `~/.local/share/sri/meetings`
+  and the Google sign-in under `~/.config/sri`, readable by this user only.
+- **Meets:** Saves notes into S4 as a self-made artifact. S1 counts the
+  meetings waiting. Runs in the app's main process, so it fetches and
+  prepares while the Zulip side is in front. Codex runs with a read-only
+  sandbox and no tools, and gets the transcript and nothing else.
+- **Code:** `app/main/sri-meetings.ts`, `sri-meetings-google.ts`,
+  `sri-meetings-prepare.ts`, `sri-meetings-text.ts`; `app/main/sri.ts`;
+  the pages in `app/renderer/js/pages/sri.ts` and `sri-views.ts`.
+- **Checked by:** `tests/sri-meetings.test.mjs` and `tests/sri-ui.test.mjs`,
+  run by the pull-request checks, with a stand-in Google and model.
+- **Since:** 0.3.5.
+
+### S4 · My artifacts
+
+- **Does:** Holds papers, notes, data and figures, uploaded or dropped on
+  the page, in two groups: self-made, and context kept for reference. Each
+  has a page with its name, a description, its project and tags. A PDF, an
+  image or plain text opens inside the app; other kinds open in their
+  default app.
+- **Where:** Desktop app, SRI side.
+- **Switch:** None.
+- **Data:** SRI keeps its own copy of each file in the library on this
+  computer. Nothing is sent.
+- **Meets:** A file is shown in a web view that shares nothing with the
+  Zulip side, neither cookies nor sign-in. S3 saves approved notes here. S5
+  groups artifacts. S7 finds words in an opened file, except in a PDF.
+- **Code:** `app/main/sri-store.ts`, `app/main/sri.ts` (`sri-import`,
+  `sri-open`, `sri-view`); `app/renderer/js/pages/sri.ts`, `sri-views.ts`.
+- **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
+  run by the pull-request checks.
+- **Since:** 0.3.5.
+
+### S5 · My projects
+
+- **Does:** A project groups artifacts, next steps, questions and notes.
+  Notes are saved as they are typed.
+- **Where:** Desktop app, SRI side.
+- **Switch:** None.
+- **Data:** Kept in the library on this computer. Nothing is sent.
+- **Meets:** S2 and S4, whose things it groups. A link to a Zulip
+  conversation in its notes opens on the Zulip side (A1).
+- **Code:** `app/renderer/js/pages/sri.ts`, `sri-views.ts`;
+  `app/main/sri-store.ts`.
+- **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
+  run by the pull-request checks.
+- **Since:** 0.3.5.
+
+### S6 · Events and the sprint
+
+- **Does:** A list of what is coming up, nearest first, each event with a
+  page of its own, and the sprint as a line with the events marked on it.
+  The bar across the top of the window counts down to the nearest event and
+  to the end of the sprint; the × hides an event's notice.
+- **Where:** Desktop app. The countdown shows on the Zulip side too.
+- **Switch:** None. A new library has no event and no sprint, and the bar
+  then shows neither.
+- **Data:** Kept in the library on this computer. Nothing is sent, and
+  nothing is read from a calendar: events are typed in.
+- **Meets:** A1's bar, the one place where SRI shows while Zulip is in
+  front. S1 lists what is coming up.
+- **Code:** `app/renderer/js/pages/sri.ts` (`mountSri`), `sri-views.ts`;
+  `app/main/sri-store.ts`; `app/common/sri.ts`.
+- **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
+  run by the pull-request checks.
+- **Since:** 0.3.5.
+
+### S7 · Finding words on an SRI page
+
+- **Does:** Cmd/Ctrl+F shows a small bar that finds words on the SRI page
+  that is open and goes from match to match.
+- **Where:** Desktop app, SRI side. Not in a PDF, and the bar says so.
+- **Switch:** None.
+- **Data:** None.
+- **Meets:** It takes Cmd/Ctrl+F and Cmd/Ctrl+G only while the SRI side is
+  in front; on the Zulip side the keys are Zulip's. Matches are highlights
+  laid over the page and never change it, so notes being typed into (S3)
+  are saved unchanged. In an opened artifact (S4) the finding is done by
+  the artifact's own page.
+- **Code:** `app/renderer/js/pages/sri-find.ts`; `app/main/sri.ts`
+  (`sri-reader-find`).
+- **Checked by:** `tests/sri-ui.test.mjs`, run by the pull-request checks.
+- **Since:** 0.3.5.
+
+### S8 · Command panel style
+
+- **Does:** A box at the bottom of SRI's left column switches SRI to a
+  starship-console look. It changes colours, shapes and type only.
+- **Where:** Desktop app, SRI side.
+- **Switch:** The box itself.
+- **Data:** The choice is remembered on this computer.
+- **Meets:** Every SRI page has to be legible in both looks. In this look
+  a model's answer (S2) is marked with a dashed line instead of its colour.
+- **Code:** The last section of `app/renderer/css/sri.css`;
+  `app/renderer/js/pages/sri.ts`.
+- **Checked by:** Nothing automated.
+- **Since:** 0.3.5.
+
+## The browser extension
+
+### X1 · The overlay as a browser extension
+
+- **Does:** The same overlay, F0 to F7, on the organization's Zulip page in
+  Chrome and its relatives and in Firefox, for people who do not use the
+  desktop app. It has none of A1 to A3 and no SRI, so F8 is not offered.
+- **Where:** `alignment-theory.zulipchat.com` only. It asks for no
+  permission beyond running on that site.
+- **Switch:** The browser's own switch for the extension, and the overlay's
+  settings as in the app.
+- **Data:** What F0 to F7 send, by the same two ways: its background worker
+  passes requests to the overlay service and to Muse's service.
+- **Meets:** It runs the very same `overlay.js` and `overlay.css`, so every
+  change to an F feature changes the extension too. A release reaches
+  Firefox at once and Chrome when its store has reviewed it, usually days
+  after the desktop app.
+  The script can use the page's elements only, never Zulip's own JavaScript
+  objects. The browser updates it; it shows no notice of a newer version
+  (F0). What it sends is declared to the Chrome Web Store and to Mozilla
+  (`extension/store-listing.md`, the manifest in `extension/build.mjs`); a
+  feature that sends something new needs those changed before a release.
+- **Code:** `extension/` (`bridge.js`, `background.js`, `build.mjs`);
+  `tools/overlay-cws-publish.mjs`.
+- **Checked by:** Nothing automated beyond the hand-run tests of F1, F7
+  and F8. `extension/README.md` records what was tried in which browser.
+- **Since:** 0.3.4, signed for Firefox from the start. In the Chrome Web
+  Store since 21 November 2026.

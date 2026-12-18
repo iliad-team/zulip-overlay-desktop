@@ -1,11 +1,11 @@
 {
   "name": "iliad-overlay",
-  "version": "0.3.4",
+  "version": "0.3.6",
   "private": true,
   "description": "Iliad Overlay: an unofficial Zulip desktop client with votes, replies, threads and inline reactions",
   "license": "Apache-2.0",
-  "repository": "github:GarretteBaker/zulip-overlay-desktop",
-  "bugs": "https://github.com/GarretteBaker/zulip-overlay-desktop/issues",
+  "repository": "github:iliad-team/zulip-overlay-desktop",
+  "bugs": "https://github.com/iliad-team/zulip-overlay-desktop/issues",
   "author": "Iliad",
   "type": "module",
   "main": "./out/main/index.js",
@@ -24,6 +24,8 @@
     "lint-js": "xo .",
     "prettier": "prettier --check --log-level=warn .",
     "test": "tsc && node --run lint-html && node --run lint-css && node --run lint-js && node --run prettier",
+    "test-sri": "node --experimental-strip-types --test tests/sri-*.test.mjs",
+    "check-features": "node tools/check-features.mjs --base origin/overlay",
     "test-e2e": "node --run build && tape \"tests/**/*.ts\"",
     "pack": "node --run build && electron-builder --dir",
     "dist": "node --run build && electron-builder",
@@ -86,6 +88,12 @@
     "files": [
       "out/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "build/google-client.json",
+        "to": "google-client.json"
+      }
+    ],
     "copyright": "©2020 Kandra Labs, Inc.; overlay ©2026 Iliad",
     "toolsets": {
       "appimage": "1.0.3"
@@ -144,7 +152,7 @@
     },
     "publish": {
       "provider": "generic",
-      "url": "https://github.com/GarretteBaker/zulip-overlay-desktop/releases/latest/download"
+      "url": "https://github.com/iliad-team/zulip-overlay-desktop/releases/latest/download"
     }
   },
   "prettier": {
