@@ -60,6 +60,28 @@ transcripts of its other requests; those are readable by the server's administra
 The service's web server keeps ordinary request logs (time, address path, your IP address as seen
 by the server) for troubleshooting.
 
+## What the desktop app's SRI side reads and sends
+
+The SRI side of the desktop app keeps its library on your computer and uses neither the overlay
+service nor Muse. Three things reach beyond your computer:
+
+- **The organization's people, read from Zulip.** With the organization's tab signed in, the
+  app reads the list of its accounts (name, Zulip user id, and the address as far as Zulip shows
+  it to you) with your own Zulip session, so that you can pick people by name. It stays in the
+  library on your computer and is sent nowhere.
+- **A planned meeting, when you press a button.** "Post as a thread" posts the meeting as a
+  message from you in the project's Zulip channel. "Put in Google Calendar and invite" sends
+  the meeting's name, time and description and the Google addresses of the people you invite
+  to Google, with your own Google sign-in; Google then mails those people, as it does for any
+  event. Nothing of a planned meeting leaves your computer before you press one of the two.
+- **Meetings with a transcript.** Once you connect your Google account and Codex, the app
+  fetches the transcripts of your Google Meet meetings from Google and gives each to the Codex
+  program on your computer, signed in as you, which sends it to a model at OpenAI to write
+  notes. Notes go to your Google Drive only when you save them there.
+
+None of this goes to Iliad's servers. `features.md` in this repository says for each feature
+what it keeps and sends (entries S3, S9 and S10).
+
 ## What is not done with it
 
 The data is used only to provide votes, inline reactions and Muse's answers. It is not sold, not shared with
