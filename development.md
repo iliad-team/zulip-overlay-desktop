@@ -73,6 +73,60 @@ Run tests:
 $ node --run test
 ```
 
+## Feature register
+
+[`features.md`](./features.md) lists everything this app and its extension
+do beyond stock Zulip, one entry a feature: what it does, where, how it is
+switched off, what it keeps and sends, which other features and which parts
+of Zulip's page it meets, where its code is, what tests it, and since which
+release. Read the entries of what you are about to change, and the table
+"Where features meet", before you change it.
+
+**The documentation step.** A pull request to `overlay` that changes code
+of the app or the extension (anything under `app/` or `extension/` but
+their documents and the extension's tests) is merged only after one of the
+two:
+
+1. **It changes `features.md`**, so that the register is true of the app
+   as the pull request leaves it. A new feature gets an entry of its own,
+   with the next free id of its letter and all eight items; a changed
+   feature has its entry changed; a removed one has it removed. Add the
+   feature to each line of "Where features meet" that it uses. Write
+   **Meets** last and longest: go through the shared places, and say what
+   becomes of the feature when what it needs is switched off, signed out or
+   not there. Say under **Data** everything that leaves the computer, and
+   to whom; if that is new, `PRIVACY.md` and the extension's store answers
+   (`extension/store-listing.md`) change too.
+2. **It says why `features.md` is still true**, in one line of a commit
+   message or of the pull request's description:
+
+   ```
+   Features: unchanged, because the sort control already did this in Chromium
+   ```
+
+   That is for a fix that makes the app do what its entry already says, a
+   refactoring, or a change of looks no entry describes. The reason is at
+   least a few words, for the person who reviews to agree with or not. A
+   commit that is pushed is not rewritten for this: add the line to the
+   description, or in an empty commit (`git commit --allow-empty`).
+
+The check **Feature register** (`.github/workflows/overlay-features.yml`)
+fails on a pull request that has done neither, and says which files made it
+ask. It also fails when an entry lacks an item, when **Meets** names an id
+that has no entry, and when `app/overlay/overlay.js` has a feature or a
+switch that no entry names. A pull request that changes only the overlay's
+`VERSION`, as a release does, has nothing to document. Run it before you
+push:
+
+```sh
+$ node --run check-features
+```
+
+It compares with `origin/overlay`, so `git fetch origin` first. The check
+cannot tell whether what an entry says is true, or whether a reason is a
+good one: that is read by whoever reviews and merges, and it is the first
+thing to read in a pull request that adds a feature.
+
 ## SRI workspace
 
 The bar across the top of the window switches between **Zulip** and **SRI**.
