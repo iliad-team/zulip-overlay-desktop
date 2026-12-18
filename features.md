@@ -77,7 +77,10 @@ code. Everything it adds to the page carries the attribute `data-zo`.
 - **Does:** Starts the overlay on the organization's Zulip page once a
   person is signed in to Zulip. Adds the ◧ button to Zulip's top bar, which
   opens the overlay's settings: a switch for each feature, the time-gap
-  threshold and the six one-click emoji. Signs in to the overlay service.
+  threshold, the six one-click emoji, and "Reset to defaults", which puts
+  all of these back to what a new person gets by removing `zo-settings`
+  (the topic sort, the folded topics and the service's token stay). Signs
+  in to the overlay service.
   Says in a notice at the bottom left when the service cannot be reached
   (it is then asked again every ten seconds), when it refuses the sign-in,
   and, in the desktop app, when the service names a newer version. If
