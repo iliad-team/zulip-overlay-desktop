@@ -71,6 +71,39 @@ export async function zulipPost(message: {
     : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
 }
 
+// Asks the overlay service something, with the sign-in to it that the
+// overlay's script holds in this page, through the same relay the overlay
+// uses. Hands back {status, body} as the relay does; a status of -1 says the
+// overlay is not signed in to its service here.
+export async function zulipService(request: {
+  method: string;
+  path: string;
+  body: unknown;
+}): Promise<unknown> {
+  const page = globalThis as {
+    __zulipOverlay?: {state?: {token?: string}};
+    zulip_overlay?: {
+      request: (
+        method: string,
+        path: string,
+        body: unknown,
+        token: string,
+      ) => Promise<unknown>;
+    };
+  };
+  const token = page.__zulipOverlay?.state?.token;
+  if (!page.zulip_overlay || token === undefined) {
+    return {status: -1, body: null};
+  }
+
+  return page.zulip_overlay.request(
+    request.method,
+    request.path,
+    request.body ?? undefined,
+    token,
+  );
+}
+
 // A function of this file as a script for the page, with its argument.
 export function zulipScript<Argument>(
   run: (argument: Argument) => Promise<unknown>,

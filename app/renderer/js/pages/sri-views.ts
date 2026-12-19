@@ -60,6 +60,10 @@ export type View = {
   questionId: string | undefined; // The question whose page is open
   planId: string | undefined; // The planned meeting whose page is open
   planBusy: boolean; // Google is being asked about its calendar event
+  // How bringing the shared projects up to date last went, in words, and
+  // whether the overlay service keeps projects at all, once it has said.
+  shareState: string;
+  shareable: boolean | undefined;
   // The artifact whose page is open; and, while it is shown inside the
   // app, where its copy is.
   reader: {id: string; url: string | null} | undefined;
@@ -787,7 +791,13 @@ function projectsPanel(view: View): Html {
                     data-act="show-project"
                     data-id="${project.id}"
                   >
-                    <span class="sri-row-title">${project.title}</span>
+                    <span class="sri-row-title"
+                      >${project.title}${
+                        project.shared
+                          ? html` <span class="sri-share-mark">Shared</span>`
+                          : none
+                      }</span
+                    >
                     <span class="sri-row-meta"
                       >${[project.description, ...meta]
                         .filter(Boolean)
@@ -896,10 +906,37 @@ function membersSection(view: View, project: SriProject): Html {
           ? "Names are the organization's Zulip accounts."
           : "Open the organization in the Zulip tab and its accounts are offered here."
       }
-      This list is kept on this computer only: nobody is told, and nobody else
-      sees the project yet.
+      ${
+        project.shared
+          ? "This project is shared: everyone here has it in their own SRI and sees what the others change. Only an owner puts people in or takes them out; anyone can take themselves out."
+          : "This list is kept on this computer only: nobody is told, and nobody else sees the project until it is shared."
+      }
     </p>
   </section>`;
+}
+
+// Whether a project is shared with the people in it, how up to date it is,
+// and the way to share one that is not. Nothing is offered where the
+// overlay service has said that it keeps no projects.
+function shareLine(view: View, project: SriProject): Html {
+  if (project.shared) {
+    return html`<p class="sri-lede sri-share-line">
+      <span class="sri-share-mark">Shared</span> with the people in it.
+      ${view.shareState}
+      <button class="sri-link" data-act="sync-shared">Bring up to date</button>
+    </p>`;
+  }
+
+  if (view.shareable === false) {
+    return none;
+  }
+
+  return html`<p class="sri-lede sri-share-line">
+    Only on this computer.
+    <button class="sri-link" data-act="share-project" data-id="${project.id}">
+      Share it with the people in it
+    </button>
+  </p>`;
 }
 
 function projectPanel(view: View): Html {
@@ -930,6 +967,7 @@ function projectPanel(view: View): Html {
                 Discussed in ${reference(project.channel)}
               </p>`
         }
+        ${shareLine(view, project)}
       </div>
       <div class="sri-head-actions">
         <button
@@ -1855,6 +1893,23 @@ function planCalendar(view: View, plan: SriPlan): Html {
         )}. Link one on the project's page, under People.`
   }`;
   const {event} = plan;
+  // An event is in the calendar of whoever put it there, and theirs alone
+  // to change.
+  const organizer = view.library.people.find((one) => one.id === event?.by);
+  if (event !== null && organizer && organizer.id !== view.library.me) {
+    return html`<section class="sri-section sri-plan-calendar">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Google Calendar</h2>
+      </div>
+      <p class="sri-row-meta">
+        In the Google Calendar of ${organizer.name}, who sent the invitations
+        ${ago(event.sentAt)} and is the one who can change or cancel the event.
+        ${event.url === "" ? none : reference(event.url)}
+        ${event.meet === "" ? none : reference(event.meet)}
+      </p>
+    </section>`;
+  }
+
   const addresses = invited.map((one) => one.google);
   const changed =
     event !== null &&

@@ -16,6 +16,7 @@ import process from "node:process";
 import {z} from "zod";
 
 import {isOverlayUrl} from "../common/overlay-config.ts";
+import {shareStepSchema} from "../common/sri-share.ts";
 import {
   type SriMeetingsSetup,
   meetingsSetUp,
@@ -29,11 +30,14 @@ import {Google, googleEndpoints} from "./sri-meetings-google.ts";
 import {codexModel, codexStatus, stopModels} from "./sri-meetings-prepare.ts";
 import {Meetings} from "./sri-meetings.ts";
 import {cancelPlanEvent, sendPlanEvent} from "./sri-plan-events.ts";
+import {SriShare} from "./sri-share.ts";
 import {SriStore, sriExtensions} from "./sri-store.ts";
 import {ipcMain, send} from "./typed-ipc-main.ts";
 
 export function registerSri(window: BrowserWindow): void {
-  const store = new SriStore(path.join(app.getPath("userData"), "sri"));
+  const directory = path.join(app.getPath("userData"), "sri");
+  const store = new SriStore(directory);
+  const share = new SriShare(store, directory);
   const authorize = (event: IpcMainInvokeEvent): void => {
     if (
       event.sender !== window.webContents ||
@@ -48,6 +52,36 @@ export function registerSri(window: BrowserWindow): void {
     store.seedSchedule();
     store.adoptAnswerFiles();
     return store.seedSamples();
+  });
+  // Shared projects. The window carries what the overlay service said
+  // here and takes back what to send there; see sri-share.ts.
+  ipcMain.handle("sri-share", (event, step) => {
+    authorize(event);
+    const asked = shareStepSchema.parse(step);
+    switch (asked.step) {
+      case "revs": {
+        return {library: store.read(), changes: [], revs: share.revs()};
+      }
+
+      case "begin": {
+        return {...share.begin(asked.id), revs: share.revs()};
+      }
+
+      case "end": {
+        return {library: share.end(asked.id), changes: [], revs: share.revs()};
+      }
+
+      case "pulled": {
+        return {...share.pulled(asked.id, asked.answer), revs: share.revs()};
+      }
+
+      case "pushed": {
+        return {
+          ...share.pushed(asked.id, asked.sent, asked.answer),
+          revs: share.revs(),
+        };
+      }
+    }
   });
   ipcMain.handle("sri-action", (event, action) => {
     authorize(event);

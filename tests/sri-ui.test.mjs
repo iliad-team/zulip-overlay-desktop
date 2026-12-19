@@ -12,7 +12,10 @@ import {JSDOM} from "jsdom";
 
 import {addDays, toDay} from "../app/common/sri.ts";
 import {cancelPlanEvent, sendPlanEvent} from "../app/main/sri-plan-events.ts";
+import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
+
+import {FakeShareService} from "./share-service.mjs";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -88,6 +91,7 @@ dom.window.Highlight = class {
 dom.window.CSS = {highlights: new Map()};
 
 const store = new SriStore(path.join(directory, "library"));
+const share = new SriShare(store, path.join(directory, "library"));
 // A sprint and an event of the person's own, for the bar to count down to:
 // a new library has neither.
 store.act({
@@ -113,6 +117,9 @@ await fs.writeFile(paper, "# Attention\nResearch notes.");
 // it: nothing, as when no Zulip page is open, until a test says otherwise.
 const zulipAsked = [];
 let zulipSays = () => undefined;
+// What the overlay service answers when SRI asks it something through the
+// Zulip page: nothing, as with no Zulip page open, until a test says.
+let serviceSays = () => undefined;
 // Google Calendar as the main process would reach it: what it was asked,
 // and why it refuses, if it does.
 const calendarAsked = [];
@@ -538,6 +545,23 @@ Object.defineProperties(globalThis, {
           return structuredClone(meetingList);
         }
 
+        case "sri-share": {
+          const done = {
+            revs: () => ({revs: share.revs()}),
+            begin: () => share.begin(argument.id),
+            end: () => ({library: share.end(argument.id), changes: []}),
+            pulled: () => share.pulled(argument.id, argument.answer),
+            pushed: () =>
+              share.pushed(argument.id, argument.sent, argument.answer),
+          }[argument.step]();
+          return {
+            library: store.read(),
+            changes: [],
+            ...done,
+            revs: share.revs(),
+          };
+        }
+
         case "sri-plan-event": {
           const [what] = rest;
           return what === "send"
@@ -626,6 +650,14 @@ test("the bar counts down to the event and the sprint, over Zulip too", async (t
       return url.startsWith("https://alignment-theory.zulipchat.com/");
     },
     async (origin, script) => {
+      // What is asked of the overlay service goes to its stand-in, if a
+      // test has put one there; everything else is asked of Zulip.
+      if (script.startsWith("(async function zulipService")) {
+        return serviceSays(
+          JSON.parse(script.slice(script.lastIndexOf(")(") + 2, -1)),
+        );
+      }
+
       zulipAsked.push([origin, script]);
       return zulipSays(script);
     },
@@ -3865,6 +3897,259 @@ test("a planned meeting is put in Google Calendar from its page, updated and can
   t.assert.deepStrictEqual(calendarAsked.slice(asked), [["cancel", "event1"]]);
   t.assert.strictEqual(library().plans.length, plans - 1);
   t.assert.strictEqual(text(".sri-status"), "Meeting deleted.");
+});
+
+test("a project is shared with the people in it, and what one changes the others see", async (t) => {
+  // The overlay service, with this computer's person signed in as Ada (11)
+  // and Noor (12) acting from another computer.
+  const service = new FakeShareService();
+  serviceSays = (request) =>
+    service.request(
+      11,
+      request.method,
+      request.path,
+      request.body ?? undefined,
+    );
+  t.after(() => {
+    serviceSays = () => undefined;
+  });
+  const library = () => store.read();
+  const project = () =>
+    library().projects.find((one) => one.title.startsWith("Probe study"));
+  const {id} = project();
+  const noor = (method, address, body) =>
+    service.request(12, method, address, body);
+  const sync = async () => {
+    await click('[data-act="sync-shared"]');
+    await flush();
+    await flush();
+  };
+
+  // A project is on this computer only until it is shared.
+  await click('.sri-nav-item[data-go="projects"]');
+  await click(`[data-act="show-project"][data-id="${id}"]`);
+  t.assert.match(
+    text(".sri-share-line"),
+    /Only on this computer\. Share it with the people in it/v,
+  );
+  t.assert.match(text(".sri-members-note"), /until it is shared/v);
+
+  // Shared, the service knows it and who is in it, and has everything of
+  // it; the page says so.
+  await click('[data-act="share-project"]');
+  await flush();
+  await flush();
+  t.assert.strictEqual(text(".sri-status"), "Shared with the people in it.");
+  t.assert.deepStrictEqual(
+    [...service.projects.get(id).members],
+    [
+      [11, "owner"],
+      [12, "owner"],
+    ],
+  );
+  t.assert.strictEqual(project().shared, true);
+  t.assert.match(
+    text(".sri-share-line"),
+    /Shared with the people in it\. Up to date at /v,
+  );
+  t.assert.match(text(".sri-members-note"), /This project is shared/v);
+  const docs = () => noor("GET", `/projects/${id}`).body.docs;
+  const kinds = docs().map((doc) => doc.kind);
+  t.assert.ok(kinds.includes("project") && kinds.includes("question"));
+  t.assert.ok(kinds.includes("plan") && kinds.includes("person"));
+
+  // What is changed here reaches the service a moment later by itself.
+  fill(".sri-step-input", "Shared step");
+  await submit('[data-form="add-step"]');
+  await wait(1400);
+  await flush();
+  const shared = () => docs().find((doc) => doc.kind === "project");
+  t.assert.deepStrictEqual(
+    shared().body.tasks.map((task) => task.text),
+    ["Shared step"],
+  );
+
+  // What Noor changes on her computer shows here when the project is next
+  // brought up to date: a new name, and a step beside the one added here.
+  const hers = shared();
+  noor("POST", `/projects/${id}/docs`, {
+    changes: [
+      {
+        kind: "project",
+        id,
+        base: hers.version,
+        body: {
+          ...hers.body,
+          title: "Probe study, shared",
+          tasks: [
+            ...hers.body.tasks,
+            {id: crypto.randomUUID(), text: "Noor's step", done: false},
+          ],
+        },
+      },
+    ],
+  });
+  await sync();
+  t.assert.strictEqual(text(".sri-title"), "Probe study, shared");
+  t.assert.deepStrictEqual(
+    $$(".sri-step-text").map((step) => step.textContent),
+    ["Shared step", "Noor's step"],
+  );
+
+  // While a box is being typed into, the page is not drawn afresh under
+  // it; what arrived shows once the box is left.
+  await click(".sri-notes-view");
+  fill(".sri-notes", "Typing while Noor renames it.");
+  const again = shared();
+  noor("POST", `/projects/${id}/docs`, {
+    changes: [
+      {
+        kind: "project",
+        id,
+        base: again.version,
+        body: {...again.body, title: "Probe study, renamed"},
+      },
+    ],
+  });
+  // The notes are saved a moment after typing stops, and sent a moment
+  // after that; Noor's change comes back with the same round.
+  await wait(2300);
+  await flush();
+  await flush();
+  t.assert.strictEqual(project().title, "Probe study, renamed");
+  t.assert.strictEqual(text(".sri-title"), "Probe study, shared");
+  t.assert.strictEqual(document.activeElement, $(".sri-notes"));
+  $(".sri-notes").dispatchEvent(
+    new dom.window.FocusEvent("focusout", {bubbles: true}),
+  );
+  $(".sri-notes").blur();
+  await wait(1700);
+  await flush();
+  t.assert.strictEqual(text(".sri-title"), "Probe study, renamed");
+  // Both are kept: Noor's name for it and the notes typed here.
+  t.assert.strictEqual(shared().body.notes, "Typing while Noor renames it.");
+  t.assert.strictEqual(shared().body.title, "Probe study, renamed");
+
+  // Who is in it is the service's to say. Someone without a Zulip account
+  // cannot be put in a shared project; someone with one can.
+  fill(".sri-member-input", "Sam Visitor");
+  await submit('[data-form="add-member"]');
+  await flush();
+  t.assert.match(text(".sri-status"), /Only someone with a Zulip account/v);
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [{zulipId: 13, name: "Lena Brandt", email: ""}],
+  });
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  fill(".sri-member-input", "Lena Brandt");
+  await submit('[data-form="add-member"]');
+  await flush();
+  await flush();
+  t.assert.deepStrictEqual(service.projects.get(id).members.get(13), "member");
+  t.assert.ok(
+    $$(".sri-member-name").some((name) =>
+      name.textContent.includes("Lena Brandt"),
+    ),
+  );
+  t.assert.strictEqual($(".sri-member-input").value, "");
+  // Taken out by Noor on her computer, Lena is gone from the list here.
+  noor("PUT", `/projects/${id}/members/13`, {role: null});
+  await sync();
+  t.assert.ok(
+    !$$(".sri-member-name").some((name) =>
+      name.textContent.includes("Lena Brandt"),
+    ),
+  );
+
+  // A project someone else shares and puts this person in arrives by
+  // itself, marked as shared.
+  const theirs = crypto.randomUUID();
+  noor("POST", "/projects", {id: theirs});
+  noor("POST", `/projects/${theirs}/docs`, {
+    changes: [
+      {
+        kind: "project",
+        id: theirs,
+        base: 0,
+        body: {
+          title: "Noor's project",
+          description: "",
+          notes: "",
+          tasks: [],
+          channel: "",
+        },
+      },
+      {
+        kind: "question",
+        id: crypto.randomUUID(),
+        base: 0,
+        body: {
+          text: "Asked on Noor's computer",
+          detail: "",
+          createdAt: new Date().toISOString(),
+        },
+      },
+    ],
+  });
+  noor("PUT", `/projects/${theirs}/members/11`, {role: "member"});
+  await sync();
+  await click('.sri-nav-item[data-go="projects"]');
+  const row = $$(".sri-row").find((one) =>
+    one.textContent.includes("Noor's project"),
+  );
+  t.assert.match(
+    row.textContent.replaceAll(/\s+/gv, " "),
+    /Noor's project Shared .*1 question/v,
+  );
+  t.assert.ok(
+    library().questions.some((one) => one.text === "Asked on Noor's computer"),
+  );
+
+  // A member cannot say who is in it, and is told so.
+  await click(row.querySelector("[data-act='show-project']"));
+  t.assert.deepStrictEqual(
+    $$(".sri-member").map((member) =>
+      [
+        member
+          .querySelector(".sri-member-name")
+          .textContent.replaceAll(/\s+/gv, " ")
+          .trim(),
+        member.querySelector(".sri-member-role").value,
+      ].join(": "),
+    ),
+    ["Noor Haddad: owner", "Ada Park (you): member"],
+  );
+  fill(".sri-member-input", "Lena Brandt");
+  await submit('[data-form="add-member"]');
+  await flush();
+  await flush();
+  t.assert.match(
+    text(".sri-status"),
+    /only an owner of the project says who is in it/v,
+  );
+
+  // Deleted here, a shared project is left, not deleted: Noor keeps it.
+  await click('[data-act="delete-project"]');
+  await click('[data-act="delete-project"]');
+  await flush();
+  await flush();
+  t.assert.ok(!library().projects.some((one) => one.id === theirs));
+  t.assert.deepStrictEqual(
+    [...service.projects.get(theirs).members.keys()],
+    [12],
+  );
+  // Nothing of it was deleted on the service by its being deleted here.
+  const kept = noor("GET", `/projects/${theirs}`).body.docs;
+  t.assert.ok(kept.every((doc) => doc.body !== null));
+  t.assert.deepStrictEqual(
+    kept.filter((doc) => doc.kind !== "person").map((doc) => doc.kind),
+    ["project", "question"],
+  );
+  await sync().catch(() => undefined);
+  t.assert.ok(!library().projects.some((one) => one.id === theirs));
 });
 
 test("Zulip comes back as it was", async (t) => {

@@ -82,6 +82,9 @@ export const sriProjectSchema = z.object({
   openedAt: z.string().nullable(),
   members: members.default([]), // Added later, as is the channel
   channel: channelLink.default(""),
+  // Shared with the people in it through the overlay service (see
+  // sri-share.ts). Then the service says who is in it.
+  shared: z.boolean().default(false),
 });
 
 const questionText = z.string().trim().min(1).max(500);
@@ -228,6 +231,9 @@ export const sriPlanSchema = z.object({
       meet: z.string().max(2000),
       invited: z.array(z.string().max(200)).max(200),
       sentAt: z.string(),
+      // Whose calendar it is in: only they can change or cancel it. Null
+      // for one from before this was kept, which was this computer's.
+      by: z.uuid().nullable().default(null),
     })
     .nullable()
     .default(null),

@@ -1279,6 +1279,18 @@ body {
   font-size: 12px;
 }
 
+/* That a project is shared with the people in it. */
+.sri-share-mark {
+  padding: 0 8px;
+  border: 1px solid var(--sri-accent);
+  border-radius: 99px;
+  color: var(--sri-accent);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
 /* Who is in a project: a name, what they are in it, and the Google account
    linked to them. */
 .sri-member {

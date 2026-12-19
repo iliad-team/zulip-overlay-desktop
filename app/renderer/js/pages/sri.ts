@@ -33,6 +33,7 @@ import {
   eventText,
   knownPeople,
   parseThreads,
+  personNamed,
   planMarkdown,
   sprintStatus,
   sriDestinations,
@@ -44,6 +45,13 @@ import {
   zulipTopic,
   zulipTopicLink,
 } from "../../../common/sri.ts";
+import {
+  type ShareStepAsked,
+  type ShareStepDone,
+  shareListSchema,
+  sharePulledSchema,
+  sharePushedSchema,
+} from "../../../common/sri-share.ts";
 import {ipcRenderer} from "../typed-ipc-renderer.ts";
 
 import {SriFind, findBar} from "./sri-find.ts";
@@ -66,7 +74,12 @@ import {
   soleProject,
   summaryMarkdown,
 } from "./sri-views.ts";
-import {zulipPeople, zulipPost, zulipScript} from "./sri-zulip.ts";
+import {
+  zulipPeople,
+  zulipPost,
+  zulipScript,
+  zulipService,
+} from "./sri-zulip.ts";
 
 // Artifacts are "papers" inside the code and the library file, from when
 // that was all they were.
@@ -204,6 +217,17 @@ export class SriWorkspace {
   // afresh for many reasons, and none of them may empty a box.
   private readonly drafts = new Map<string, string>();
   private peopleAsked = 0; // When Zulip was last asked who there is
+  // Shared projects. Whether the overlay service keeps them, once it has
+  // said; how the last bringing up to date went, in words; and that one is
+  // under way, is asked for again meanwhile, or has changed the library
+  // while a box was being typed into, so that the page is drawn afresh
+  // only once the box is left.
+  private shareable: boolean | undefined;
+  private shareState = "";
+  private syncing = false;
+  private syncOwed = false;
+  private syncTimer: ReturnType<typeof setTimeout> | undefined;
+  private redrawOwed = false;
   // The question being made from a Zulip message: its dialog, and what its
   // fields were given, so that only untouched ones are filled in again.
   private drafting:
@@ -511,8 +535,13 @@ export class SriWorkspace {
       this.projectDialog(this.library.projects.find((item) => item.id === id));
     },
     "delete-project": (id) => {
-      this.page = "projects";
-      void this.send({type: "delete-project", id}, "Project deleted.");
+      void this.deleteProject(id);
+    },
+    "share-project": (id) => {
+      void this.shareProject(id);
+    },
+    "sync-shared": () => {
+      void this.syncShared();
     },
     "show-plan": (id) => {
       this.navigate("plan", id);
@@ -573,7 +602,9 @@ export class SriWorkspace {
       void this.postPlan(id);
     },
     "drop-member": (id) => {
-      if (this.projectId !== undefined) {
+      if (this.project()?.shared) {
+        void this.shareMember(this.projectId ?? "", id, null);
+      } else if (this.projectId !== undefined) {
         void this.send({
           type: "drop-member",
           id: this.projectId,
@@ -724,6 +755,25 @@ export class SriWorkspace {
     this.listen();
     this.render();
     void this.countMeetings();
+    // While SRI is looked at, shared projects are brought up to date every
+    // quarter of a minute; with none, the service is asked every minute
+    // whether the person was put in one.
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+      const shared = this.library.projects.some((one) => one.shared);
+      if (
+        !this.root.hidden &&
+        this.shareable !== false &&
+        (shared || ticks % 4 === 0)
+      ) {
+        void this.syncShared();
+      }
+    }, 15_000);
+    // In the tests' stand-in for a window this timer must not keep it open.
+    if (typeof timer === "object") {
+      (timer as {unref?: () => void}).unref?.();
+    }
   }
 
   // ------------------------------------------------------------ plumbing
@@ -751,6 +801,304 @@ export class SriWorkspace {
 
   private async apply(action: SriAction): Promise<void> {
     this.library = await ipcRenderer.invoke("sri-action", action);
+    // What was changed in a shared project is sent on a moment later.
+    if (this.library.projects.some((one) => one.shared)) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = setTimeout(() => {
+        void this.syncShared();
+      }, 1200);
+    }
+  }
+
+  // ------------------------------------------------------ shared projects
+
+  // Asks the overlay service something, through the Zulip page of the
+  // organization, where the sign-in to the service is. A status below 1
+  // says why it could not be asked.
+  private async service(
+    method: "GET" | "POST" | "PUT",
+    path: string,
+    body?: unknown,
+  ): Promise<{status: number; body: unknown}> {
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        undefined,
+        zulipScript(zulipService, {method, path, body: body ?? null}),
+      );
+    } catch {
+      return {status: 0, body: undefined};
+    }
+
+    const read = z
+      .object({status: z.number(), body: z.unknown()})
+      .safeParse(said);
+    return read.success ? read.data : {status: -2, body: undefined};
+  }
+
+  // Why the service did not do what was asked, in words.
+  private refusal(answer: {status: number; body: unknown}): string {
+    const detail = z.object({detail: z.string()}).safeParse(answer.body);
+    switch (answer.status) {
+      case -2: {
+        return "open the organization in the Zulip tab and sign in there";
+      }
+
+      case -1:
+      case 401: {
+        return "the app is not signed in to the overlay service yet";
+      }
+
+      case 0: {
+        return "the overlay service cannot be reached";
+      }
+
+      default: {
+        return detail.success
+          ? detail.data.detail
+          : `the overlay service refused (${answer.status})`;
+      }
+    }
+  }
+
+  private async shareStep(step: ShareStepAsked): Promise<ShareStepDone> {
+    return this.enqueue(async () => {
+      const done = await ipcRenderer.invoke("sri-share", step);
+      this.library = done.library;
+      return done;
+    });
+  }
+
+  // Brings every shared project up to date: what the others changed is
+  // fetched and brought together with what is here, and what was changed
+  // here is sent. Projects the person was put in meanwhile arrive, and one
+  // they are no longer in stays as a project of their own.
+  private async syncShared(): Promise<void> {
+    if (this.syncing) {
+      this.syncOwed = true;
+      return;
+    }
+
+    this.syncing = true;
+    const before = JSON.stringify(this.library);
+    const stateBefore = this.shareState;
+    try {
+      this.shareState = await this.syncOnce();
+    } catch (error) {
+      this.shareState = `Not up to date: ${reason(error)}`;
+    } finally {
+      this.syncing = false;
+    }
+
+    if (
+      JSON.stringify(this.library) !== before ||
+      this.shareState !== stateBefore
+    ) {
+      this.redrawWhenIdle();
+    }
+
+    if (this.syncOwed) {
+      this.syncOwed = false;
+      void this.syncShared();
+    }
+  }
+
+  // One round of it; says in words how it went.
+  private async syncOnce(): Promise<string> {
+    if (this.shareable === undefined) {
+      const health = await this.service("GET", "/health");
+      if (health.status !== 200) {
+        return `Not up to date: ${this.refusal(health)}.`;
+      }
+
+      this.shareable = z
+        .object({projects: z.literal(true)})
+        .safeParse(health.body).success;
+    }
+
+    if (!this.shareable) {
+      return "The overlay service does not keep projects yet, so none can be shared.";
+    }
+
+    const listed = await this.service("GET", "/projects");
+    const list = shareListSchema.safeParse(listed.body);
+    if (listed.status !== 200 || !list.success) {
+      return `Not up to date: ${this.refusal(listed)}.`;
+    }
+
+    let step = await this.shareStep({step: "revs"});
+    const mine = new Set(list.data.projects.map((one) => one.id));
+    let problem = "";
+    for (const id of new Set([...mine, ...Object.keys(step.revs)])) {
+      if (!mine.has(id)) {
+        // Left, taken out, or the project is gone: what is here stays.
+        step = await this.shareStep({step: "end", id});
+        continue;
+      }
+
+      if (!(id in step.revs)) {
+        step = await this.shareStep({step: "begin", id});
+      }
+
+      const pulled = await this.service(
+        "GET",
+        `/projects/${id}?since=${step.revs[id] ?? 0}`,
+      );
+      const answer = sharePulledSchema.safeParse(pulled.body);
+      if (pulled.status !== 200 || !answer.success) {
+        problem = this.refusal(pulled);
+        continue;
+      }
+
+      step = await this.shareStep({step: "pulled", id, answer: answer.data});
+      // What the service refuses because someone else was first comes back
+      // brought together, and is sent again: a few rounds settle it.
+      for (let round = 0; round < 4 && step.changes.length > 0; round++) {
+        const sent = step.changes;
+        const pushed = await this.service("POST", `/projects/${id}/docs`, {
+          changes: sent,
+        });
+        const taken = sharePushedSchema.safeParse(pushed.body);
+        if (pushed.status !== 200 || !taken.success) {
+          problem = this.refusal(pushed);
+          break;
+        }
+
+        step = await this.shareStep({
+          step: "pushed",
+          id,
+          sent,
+          answer: taken.data,
+        });
+      }
+    }
+
+    return problem === ""
+      ? `Up to date at ${new Date().toLocaleTimeString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+        })}.`
+      : `Not up to date: ${problem}.`;
+  }
+
+  // The page is drawn afresh for what the others changed, but not under
+  // someone's typing: then it waits until the box is left.
+  private redrawWhenIdle(): void {
+    const active = document.activeElement;
+    const typing =
+      (active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active instanceof HTMLSelectElement) &&
+      this.main.contains(active) &&
+      active.dataset.draft === undefined;
+    if (typing || this.root.querySelector("dialog") !== null) {
+      this.redrawOwed = true;
+      return;
+    }
+
+    this.redrawOwed = false;
+    this.changed();
+  }
+
+  // Begins to share a project with the people in it: the service is told
+  // of it and of them, and everything of it is sent.
+  private async shareProject(id: string): Promise<void> {
+    const project = this.library.projects.find((one) => one.id === id);
+    const me = this.library.people.find((one) => one.id === this.library.me);
+    if (!project) {
+      return;
+    }
+
+    if (me?.zulipId === null || me === undefined) {
+      this.notify(
+        "Not shared: open the organization in the Zulip tab once, so that the app knows which account is yours.",
+        true,
+      );
+      return;
+    }
+
+    const made = await this.service("POST", "/projects", {id});
+    // 409: shared already, perhaps from here and cut short; go on.
+    if (made.status !== 200 && made.status !== 409) {
+      this.notify(`Not shared: ${this.refusal(made)}.`, true);
+      return;
+    }
+
+    const others = project.members.flatMap((member) => {
+      const person = this.library.people.find(
+        (one) => one.id === member.personId,
+      );
+      return person && person.id !== me.id ? [{person, role: member.role}] : [];
+    });
+    for (const {person, role} of others) {
+      if (person.zulipId !== null) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.service("PUT", `/projects/${id}/members/${person.zulipId}`, {
+          role,
+        });
+      }
+    }
+
+    await this.shareStep({step: "begin", id});
+    await this.syncShared();
+    const left = others.filter((one) => one.person.zulipId === null).length;
+    this.notify(
+      `Shared with the people in it.${
+        left > 0
+          ? ` ${plural(left, "person", "people")} without a Zulip account ${
+              left === 1 ? "is" : "are"
+            } not in the shared project.`
+          : ""
+      }`,
+    );
+  }
+
+  // Who is in a shared project is the service's to say: an owner puts
+  // someone in, changes what they are, or takes them out (`role` null),
+  // and anyone takes themselves out. True if the service did it.
+  private async shareMember(
+    projectId: string,
+    personId: string,
+    role: "owner" | "member" | null,
+  ): Promise<boolean> {
+    const person = this.library.people.find((one) => one.id === personId);
+    if (person?.zulipId === null || person === undefined) {
+      this.notify(
+        "Only someone with a Zulip account can be in a shared project: choose one of the names offered.",
+        true,
+      );
+      return false;
+    }
+
+    const done = await this.service(
+      "PUT",
+      `/projects/${projectId}/members/${person.zulipId}`,
+      {role},
+    );
+    if (done.status !== 200) {
+      this.notify(`Not changed: ${this.refusal(done)}.`, true);
+    }
+
+    await this.syncShared();
+    this.redrawOwed = false;
+    this.changed();
+    return done.status === 200;
+  }
+
+  // A project is deleted here. From a shared one the person first takes
+  // themselves out, so that it does not come back; the others keep it.
+  private async deleteProject(id: string): Promise<void> {
+    const project = this.library.projects.find((one) => one.id === id);
+    if (project?.shared && this.library.me !== null) {
+      if (!(await this.shareMember(id, this.library.me, null))) {
+        return;
+      }
+
+      await this.shareStep({step: "end", id});
+    }
+
+    this.page = "projects";
+    await this.send({type: "delete-project", id}, "Project deleted.");
   }
 
   // `form` is the one-line form the change was typed into: once the change
@@ -975,6 +1323,16 @@ export class SriWorkspace {
           personId: id,
           role: target.value.trim().slice(0, 40),
         });
+      } else if (
+        id !== undefined &&
+        change === "member-role" &&
+        this.project()?.shared
+      ) {
+        void this.shareMember(
+          this.projectId ?? "",
+          id,
+          target.value === "owner" ? "owner" : "member",
+        );
       } else if (id !== undefined && change === "member-role") {
         void this.quietly({
           type: "member-role",
@@ -1013,6 +1371,17 @@ export class SriWorkspace {
         // Only the notes and the answer boxes are kept as they are typed.
       } else if (target.dataset.notes !== undefined) {
         this.typedNotes(target.dataset.notes, target.value);
+      }
+    });
+    root.addEventListener("focusout", () => {
+      // What the others changed in a shared project while a box was being
+      // typed into is shown once the box is left.
+      if (this.redrawOwed) {
+        setTimeout(() => {
+          if (this.redrawOwed) {
+            this.redrawWhenIdle();
+          }
+        }, 300);
       }
     });
     root.addEventListener("focusout", (event) => {
@@ -2303,7 +2672,22 @@ export class SriWorkspace {
       }
 
       case "add-member": {
-        if (this.projectId !== undefined) {
+        if (this.project()?.shared) {
+          // The person the library knows under that name; the service is
+          // asked to put their Zulip account in the project.
+          void this.shareMember(
+            this.projectId ?? "",
+            personNamed(this.library, text)?.id ?? "",
+            "member",
+          ).then((added) => {
+            if (added) {
+              this.used(form);
+              this.changed();
+            }
+
+            this.main.querySelector<HTMLElement>(".sri-member-input")?.focus();
+          });
+        } else if (this.projectId !== undefined) {
           void this.send(
             {type: "add-member", id: this.projectId, name: text},
             "",
@@ -2729,6 +3113,8 @@ export class SriWorkspace {
       questionId: this.questionId,
       planId: this.planId,
       planBusy: this.planBusy,
+      shareState: this.shareState,
+      shareable: this.shareable,
       reader: this.reader,
       editingNotes: this.editingNotes,
       eventId: this.eventId,
@@ -3858,6 +4244,7 @@ export class SriWorkspace {
       this.changed();
     });
     void this.syncPeople();
+    void this.syncShared();
   }
 
   // Puts the caret in the command line; `open` also lists what it offers.

@@ -31,6 +31,12 @@ export async function sendPlanEvent(
     throw new MeetingError("Meeting not found.");
   }
 
+  if (plan.event && plan.event.by !== null && plan.event.by !== library.me) {
+    throw new MeetingError(
+      "This event is in the calendar of whoever put it there. Only they can change it.",
+    );
+  }
+
   const times = planTimes(plan);
   if (!times) {
     throw new MeetingError(
@@ -58,6 +64,7 @@ export async function sendPlanEvent(
     meet: saved.meet === "" ? (plan.event?.meet ?? "") : saved.meet,
     invited,
     sentAt: new Date().toISOString(),
+    by: library.me,
   });
 }
 
@@ -73,6 +80,13 @@ export async function cancelPlanEvent(
   }
 
   if (plan.event !== null) {
+    const {me} = store.read();
+    if (plan.event.by !== null && plan.event.by !== me) {
+      throw new MeetingError(
+        "This event is in the calendar of whoever put it there. Only they can cancel it.",
+      );
+    }
+
     await google.cancelEvent(plan.event.id);
   }
 

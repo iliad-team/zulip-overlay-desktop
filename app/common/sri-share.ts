@@ -1,0 +1,526 @@
+// Shared projects: what of a project is kept on the overlay service for the
+// people in it, and how what they changed there is brought together with
+// what was changed here.
+//
+// A shared project is a set of documents, each a small JSON object with a
+// kind and an id: the project itself, each of its questions, their answers,
+// each planned meeting, and for each person in it the Google account linked
+// to them. The service does not look inside a document; this file alone says
+// what they hold. Files (artifacts, an answer's file) are not shared.
+//
+// People are known here by a library's own ids, which differ from computer
+// to computer, so a document names a person by their Zulip number and name
+// (`Who`) and each library finds or makes its own person for it.
+
+import {z} from "zod";
+
+import {
+  type SriLibrary,
+  type SriPerson,
+  sriAnswerSchema,
+  sriPlanSchema,
+  sriProjectSchema,
+  sriQuestionSchema,
+} from "./sri.ts";
+
+export type ShareBody = Record<string, unknown>;
+// What a project is made of to the service: bodies by "kind/id".
+export type ShareDocs = Map<string, ShareBody>;
+
+const whoSchema = z.object({
+  z: z.number().int().positive().nullable().catch(null),
+  n: z.string().catch(""),
+});
+type Who = z.infer<typeof whoSchema>;
+
+export const shareKey = (kind: string, id: string): string => `${kind}/${id}`;
+export function splitKey(key: string): {kind: string; id: string} {
+  const at = key.indexOf("/");
+  return {kind: key.slice(0, at), id: key.slice(at + 1)};
+}
+
+// ------------------------------------------------------------ a library out
+
+// A project of this library as the documents that are shared of it.
+export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
+  const docs: ShareDocs = new Map();
+  const project = library.projects.find((one) => one.id === projectId);
+  if (!project) {
+    return docs;
+  }
+
+  const who = (id: string | null): Who | null => {
+    const person = library.people.find((one) => one.id === id);
+    return person ? {z: person.zulipId, n: person.name} : null;
+  };
+
+  const named = new Set<string>(project.members.map((one) => one.personId));
+  docs.set(shareKey("project", project.id), {
+    title: project.title,
+    description: project.description,
+    notes: project.notes,
+    tasks: project.tasks,
+    channel: project.channel,
+    createdAt: project.createdAt,
+  });
+  const questions = new Set<string>();
+  for (const question of library.questions) {
+    if (question.projectId === project.id) {
+      const {id, projectId: _, ...body} = question;
+      questions.add(id);
+      docs.set(shareKey("question", id), body);
+    }
+  }
+
+  for (const answer of library.answers) {
+    if (questions.has(answer.questionId)) {
+      // Its file stays on the computer it was attached on.
+      const {id, paperId: _, ...body} = answer;
+      docs.set(shareKey("answer", id), body);
+    }
+  }
+
+  for (const plan of library.plans) {
+    if (plan.projectId !== project.id) {
+      continue;
+    }
+
+    const {id, projectId: _, people, items, event, ...rest} = plan;
+    for (const one of people) {
+      named.add(one.personId);
+    }
+
+    docs.set(shareKey("plan", id), {
+      ...rest,
+      people: people.flatMap((one) => {
+        const person = who(one.personId);
+        return person ? [{who: person, role: one.role}] : [];
+      }),
+      items: items.map(({ownerId, ...item}) => {
+        if (ownerId !== null) {
+          named.add(ownerId);
+        }
+
+        return {...item, owner: who(ownerId)};
+      }),
+      event: event === null ? null : {...event, by: who(event.by)},
+    });
+  }
+
+  // The Google account linked to each person of the project who has a Zulip
+  // account: known to everyone in the project.
+  for (const person of library.people) {
+    if (named.has(person.id) && person.zulipId !== null) {
+      docs.set(shareKey("person", String(person.zulipId)), {
+        name: person.name,
+        google: person.google,
+      });
+    }
+  }
+
+  return docs;
+}
+
+// ------------------------------------------------------------- bringing together
+
+function plain(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function same(a: unknown, b: unknown): boolean {
+  if (a === b) {
+    return true;
+  }
+
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, at) => same(item, b[at]));
+  }
+
+  if (plain(a) && plain(b)) {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    return [...keys].every((key) => same(a[key], b[key]));
+  }
+
+  return false;
+}
+
+// What tells one item of a list from another: a next step's id, the
+// question a meeting's item is about, the person a role is of.
+function identity(item: unknown): string | undefined {
+  if (!plain(item)) {
+    return undefined;
+  }
+
+  if (typeof item.id === "string") {
+    return item.id;
+  }
+
+  if (typeof item.questionId === "string") {
+    return item.questionId;
+  }
+
+  const who = whoSchema.safeParse(item.who);
+  return who.success ? String(who.data.z ?? who.data.n) : undefined;
+}
+
+// What was changed here (`local`) and what was changed there (`server`),
+// both from the same earlier state (`base`), as one. `undefined` is "not
+// there". Whatever only one side changed is taken from that side. Objects
+// are brought together field by field, lists of things with an identity
+// item by item, lists of plain values as sets. Where both changed the same
+// plain value, the server's stands: it was there first.
+export function merge3(
+  base: unknown,
+  local: unknown,
+  server: unknown,
+): unknown {
+  if (same(local, base)) {
+    return server;
+  }
+
+  if (same(server, base) || same(local, server)) {
+    return local;
+  }
+
+  if (plain(local) && plain(server)) {
+    const from = plain(base) ? base : {};
+    const merged: Record<string, unknown> = {};
+    for (const key of new Set([
+      ...Object.keys(server),
+      ...Object.keys(local),
+    ])) {
+      const value = merge3(from[key], local[key], server[key]);
+      if (value !== undefined) {
+        merged[key] = value;
+      }
+    }
+
+    return merged;
+  }
+
+  if (Array.isArray(local) && Array.isArray(server)) {
+    const from = Array.isArray(base) ? base : [];
+    const all: unknown[] = [...from, ...local, ...server];
+    if (all.every((item) => identity(item) !== undefined)) {
+      const find = (list: unknown[], id: string): unknown =>
+        list.find((item) => identity(item) === id);
+      const order = [
+        ...new Set([...server, ...local].map((item) => identity(item)!)),
+      ];
+      return order.flatMap((id) => {
+        const value = merge3(find(from, id), find(local, id), find(server, id));
+        return value === undefined ? [] : [value];
+      });
+    }
+
+    if (all.every((item) => typeof item !== "object" || item === null)) {
+      // Plain values: what the server has, with what was added here and
+      // without what was taken away here.
+      const added = local.filter((item) => !from.includes(item));
+      const removed = new Set(from.filter((item) => !local.includes(item)));
+      return [
+        ...new Set([...server.filter((item) => !removed.has(item)), ...added]),
+      ];
+    }
+  }
+
+  // Deleted there and changed here, the deletion stands; deleted here and
+  // changed there, the change does.
+  return server;
+}
+
+// -------------------------------------------------------------- a library in
+
+// The person of this library a document means: the one with that Zulip
+// number, or of that name, or a new one.
+function personOf(library: SriLibrary, who: unknown): SriPerson | undefined {
+  const read = whoSchema.safeParse(who);
+  if (!read.success || (read.data.z === null && read.data.n.trim() === "")) {
+    return undefined;
+  }
+
+  const {z: zulipId, n} = read.data;
+  const name = n.trim().slice(0, 120);
+  let person =
+    zulipId === null
+      ? undefined
+      : library.people.find((one) => one.zulipId === zulipId);
+  person ??= library.people.find(
+    (one) =>
+      (zulipId === null || one.zulipId === null) &&
+      one.name.toLowerCase() === name.toLowerCase(),
+  );
+  if (!person) {
+    person = {
+      id: crypto.randomUUID(),
+      name: name === "" ? `Zulip account ${zulipId}` : name,
+      zulipId,
+      google: "",
+    };
+    library.people.push(person);
+  } else if (person.zulipId === null && zulipId !== null) {
+    person.zulipId = zulipId;
+  }
+
+  return person;
+}
+
+function put<Item extends {id: string}>(items: Item[], item: Item): void {
+  const at = items.findIndex((one) => one.id === item.id);
+  if (at === -1) {
+    items.push(item);
+  } else {
+    items[at] = item;
+  }
+}
+
+// Writes documents into a library: each as it now is, or `undefined` for one
+// that is gone. A document that does not have the form of its kind is left
+// out, so that a library is never made invalid by what the service sends.
+// `members`, when given, is who is in the project according to the service,
+// which alone says so for a shared project.
+export function applyDocs(
+  library: SriLibrary,
+  projectId: string,
+  docs: Map<string, ShareBody | undefined>,
+  members?: Array<{user_id: number; role: "owner" | "member"}>,
+): void {
+  const ordered = [...docs].toSorted(([a], [b]) => {
+    // The project before what is in it, people before what names them,
+    // questions before their answers and meetings.
+    const rank = ["project", "person", "question", "answer", "plan"];
+    return rank.indexOf(splitKey(a).kind) - rank.indexOf(splitKey(b).kind);
+  });
+  for (const [key, body] of ordered) {
+    const {kind, id} = splitKey(key);
+    switch (kind) {
+      case "project": {
+        const known = library.projects.find((one) => one.id === projectId);
+        const read = sriProjectSchema.safeParse({
+          openedAt: null,
+          createdAt: new Date().toISOString(),
+          ...body,
+          id: projectId,
+          members: known?.members ?? [],
+          shared: true,
+          ...(known && {openedAt: known.openedAt}),
+        });
+        if (body !== undefined && id === projectId && read.success) {
+          put(library.projects, read.data);
+        }
+
+        break;
+      }
+
+      case "person": {
+        const person = personOf(library, {z: Number(id), n: body?.name});
+        const google = z
+          .union([z.literal(""), z.email().max(200)])
+          .safeParse(body?.google);
+        if (person && body !== undefined && google.success) {
+          person.google = google.data.toLowerCase();
+          if (typeof body.name === "string" && body.name.trim() !== "") {
+            person.name = body.name.trim().slice(0, 120);
+          }
+        }
+
+        break;
+      }
+
+      case "question": {
+        if (body === undefined) {
+          library.questions = library.questions.filter(
+            (one) => one.id !== id || one.projectId !== projectId,
+          );
+          break;
+        }
+
+        const read = sriQuestionSchema.safeParse({...body, id, projectId});
+        if (read.success) {
+          put(library.questions, read.data);
+        }
+
+        break;
+      }
+
+      case "answer": {
+        const known = library.answers.find((one) => one.id === id);
+        if (body === undefined) {
+          library.answers = library.answers.filter((one) => one.id !== id);
+          break;
+        }
+
+        const read = sriAnswerSchema.safeParse({
+          ...body,
+          id,
+          paperId: known?.paperId ?? null,
+        });
+        if (
+          read.success &&
+          library.questions.some(
+            (one) =>
+              one.id === read.data.questionId && one.projectId === projectId,
+          )
+        ) {
+          put(library.answers, read.data);
+        }
+
+        break;
+      }
+
+      case "plan": {
+        if (body === undefined) {
+          library.plans = library.plans.filter(
+            (one) => one.id !== id || one.projectId !== projectId,
+          );
+          break;
+        }
+
+        const people = z
+          .array(z.object({who: z.unknown(), role: z.string().catch("")}))
+          .catch([])
+          .parse(body.people);
+        const items = z
+          .array(z.looseObject({owner: z.unknown()}))
+          .catch([])
+          .parse(body.items);
+        const event = z
+          .looseObject({by: z.unknown()})
+          .nullable()
+          .catch(null)
+          .parse(body.event);
+        const read = sriPlanSchema.safeParse({
+          ...body,
+          id,
+          projectId,
+          people: people.flatMap((one) => {
+            const person = personOf(library, one.who);
+            return person ? [{personId: person.id, role: one.role}] : [];
+          }),
+          items: items.map(({owner, ...item}) => ({
+            ...item,
+            ownerId: personOf(library, owner)?.id ?? null,
+          })),
+          event:
+            event === null
+              ? null
+              : {...event, by: personOf(library, event.by)?.id ?? null},
+        });
+        if (read.success) {
+          put(library.plans, read.data);
+        }
+
+        break;
+      }
+
+      default: {
+        // A kind a later version of the app shares: not this one's to keep.
+        break;
+      }
+    }
+  }
+
+  const project = library.projects.find((one) => one.id === projectId);
+  if (project && members) {
+    project.members = members.flatMap((member) => {
+      const person = personOf(library, {z: member.user_id, n: ""});
+      return person ? [{personId: person.id, role: member.role}] : [];
+    });
+  }
+
+  // Answers of questions that are gone go with them, and a meeting is about
+  // questions of its own project.
+  const questions = new Map(
+    library.questions.map((one) => [one.id, one.projectId]),
+  );
+  library.answers = library.answers.filter((one) =>
+    questions.has(one.questionId),
+  );
+  for (const plan of library.plans) {
+    plan.items = plan.items.filter(
+      (item) => questions.get(item.questionId) === plan.projectId,
+    );
+  }
+}
+
+// ------------------------------------------------------- what the service says
+
+const role = z.enum(["owner", "member"]);
+const body = z.record(z.string(), z.unknown());
+
+// GET /projects
+export const shareListSchema = z.object({
+  projects: z.array(
+    z.object({id: z.uuid(), role, rev: z.number().int().nonnegative()}),
+  ),
+});
+
+// GET /projects/<id>?since=<rev>
+export const sharePulledSchema = z.object({
+  rev: z.number().int().nonnegative(),
+  role,
+  members: z.array(z.object({user_id: z.number().int().positive(), role})),
+  docs: z.array(
+    z.object({
+      kind: z.string(),
+      id: z.string(),
+      version: z.number().int().positive(),
+      body: body.nullable(),
+    }),
+  ),
+});
+export type SharePulled = z.infer<typeof sharePulledSchema>;
+
+// A change to send: a document as it now is here, or null for one deleted
+// here, and the version it was changed from.
+export const shareChangeSchema = z.object({
+  kind: z.string(),
+  id: z.string(),
+  body: body.nullable(),
+  base: z.number().int().nonnegative(),
+});
+export type ShareChange = z.infer<typeof shareChangeSchema>;
+
+// POST /projects/<id>/docs
+export const sharePushedSchema = z.object({
+  rev: z.number().int().nonnegative(),
+  results: z.array(
+    z.object({
+      kind: z.string(),
+      id: z.string(),
+      accepted: z.boolean(),
+      version: z.number().int().nonnegative(),
+      current: body.nullable().optional(),
+    }),
+  ),
+});
+export type SharePushed = z.infer<typeof sharePushedSchema>;
+
+// What the window asks of the main process about shared projects: the revs
+// they were last read at; that one begins or ends being shared here; or
+// what the service answered to a reading (`pulled`) or to changes sent
+// (`pushed`).
+export const shareStepSchema = z.discriminatedUnion("step", [
+  z.object({step: z.literal("revs")}),
+  z.object({step: z.literal("begin"), id: z.uuid()}),
+  z.object({step: z.literal("end"), id: z.uuid()}),
+  z.object({
+    step: z.literal("pulled"),
+    id: z.uuid(),
+    answer: sharePulledSchema,
+  }),
+  z.object({
+    step: z.literal("pushed"),
+    id: z.uuid(),
+    sent: z.array(shareChangeSchema),
+    answer: sharePushedSchema,
+  }),
+]);
+export type ShareStepAsked = z.infer<typeof shareStepSchema>;
+// And what it is told: the library as it now is, what to send to the
+// service for that project, and the rev each shared project was read at.
+export type ShareStepDone = {
+  library: SriLibrary;
+  changes: ShareChange[];
+  revs: Record<string, number>;
+};

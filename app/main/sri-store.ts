@@ -409,6 +409,14 @@ export class SriStore {
     return this.write(library);
   }
 
+  // A change made to the library as a whole, by the code that brings
+  // shared projects together with it (sri-share.ts).
+  change(mutate: (draft: SriLibrary) => void): SriLibrary {
+    const library = this.read();
+    mutate(library);
+    return this.write(library);
+  }
+
   // Notes the event a planned meeting is in Google Calendar, or with null
   // that it is in the calendar no longer.
   setPlanEvent(id: string, event: SriPlan["event"]): SriLibrary {
@@ -462,6 +470,7 @@ export class SriStore {
           members:
             library.me === null ? [] : [{personId: library.me, role: "owner"}],
           channel: action.channel,
+          shared: false,
         });
         break;
       }

@@ -2133,6 +2133,8 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
       meet: "https://meet.google.com/abc-defg-hij",
       invited: ["ada@iliad.test", "noor@iliad.ac"],
       sentAt: undefined,
+      // It is in the calendar of whoever put it there.
+      by: ada.id,
     },
   );
 
@@ -2170,6 +2172,26 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
     [now().event.id, now().event.meet, now().event.invited.length],
     ["event1", "https://meet.google.com/abc-defg-hij", 3],
   );
+
+  // Only whoever put it in their calendar brings it up to date or cancels
+  // it: on another person's computer, where a shared project has it, the
+  // app does not ask Google at all.
+  const asked = cloud.calendar.length;
+  store.change((draft) => {
+    draft.me = noor.id;
+  });
+  await t.assert.rejects(
+    sendPlanEvent(store, google, plan.id, zone),
+    /Only they can change it/v,
+  );
+  await t.assert.rejects(
+    cancelPlanEvent(store, google, plan.id),
+    /Only they can cancel it/v,
+  );
+  t.assert.strictEqual(cloud.calendar.length, asked);
+  store.change((draft) => {
+    draft.me = ada.id;
+  });
 
   // While it is in the calendar, neither it nor its project is deleted,
   // which would leave the event behind.
@@ -2224,7 +2246,7 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
   );
   older.scopes = older.scopes.filter((scope) => !scope.includes("calendar"));
   fs.writeFileSync(tokenFile, JSON.stringify(older));
-  const asked = cloud.calendar.length;
+  const before = cloud.calendar.length;
   await t.assert.rejects(
     google.saveEvent({
       id: null,
@@ -2238,7 +2260,7 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
     /connect Google again/v,
   );
   await t.assert.rejects(google.cancelEvent("event1"), /connect Google again/v);
-  t.assert.strictEqual(cloud.calendar.length, asked);
+  t.assert.strictEqual(cloud.calendar.length, before);
 });
 
 test("disconnecting takes the sign-in back and leaves the meetings", async (t) => {
