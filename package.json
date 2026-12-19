@@ -92,6 +92,10 @@
       {
         "from": "build/google-client.json",
         "to": "google-client.json"
+      },
+      {
+        "from": "build/test-build.json",
+        "to": "test-build.json"
       }
     ],
     "copyright": "©2020 Kandra Labs, Inc.; overlay ©2026 Iliad",

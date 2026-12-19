@@ -127,6 +127,40 @@ cannot tell whether what an entry says is true, or whether a reason is a
 good one: that is read by whoever reviews and merges, and it is the first
 thing to read in a pull request that adds a feature.
 
+## Test builds
+
+A test build is a copy of the app for trying a branch with real people
+before it is merged and released, against the **test copy of the overlay
+service** (`https://mcp.iliad.ac/overlay-test`: the same sign-in as the real
+service, a database of its own that is not backed up and may be emptied).
+
+Make one by starting the workflow **Overlay build** by hand on the branch
+with **test** ticked. The run keeps the installers as its artifacts
+(`iliad-overlay-test-<system>`), which someone signed in to GitHub downloads
+from the run's page; nothing is released and no installed copy updates.
+
+What makes it a test build is `tools/overlay-test-build.mjs`, which the
+workflow runs before building: it gives the app its own name ("Iliad Overlay
+Test"), application id and version (`<version>-test.<run number>`), takes the
+update address out of the packaging settings, and writes
+`build/test-build.json`, which is packed among the app's resources. The app
+knows itself by that file (`overlayTestBuild` in
+`app/common/overlay-config.ts`): it then talks to the test copy, shows a
+yellow label in the bar across the top of the window, and its updater does
+nothing. Its own name gives it its own folder for settings, sign-in and the
+SRI library, and its own place among the installed programs, so a released
+copy on the same computer is left alone. The Google sign-in and the meetings
+are kept under `~/.config/sri` and `~/.local/share/sri`, which both copies
+use.
+
+A release cannot be one: the file is ignored by git, the step that writes it
+does not run for a tag, the script refuses a tag, and a tag's build fails if
+the file is there all the same. Ask Muse does not work in a test build,
+since Muse's service does not know the test copy's sign-ins.
+
+To see a test build's behaviour from source, name a mark file in
+`ILIAD_OVERLAY_TEST_MARK` (`{"branch": "...", "commit": "..."}`).
+
 ## SRI workspace
 
 The bar across the top of the window switches between **Zulip** and **SRI**.

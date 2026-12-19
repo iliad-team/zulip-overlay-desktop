@@ -78,6 +78,19 @@ body {
   color: var(--bar-strong);
 }
 
+/* A test build says that it is one, on both sides of the window. */
+.app-test {
+  flex: none;
+  margin-left: 12px;
+  padding: 1px 10px;
+  border-radius: 99px;
+  background: hsl(40deg 100% 50%);
+  color: hsl(0deg 0% 8%);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
 .app-status {
   flex: 1;
   display: flex;

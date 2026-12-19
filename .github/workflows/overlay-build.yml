@@ -9,9 +9,21 @@ name: Overlay build
 # System Settings; Windows shows a SmartScreen warning.
 #
 # Run it from the Actions tab, or push a tag named overlay-v<version>.
+#
+# Started by hand with "test" ticked it makes a TEST BUILD instead
+# (development.md, "Test builds"): an app under its own name that talks to
+# the test copy of the overlay service, says so in its window and never
+# updates itself. A tag cannot make one: the step that marks a test build
+# does not run for a tag, its script refuses a tag, and a release's build
+# fails if the mark is there all the same.
 
 on:
   workflow_dispatch:
+    inputs:
+      test:
+        description: "Test build: an app for trying this branch against the test copy of the overlay service"
+        type: boolean
+        default: false
   push:
     tags: ["overlay-v[0-9]*"]
 
@@ -51,6 +63,12 @@ jobs:
           node-version: lts/*
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      - name: Mark a test build
+        if: github.event_name == 'workflow_dispatch' && inputs.test && github.ref_type != 'tag'
+        run: node tools/overlay-test-build.mjs
+      - name: A release carries no test mark
+        if: github.ref_type == 'tag'
+        run: test ! -e build/test-build.json
       - run: node --run build
       # With Iliad's Google client description in the repository's secrets
       # (SRI_GOOGLE_CLIENT: the JSON of a desktop-app OAuth client, as Google
@@ -77,8 +95,10 @@ jobs:
           # Do not look for a Developer ID or a Windows certificate.
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: pnpm exec electron-builder ${{ matrix.flags }} --publish=never
+      # A test build is of the desktop app alone: the extension is not built
+      # for it, and nothing of it is sent to Mozilla.
       - name: Build the browser extension
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.test
         run: |
           node extension/build.mjs
           version="$(node -p 'require("./package.json").version')"
@@ -92,7 +112,7 @@ jobs:
       # store, and write the file installed copies read to find updates.
       # Without the keys this step does nothing and Firefox stays unsigned.
       - name: Sign the Firefox add-on
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.test
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
@@ -113,11 +133,11 @@ jobs:
           ' "$version" "$xpi" "$REPOSITORY" >dist/firefox-updates.json
           cat dist/firefox-updates.json
       - name: Write the macOS update manifest
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !inputs.test
         run: node tools/overlay-mac-manifest.mjs dist
       - uses: actions/upload-artifact@v4
         with:
-          name: iliad-overlay-${{ runner.os }}
+          name: ${{ inputs.test && 'iliad-overlay-test' || 'iliad-overlay' }}-${{ runner.os }}
           if-no-files-found: error
           retention-days: 30
           path: |

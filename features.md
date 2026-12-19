@@ -62,7 +62,7 @@ that use them, and add it to the line.
 | The sign-in to the overlay service                  | F0, F1, F5, F7, F8, S11                            | F0 signs in. Muse accepts the same token, so without the overlay service there is no Ask Muse either. S11 uses the token the overlay holds in the Zulip page, so shared projects are brought up to date only while that page is open and signed in.                                                                                                        |
 | One request for each screenful of messages          | F1, F5 from the service; F2, F3, F6, F7 from Zulip | Scores and inline reactions come from the service; who wrote a message, where and when comes from Zulip. It is sent whichever switches are off.                                                                                                                                                                                                            |
 | The browser's storage for the Zulip site            | F0, F1, F3                                         | `zo-settings`, `zo-token-<user id>`, `zo-sort`, `zo-folded`. Kept on this computer only, apart for each browser and for the app.                                                                                                                                                                                                                           |
-| The bar across the top of the app's window          | A1, S6                                             | The Zulip / SRI switch, an event's countdown, the sprint.                                                                                                                                                                                                                                                                                                  |
+| The bar across the top of the app's window          | A1, A4, S6                                         | The Zulip / SRI switch, a test build's label, an event's countdown, the sprint.                                                                                                                                                                                                                                                                            |
 | The passage between the Zulip side and the SRI side | F8, S2, S9, S10, A1                                | F8 hands a message to SRI. A link to a Zulip conversation in SRI loads that conversation in the organization's tab, leaving whatever was open there. S9 and S10 go the other way without showing it: SRI runs a short script in the organization's Zulip page (next line).                                                                                 |
 | The Zulip page's own session, used from SRI         | S9, S10, S11                                       | SRI's scripts (`sri-zulip.ts`) are run in the Zulip page of the overlay's organization by the window, with the session of whoever is signed in there; the app holds no Zulip key. They are not part of the overlay's script and do not look at its switches. With no such tab open, or nobody signed in, they do nothing and SRI says so where it matters. |
 | The Google sign-in under `~/.config/sri`            | S3, S10                                            | One sign-in for both. It asks for Meet and Drive (S3) and for the calendar's events (S10). A sign-in made before the calendar was asked for still serves S3; S10 then says that Google has to be connected again.                                                                                                                                          |
@@ -406,6 +406,41 @@ code. Everything it adds to the page carries the attribute `data-zo`.
 - **Checked by:** Nothing automated. That no report leaves the app follows
   from the code and has not been measured on a running copy.
 - **Since:** 0.3.0.
+
+### A4 · Test builds
+
+- **Does:** A copy of the app made to try a branch with real people before
+  it is released. It is installed under its own name, "Iliad Overlay
+  Test", beside a released copy and with its own settings, sign-in and SRI
+  library; it talks to the test copy of the overlay service; a yellow
+  label in the bar across the top of the window says that it is a test
+  build, of which branch and commit; and it never updates itself.
+- **Where:** Desktop app only, and only in a build that the workflow
+  "Overlay build" made when started by hand with "test" ticked. Its
+  installers are that run's artifacts, not a release.
+- **Switch:** None in the app. A build either is a test build or is not.
+- **Data:** Everything the overlay and the SRI side send to the overlay
+  service (F0, F1, F5, S11) goes to the test copy,
+  `https://mcp.iliad.ac/overlay-test`, which has its own database, is not
+  backed up and may be emptied. A test build signs in to it as to the real
+  service, by a code sent to the bot. Nothing of a test build goes to the
+  real service.
+- **Meets:** A2: the updater does nothing in a test build, on any system,
+  and "Check for updates" says so; the mark is a file among the app's
+  resources that a release's build cannot have. F0 and everything that
+  uses its sign-in, which here is to the test copy. F7: Muse's service
+  does not know the test copy's sign-ins, so Ask Muse does not work in a
+  test build. A1's bar, where the label stands, on the Zulip side too. S3:
+  the Google sign-in under `~/.config/sri` and the meetings under
+  `~/.local/share/sri` are shared with a released copy on the same
+  computer, since they are not under the app's own name.
+- **Code:** `app/common/overlay-config.ts` (`overlayTestBuild`,
+  `overlayServiceUrl`); `app/main/autoupdater.ts`;
+  `app/renderer/js/pages/sri.ts` (`mountSri`);
+  `tools/overlay-test-build.mjs`; `.github/workflows/overlay-build.yml`.
+- **Checked by:** Nothing in the pull-request checks. Tried by hand from
+  source with a mark file, against the test copy.
+- **Since:** Never in a release, by its nature.
 
 ## The SRI workspace
 

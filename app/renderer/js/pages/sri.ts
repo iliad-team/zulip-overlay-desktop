@@ -16,6 +16,10 @@ import {z} from "zod";
 
 import {type Html, html} from "../../../common/html.ts";
 import {
+  overlayServiceUrl,
+  overlayTestBuild,
+} from "../../../common/overlay-config.ts";
+import {
   type SriAction,
   type SriEvent,
   type SriLibrary,
@@ -4479,6 +4483,27 @@ export function mountSri(
         SRI
       </button>
     </nav>
+    ${
+      overlayTestBuild
+        ? html`<div
+            class="app-test"
+            role="note"
+            title="This copy of the app talks to the test copy of the overlay service (${overlayServiceUrl}), not the real one. What is stored there is not backed up and may be emptied. It does not update itself."
+          >
+            Test
+            build${
+              overlayTestBuild.branch === ""
+                ? ""
+                : ` of ${overlayTestBuild.branch}`
+            }${
+              overlayTestBuild.commit === ""
+                ? ""
+                : ` (${overlayTestBuild.commit.slice(0, 7)})`
+            }
+            · test copy of the service
+          </div>`
+        : none
+    }
     <div class="app-status"></div>
   `.html;
   const status = bar.querySelector<HTMLElement>(".app-status")!;

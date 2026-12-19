@@ -10,7 +10,10 @@ import {
 } from "electron-updater";
 
 import * as ConfigUtil from "../common/config-util.ts";
-import {overlayDownloadUrl} from "../common/overlay-config.ts";
+import {
+  overlayDownloadUrl,
+  overlayTestBuild,
+} from "../common/overlay-config.ts";
 import {t} from "../common/translation-util.ts";
 
 import {macUpdate} from "./mac-updater.ts";
@@ -24,6 +27,19 @@ export function shouldQuitForUpdate(): boolean {
 export async function appUpdater(updateFromMenu = false): Promise<void> {
   // Don't initiate auto-updates in development
   if (!app.isPackaged) {
+    return;
+  }
+
+  // A test build never updates itself: not to a release, which would put
+  // the person back on the real service unasked, and not to anything else.
+  if (overlayTestBuild) {
+    if (updateFromMenu) {
+      await dialog.showMessageBox({
+        message: `${app.name} ${app.getVersion()} is a test build and does not update itself.`,
+        detail: `A newer test build is downloaded by hand from wherever this one came from. Released versions are at ${overlayDownloadUrl}`,
+      });
+    }
+
     return;
   }
 
