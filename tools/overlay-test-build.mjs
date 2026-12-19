@@ -45,8 +45,10 @@ for (const target of ["mac", "linux", "nsis"]) {
   ].artifactName.replace("Iliad-Overlay-", "Iliad-Overlay-Test-");
 }
 
-// Nowhere to update from. The app also refuses to look (autoupdater.ts).
-delete manifest.build.publish;
+// Nowhere to update from: null, because without the setting the packager
+// takes the repository's releases as the place, and writes that into the
+// app. The app also refuses to look (autoupdater.ts).
+manifest.build.publish = null;
 fs.writeFileSync("package.json", `${JSON.stringify(manifest, null, 2)}\n`);
 
 // What the app finds among its resources and knows itself by
