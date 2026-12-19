@@ -59,14 +59,14 @@ that use them, and add it to the line.
 | The left sidebar's topic list                       | F1, F3                                             | One function draws the sort order and the tree. It changes the order with CSS, never by moving Zulip's elements.                                                                                                                                                                                                                                           |
 | Zulip's compose box                                 | F2, F3, F7                                         | F2 writes at the start of the draft, F7 at its end, F3 opens a new conversation and sets its topic. Zulip closes the box on a click outside it, so anything clicked must be inside it.                                                                                                                                                                     |
 | Spoiler blocks that begin with ⚫, 🔴, 🟡 or 🟢     | F6, F7                                             | F7 writes them, F6 tints them, also those typed by hand.                                                                                                                                                                                                                                                                                                   |
-| The sign-in to the overlay service                  | F0, F1, F5, F7, F8                                 | F0 signs in. Muse accepts the same token, so without the overlay service there is no Ask Muse either.                                                                                                                                                                                                                                                      |
+| The sign-in to the overlay service                  | F0, F1, F5, F7, F8, S11                            | F0 signs in. Muse accepts the same token, so without the overlay service there is no Ask Muse either. S11 uses the token the overlay holds in the Zulip page, so shared projects are brought up to date only while that page is open and signed in.                                                                                                        |
 | One request for each screenful of messages          | F1, F5 from the service; F2, F3, F6, F7 from Zulip | Scores and inline reactions come from the service; who wrote a message, where and when comes from Zulip. It is sent whichever switches are off.                                                                                                                                                                                                            |
 | The browser's storage for the Zulip site            | F0, F1, F3                                         | `zo-settings`, `zo-token-<user id>`, `zo-sort`, `zo-folded`. Kept on this computer only, apart for each browser and for the app.                                                                                                                                                                                                                           |
 | The bar across the top of the app's window          | A1, S6                                             | The Zulip / SRI switch, an event's countdown, the sprint.                                                                                                                                                                                                                                                                                                  |
 | The passage between the Zulip side and the SRI side | F8, S2, S9, S10, A1                                | F8 hands a message to SRI. A link to a Zulip conversation in SRI loads that conversation in the organization's tab, leaving whatever was open there. S9 and S10 go the other way without showing it: SRI runs a short script in the organization's Zulip page (next line).                                                                                 |
-| The Zulip page's own session, used from SRI         | S9, S10                                            | SRI's scripts (`sri-zulip.ts`) are run in the Zulip page of the overlay's organization by the window, with the session of whoever is signed in there; the app holds no Zulip key. They are not part of the overlay's script and do not look at its switches. With no such tab open, or nobody signed in, they do nothing and SRI says so where it matters. |
+| The Zulip page's own session, used from SRI         | S9, S10, S11                                       | SRI's scripts (`sri-zulip.ts`) are run in the Zulip page of the overlay's organization by the window, with the session of whoever is signed in there; the app holds no Zulip key. They are not part of the overlay's script and do not look at its switches. With no such tab open, or nobody signed in, they do nothing and SRI says so where it matters. |
 | The Google sign-in under `~/.config/sri`            | S3, S10                                            | One sign-in for both. It asks for Meet and Drive (S3) and for the calendar's events (S10). A sign-in made before the calendar was asked for still serves S3; S10 then says that Google has to be connected again.                                                                                                                                          |
-| The SRI library on this computer                    | S1 to S6, S9, S10                                  | One file, `library.json`, and the copies of the files, under the app's own data folder. Meetings are kept apart (S3).                                                                                                                                                                                                                                      |
+| The SRI library on this computer                    | S1 to S6, S9, S10, S11                             | One file, `library.json`, and the copies of the files, under the app's own data folder. Meetings are kept apart (S3). Beside it `share.json`, what was last seen of each shared project on the service (S11).                                                                                                                                              |
 
 ## The overlay on Zulip's page
 
@@ -411,8 +411,8 @@ code. Everything it adds to the page carries the attribute `data-zo`.
 
 The second side of the desktop app's window: a research workspace kept on
 this computer. It needs no Zulip account and sends nothing to the overlay
-service; what it reads from Zulip and sends to Zulip and to Google is said
-under S3, S9 and S10. `development.md`, "SRI workspace", describes each part at length;
+service, except for projects a person shares (S11); what it reads from
+Zulip and sends to Zulip and to Google is said under S3, S9 and S10. `development.md`, "SRI workspace", describes each part at length;
 the entries here say what each is, what it keeps and sends, and what it
 meets. None of them has a switch.
 
@@ -536,15 +536,18 @@ meets. None of them has a switch.
   discussed in, as a link.
 - **Where:** Desktop app, SRI side.
 - **Switch:** None.
-- **Data:** Kept in the library on this computer. Nothing is sent: nobody
-  is told that they were put in a project, and nobody else sees it.
-  Projects are not shared between people.
+- **Data:** Kept in the library on this computer. Nothing is sent, nobody
+  is told that they were put in a project, and nobody else sees it, until
+  the project is shared: see S11 for what then goes to the overlay
+  service.
 - **Meets:** S2 and S4, whose things it groups, and S10, whose meetings
   live in it: a project is not deleted while one of its meetings is still
   in Google Calendar. Its people are those S9 knows, or names typed by
   hand. Its channel is where S10 posts a meeting. A link to a Zulip
   conversation in its notes, and the link to its channel, open on the
-  Zulip side (A1).
+  Zulip side (A1). Shared (S11), who is in it is the service's to say, and
+  only people with a Zulip account can be; deleting it here leaves it
+  rather than deleting it for the others.
 - **Code:** `app/renderer/js/pages/sri.ts`, `sri-views.ts`;
   `app/main/sri-store.ts`.
 - **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
@@ -687,6 +690,68 @@ meets. None of them has a switch.
   against the real organization; the calendar has never been tried against
   Google.
 - **Since:** Not released.
+
+### S11 · Shared projects
+
+- **Does:** A project is shared with the people in it: "Share it with the
+  people in it" on its page. From then on everyone in it has the project
+  in their own SRI, with its questions and their answers, its next steps
+  and notes, its planned meetings and the Google account linked to each
+  person, and what one of them changes the others see within a quarter of
+  a minute, or at once with "Bring up to date". A project someone was put
+  in arrives by itself. Changes made at the same time are brought
+  together: two people's next steps are both kept, two fields of the same
+  meeting too; where both changed the very same words, those that reached
+  the service first stand. Only an owner puts people in or takes them out;
+  anyone takes themselves out, and deleting a shared project here does
+  that, leaving it to the others.
+- **Where:** Desktop app, SRI side: a line under a project's name, a mark
+  in the list of projects. The service is asked through the Zulip page of
+  the overlay's organization.
+- **Switch:** None. A project is shared only by the button, each project
+  on its own. Where the overlay service does not keep projects (its
+  `/health` says whether it does) nothing is offered.
+- **Data:** This is the one part of the app that puts what people wrote on
+  Iliad's server. For a shared project the overlay service keeps: who is
+  in it, by Zulip user id, and as what; its name, description, notes and
+  next steps; each question with its statement, who asked, the links to
+  its Zulip threads, who works on it and when it was sent; each answer's
+  text, verdict and key points; each planned meeting with its goals,
+  owners, criteria, outcomes, people and roles, the link to its thread and
+  to its calendar event with the addresses invited; and the name and
+  linked Google account of each person in it. Files are not sent:
+  artifacts and an answer's file stay on the computer they were added on.
+  The service gives a project to the people in it and to nobody else; its
+  administrators can read its database. On this computer `share.json`
+  keeps what was last seen of each shared project. While the SRI side is
+  open, the app asks the service every quarter of a minute for what
+  changed (every minute when nothing is shared, to learn of a project the
+  person was put in).
+- **Meets:** S5, whose projects it shares, and with them S2 and S10; S9 for
+  the people, who in a shared project must have a Zulip account, and whose
+  linked Google accounts become known to everyone in the project. F0: the
+  service is asked with the token the overlay holds in the Zulip page,
+  through the relay the overlay uses, so with no tab of the organization
+  open, or the overlay not signed in to its service, nothing is brought up
+  to date and the project's page says so; what is changed meanwhile is
+  kept and sent later. It does not look at the overlay's switches. The
+  page is not drawn afresh under a box that is being typed into; what
+  arrived shows when the box is left. S10's calendar event stays in the
+  calendar of whoever put it there, and only their app changes or cancels
+  it. S4: an artifact filed under a shared project is still only on its
+  computer. S3: meetings with transcripts are not shared by this.
+- **Code:** `app/common/sri-share.ts` (what is shared, `merge3`,
+  `applyDocs`); `app/main/sri-share.ts` (what was last seen, bringing
+  together); `app/main/sri.ts`, `sri-share`; `app/renderer/js/pages/sri.ts`
+  (`syncShared`, `shareProject`, `shareMember`);
+  `app/renderer/js/pages/sri-zulip.ts` (`zulipService`). The service's side
+  is in the service's own repository.
+- **Checked by:** `tests/sri-share.test.mjs` and `tests/sri-ui.test.mjs`,
+  run by the pull-request checks, with a stand-in for the service
+  (`tests/share-service.mjs`). Tried by hand with two accounts in two
+  copies of the app against a copy of the service with project storage.
+- **Since:** Not released. Needs a version of the overlay service that
+  keeps projects.
 
 ## The browser extension
 

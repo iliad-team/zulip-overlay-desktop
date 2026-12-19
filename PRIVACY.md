@@ -62,8 +62,8 @@ by the server) for troubleshooting.
 
 ## What the desktop app's SRI side reads and sends
 
-The SRI side of the desktop app keeps its library on your computer and uses neither the overlay
-service nor Muse. Three things reach beyond your computer:
+The SRI side of the desktop app keeps its library on your computer and does not use Muse. Four
+things reach beyond your computer:
 
 - **The organization's people, read from Zulip.** With the organization's tab signed in, the
   app reads the list of its accounts (name, Zulip user id, and the address as far as Zulip shows
@@ -79,8 +79,17 @@ service nor Muse. Three things reach beyond your computer:
   program on your computer, signed in as you, which sends it to a model at OpenAI to write
   notes. Notes go to your Google Drive only when you save them there.
 
-None of this goes to Iliad's servers. `features.md` in this repository says for each feature
-what it keeps and sends (entries S3, S9 and S10).
+- **A project you share, or are put in.** A project stays on your computer until you press
+  "Share it with the people in it". From then on the overlay service keeps it for the people in
+  it: who is in it (by Zulip user id) and as owner or member, its name, description, notes and
+  next steps, its questions and their answers, its planned meetings, and the name and linked
+  Google account of each person in it. Files you added are not sent. The service gives a shared
+  project only to the people in it; like votes, it is in the service's database, which the
+  server's administrators can read. Taking yourself out of a project removes you from it but
+  not what you wrote in it; when the last person leaves, the service deletes the project.
+
+Apart from shared projects, none of this goes to Iliad's servers. `features.md` in this
+repository says for each feature what it keeps and sends (entries S3 and S9 to S11).
 
 ## What is not done with it
 

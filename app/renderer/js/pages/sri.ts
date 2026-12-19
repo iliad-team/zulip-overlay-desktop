@@ -1041,6 +1041,10 @@ export class SriWorkspace {
 
     await this.shareStep({step: "begin", id});
     await this.syncShared();
+    // Drawn afresh whatever the bringing up to date found: the project is
+    // shared now, and its page has to say so.
+    this.redrawOwed = false;
+    this.changed();
     const left = others.filter((one) => one.person.zulipId === null).length;
     this.notify(
       `Shared with the people in it.${
@@ -3032,6 +3036,11 @@ export class SriWorkspace {
     }
 
     this.renderNav();
+    // Where the library is kept, which a shared project changes.
+    this.root.querySelector(".sri-local")!.textContent =
+      this.library.projects.some((one) => one.shared)
+        ? "Kept on this computer; shared projects also on Iliad's server"
+        : "Kept on this computer only";
     this.root.querySelector(".sri-drop-overlay")!.textContent =
       `Drop files to add them to ${
         this.page === "project" ? "this project" : "My artifacts"

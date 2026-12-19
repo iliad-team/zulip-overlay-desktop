@@ -409,9 +409,8 @@ it is kept).
   the accounts not yet in it being offered. A project may name its **Zulip
   channel**, a link shown under its title that opens on the Zulip side.
   All of this is kept on this computer like the rest of the library:
-  nobody is told that they were added, and nobody else sees the project.
-  Sharing a project with the people in it needs the overlay service to
-  keep projects, which it does not do yet.
+  nobody is told that they were added, and nobody else sees the project,
+  until it is shared (below).
 - **Planned meetings** (`plans` in the library, `SriPlan`) are a second
   kind of meeting beside those with a transcript: one that is still to be
   held. A planned meeting lives in one project and is about questions of
@@ -462,6 +461,49 @@ it is kept).
     changed in Google Calendar itself is not read back.
     A sign-in from before the app asked for the calendar cannot do any of
     this and says so: Google has to be disconnected and connected again.
+- **Shared projects.** A project is shared with the people in it by the
+  button under its name; the overlay service then keeps it and gives it
+  to them and to nobody else. It needs a service that keeps projects (its
+  `/health` says `"projects": true`); against one that does not, nothing
+  is offered.
+  - **What is shared** (`sharedDocs` in `app/common/sri-share.ts`): the
+    project (name, description, notes, next steps, channel), each of its
+    questions, their answers, each planned meeting, and for each person in
+    it their name and linked Google account. Each is a document with a
+    kind and an id; the service does not look inside one, so what a kind
+    holds can change here without the service changing. Files are not
+    shared. A person is named by Zulip number and name, since a library's
+    own ids differ from computer to computer; each library finds or makes
+    its own person for it (`personOf`).
+  - **Bringing up to date** (`syncShared` in `sri.ts`, `SriShare` in
+    `app/main/sri-share.ts`). The window asks the service what changed
+    since the `rev` last seen and hands the answer to the main process,
+    which brings each document together with what the library holds,
+    measured against what the service had before (`share.json` beside the
+    library keeps that): `merge3` takes whatever only one side changed,
+    field by field, list items by their identity, plain lists as sets;
+    where both changed the same value, the service's stands. What then
+    differs here is sent, each document from the version it was changed
+    from; one the service refuses because someone was first comes back, is
+    brought together the same way and is sent again. This runs when SRI is
+    opened, a moment after any change, every quarter of a minute while SRI
+    is looked at, and from "Bring up to date". The page is not drawn
+    afresh under a box that is being typed into (`redrawWhenIdle`).
+  - **The service is asked through the Zulip page** (`zulipService` in
+    `sri-zulip.ts`): with the token the overlay's script holds there and
+    through the relay it uses. So nothing is brought up to date without a
+    signed-in tab of the organization; the project's page then says why,
+    and what was changed meanwhile is sent later.
+  - **Who is in it** is the service's to say (`shareMember`): an owner puts
+    people in, changes what they are and takes them out; anyone takes
+    themselves out. Only people with a Zulip account can be in a shared
+    project. Deleting a shared project here takes the person out of it and
+    leaves it to the others; someone taken out keeps what they have, as a
+    project of their own.
+  - To try it without the deployed service, run a copy of the service
+    with `OVERLAY_DEV_AUTH=1` and start two copies of the app with
+    `ZULIP_OVERLAY_SERVICE` set to it, each with its own
+    `--user-data-dir` and signed in to Zulip as a different account.
 - **One-line boxes keep what is typed into them** (a next step, a question,
   a name): the page is drawn afresh for many reasons, such as a click into
   the notes, notes being saved, or coming back from the Zulip side, and

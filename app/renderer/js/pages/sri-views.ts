@@ -909,7 +909,9 @@ function membersSection(view: View, project: SriProject): Html {
       ${
         project.shared
           ? "This project is shared: everyone here has it in their own SRI and sees what the others change. Only an owner puts people in or takes them out; anyone can take themselves out."
-          : "This list is kept on this computer only: nobody is told, and nobody else sees the project until it is shared."
+          : `This list is kept on this computer only: nobody is told, and nobody else sees the project${
+              view.shareable === false ? "" : " until it is shared"
+            }.`
       }
     </p>
   </section>`;
