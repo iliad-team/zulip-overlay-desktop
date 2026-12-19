@@ -47,24 +47,26 @@ Features surprise each other where they share something. Before adding or
 changing one, find the places it uses here, read the entries of the others
 that use them, and add it to the line.
 
-| Shared                                              | Used by                                            | What to know                                                                                                                                                                           |
-| --------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A message's top right corner                        | F1, F2, the ⋯ button                               | Appended to Zulip's own column of hover buttons; always shown, in gray.                                                                                                                |
-| A message's ⋯ menu                                  | F3, F4, F7, F8                                     | Opens on a click only. The button goes away when every feature in the menu is off.                                                                                                     |
-| The line under a message's text                     | F2, F3, F7                                         | Reply count, thread cards, the row for asking Muse to edit.                                                                                                                            |
-| The text of a message                               | F2, F3, F5, F6, F8                                 | F5 wraps passages in marks; F2 and F3 restyle the first line; F6 tints spoiler blocks. Whatever reads a message's text from the page must skip what the overlay added (`data-zo`).     |
-| The first line of a message, a mention and a link   | F2, F3, F8                                         | F2 writes it with ↩, F3 with "thread from this message". The link's text is all that tells them apart. Zulip's own quote-and-reply has the same shape and is drawn as a reply.         |
-| Topic names with " / " in them                      | F3                                                 | Any topic "A / B" is folded under a topic "A", whoever named it.                                                                                                                       |
-| The topic header bar                                | F1                                                 | The topic's vote stands after the topic's name.                                                                                                                                        |
-| The left sidebar's topic list                       | F1, F3                                             | One function draws the sort order and the tree. It changes the order with CSS, never by moving Zulip's elements.                                                                       |
-| Zulip's compose box                                 | F2, F3, F7                                         | F2 writes at the start of the draft, F7 at its end, F3 opens a new conversation and sets its topic. Zulip closes the box on a click outside it, so anything clicked must be inside it. |
-| Spoiler blocks that begin with ⚫, 🔴, 🟡 or 🟢     | F6, F7                                             | F7 writes them, F6 tints them, also those typed by hand.                                                                                                                               |
-| The sign-in to the overlay service                  | F0, F1, F5, F7, F8                                 | F0 signs in. Muse accepts the same token, so without the overlay service there is no Ask Muse either.                                                                                  |
-| One request for each screenful of messages          | F1, F5 from the service; F2, F3, F6, F7 from Zulip | Scores and inline reactions come from the service; who wrote a message, where and when comes from Zulip. It is sent whichever switches are off.                                        |
-| The browser's storage for the Zulip site            | F0, F1, F3                                         | `zo-settings`, `zo-token-<user id>`, `zo-sort`, `zo-folded`. Kept on this computer only, apart for each browser and for the app.                                                       |
-| The bar across the top of the app's window          | A1, S6                                             | The Zulip / SRI switch, an event's countdown, the sprint.                                                                                                                              |
-| The passage between the Zulip side and the SRI side | F8, S2, A1                                         | F8 hands a message to SRI. A link to a Zulip conversation in SRI loads that conversation in the organization's tab, leaving whatever was open there.                                   |
-| The SRI library on this computer                    | S1 to S6                                           | One file, `library.json`, and the copies of the files, under the app's own data folder. Meetings are kept apart (S3).                                                                  |
+| Shared                                              | Used by                                            | What to know                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A message's top right corner                        | F1, F2, the ⋯ button                               | Appended to Zulip's own column of hover buttons; always shown, in gray.                                                                                                                                                                                                                                                                                    |
+| A message's ⋯ menu                                  | F3, F4, F7, F8                                     | Opens on a click only. The button goes away when every feature in the menu is off.                                                                                                                                                                                                                                                                         |
+| The line under a message's text                     | F2, F3, F7                                         | Reply count, thread cards, the row for asking Muse to edit.                                                                                                                                                                                                                                                                                                |
+| The text of a message                               | F2, F3, F5, F6, F8                                 | F5 wraps passages in marks; F2 and F3 restyle the first line; F6 tints spoiler blocks. Whatever reads a message's text from the page must skip what the overlay added (`data-zo`).                                                                                                                                                                         |
+| The first line of a message, a mention and a link   | F2, F3, F8                                         | F2 writes it with ↩, F3 with "thread from this message". The link's text is all that tells them apart. Zulip's own quote-and-reply has the same shape and is drawn as a reply.                                                                                                                                                                             |
+| Topic names with " / " in them                      | F3                                                 | Any topic "A / B" is folded under a topic "A", whoever named it.                                                                                                                                                                                                                                                                                           |
+| The topic header bar                                | F1                                                 | The topic's vote stands after the topic's name.                                                                                                                                                                                                                                                                                                            |
+| The left sidebar's topic list                       | F1, F3                                             | One function draws the sort order and the tree. It changes the order with CSS, never by moving Zulip's elements.                                                                                                                                                                                                                                           |
+| Zulip's compose box                                 | F2, F3, F7                                         | F2 writes at the start of the draft, F7 at its end, F3 opens a new conversation and sets its topic. Zulip closes the box on a click outside it, so anything clicked must be inside it.                                                                                                                                                                     |
+| Spoiler blocks that begin with ⚫, 🔴, 🟡 or 🟢     | F6, F7                                             | F7 writes them, F6 tints them, also those typed by hand.                                                                                                                                                                                                                                                                                                   |
+| The sign-in to the overlay service                  | F0, F1, F5, F7, F8, S11                            | F0 signs in. Muse accepts the same token, so without the overlay service there is no Ask Muse either. S11 uses the token the overlay holds in the Zulip page, so shared projects are brought up to date only while that page is open and signed in.                                                                                                        |
+| One request for each screenful of messages          | F1, F5 from the service; F2, F3, F6, F7 from Zulip | Scores and inline reactions come from the service; who wrote a message, where and when comes from Zulip. It is sent whichever switches are off.                                                                                                                                                                                                            |
+| The browser's storage for the Zulip site            | F0, F1, F3                                         | `zo-settings`, `zo-token-<user id>`, `zo-sort`, `zo-folded`. Kept on this computer only, apart for each browser and for the app.                                                                                                                                                                                                                           |
+| The bar across the top of the app's window          | A1, S6                                             | The Zulip / SRI switch, an event's countdown, the sprint.                                                                                                                                                                                                                                                                                                  |
+| The passage between the Zulip side and the SRI side | F8, S2, S9, S10, A1                                | F8 hands a message to SRI. A link to a Zulip conversation in SRI loads that conversation in the organization's tab, leaving whatever was open there. S9 and S10 go the other way without showing it: SRI runs a short script in the organization's Zulip page (next line).                                                                                 |
+| The Zulip page's own session, used from SRI         | S9, S10, S11                                       | SRI's scripts (`sri-zulip.ts`) are run in the Zulip page of the overlay's organization by the window, with the session of whoever is signed in there; the app holds no Zulip key. They are not part of the overlay's script and do not look at its switches. With no such tab open, or nobody signed in, they do nothing and SRI says so where it matters. |
+| The Google sign-in under `~/.config/sri`            | S3, S10                                            | One sign-in for both. It asks for Meet and Drive (S3) and for the calendar's events (S10). A sign-in made before the calendar was asked for still serves S3; S10 then says that Google has to be connected again.                                                                                                                                          |
+| The SRI library on this computer                    | S1 to S6, S9, S10, S11                             | One file, `library.json`, and the copies of the files, under the app's own data folder. Meetings are kept apart (S3). Beside it `share.json`, what was last seen of each shared project on the service (S11).                                                                                                                                              |
 
 ## The overlay on Zulip's page
 
@@ -409,7 +411,8 @@ code. Everything it adds to the page carries the attribute `data-zo`.
 
 The second side of the desktop app's window: a research workspace kept on
 this computer. It needs no Zulip account and sends nothing to the overlay
-service. `development.md`, "SRI workspace", describes each part at length;
+service, except for projects a person shares (S11); what it reads from
+Zulip and sends to Zulip and to Google is said under S3, S9 and S10. `development.md`, "SRI workspace", describes each part at length;
 the entries here say what each is, what it keeps and sends, and what it
 meets. None of them has a switch.
 
@@ -436,16 +439,28 @@ meets. None of them has a switch.
   its answers. A question is open, then sent, then answered. "Bundle open
   questions" copies the chosen questions as text and marks them sent. An
   answer has who gave it, a verdict, key points and optionally a file; an
-  answer a model wrote is marked as unverified model output.
+  answer a model wrote is marked as unverified model output. The list is
+  narrowed to any number of projects, or to the questions in no project,
+  and to the people who work on them. A question says who is working on
+  it, as names added on its page, and the day it was asked; an answer the
+  day it was given. Both days can be changed.
 - **Where:** Desktop app, SRI side.
 - **Switch:** None.
 - **Data:** Kept in the library on this computer. SRI itself sends nothing:
-  a bundle goes to the clipboard, and sending it is the person's act. A new
-  library starts with three sample questions and answers.
-- **Meets:** F8 fills its new-question dialog from a Zulip message. A link
-  to a Zulip conversation opens it on the Zulip side (A1). Belongs to
-  projects (S5). An answer's file is the answer's own and is not an
-  artifact (S4): it goes when the answer does.
+  a bundle goes to the clipboard, and sending it is the person's act. Who
+  works on a question is a list of names only the person sees; nobody is
+  told. A new library starts with three sample questions and answers,
+  marked as examples, which name no day.
+- **Meets:** F8 fills its new-question dialog from a Zulip message, with
+  the day the message was posted as the day it was asked. A link to a
+  Zulip conversation opens it on the Zulip side (A1). Belongs to projects
+  (S5): a question posed while the list is narrowed to one project is
+  posed in that project. The names offered for who works on it are those
+  S9 knows and who was in the meetings of S3. Its page says when the next
+  meeting about it is and when the last was held, and plans one (S10);
+  filed under another project or deleted, it is off the meetings it was
+  on. An answer's file is the answer's own and is not an artifact (S4): it
+  goes when the answer does.
 - **Code:** `app/renderer/js/pages/sri.ts`, `sri-views.ts`;
   `app/main/sri-store.ts`; `app/common/sri.ts`; `app/main/sri-samples.ts`.
 - **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
@@ -466,11 +481,12 @@ meets. None of them has a switch.
   steps are done (`development.md`, "Setting up meetings").
 - **Switch:** None in the app. Without a connected Google account nothing
   is fetched, and without Codex signed in nothing is written.
-- **Data:** This is the one part of SRI that sends anything. From Google it
-  reads Meet's conference records and transcripts and the names of the
-  transcript files, with the person's own sign-in, every two minutes while
-  the app is open; meetings from before Google was connected are not
-  fetched. Each new transcript is given to the `codex` command installed on
+- **Data:** This and S10 are the parts of SRI that send anything. From
+  Google it reads Meet's conference records and transcripts and the names
+  of the transcript files, with the person's own sign-in, every two minutes
+  while the app is open; meetings from before Google was connected are not
+  fetched. The sign-in also asks for the events of the person's calendars,
+  which this feature does not use: S10 does. Each new transcript is given to the `codex` command installed on
   the computer, signed in as the person, which sends it to a model at
   OpenAI;
   that happens unasked for every new transcript, research meeting or not.
@@ -478,7 +494,10 @@ meets. None of them has a switch.
   there. Kept on this computer: meetings under `~/.local/share/sri/meetings`
   and the Google sign-in under `~/.config/sri`, readable by this user only.
 - **Meets:** Saves notes into S4 as a self-made artifact. S1 counts the
-  meetings waiting. Runs in the app's main process, so it fetches and
+  meetings waiting. Its page lists the meetings planned (S10) above those
+  held, and S10 uses its Google sign-in. A meeting held with a transcript
+  and a meeting planned in S10 know nothing of each other yet, even when
+  they are the same meeting. Runs in the app's main process, so it fetches and
   prepares while the Zulip side is in front. Codex runs with a read-only
   sandbox and no tools, and gets the transcript and nothing else.
 - **Code:** `app/main/sri-meetings.ts`, `sri-meetings-google.ts`,
@@ -510,13 +529,25 @@ meets. None of them has a switch.
 
 ### S5 · My projects
 
-- **Does:** A project groups artifacts, next steps, questions and notes.
-  Notes are saved as they are typed.
+- **Does:** A project groups artifacts, next steps, questions, notes and
+  planned meetings. Notes are saved as they are typed. A project has
+  people, each an owner or a member, with the Google account linked to
+  each; whoever makes it is its owner. It may name the Zulip channel it is
+  discussed in, as a link.
 - **Where:** Desktop app, SRI side.
 - **Switch:** None.
-- **Data:** Kept in the library on this computer. Nothing is sent.
-- **Meets:** S2 and S4, whose things it groups. A link to a Zulip
-  conversation in its notes opens on the Zulip side (A1).
+- **Data:** Kept in the library on this computer. Nothing is sent, nobody
+  is told that they were put in a project, and nobody else sees it, until
+  the project is shared: see S11 for what then goes to the overlay
+  service.
+- **Meets:** S2 and S4, whose things it groups, and S10, whose meetings
+  live in it: a project is not deleted while one of its meetings is still
+  in Google Calendar. Its people are those S9 knows, or names typed by
+  hand. Its channel is where S10 posts a meeting. A link to a Zulip
+  conversation in its notes, and the link to its channel, open on the
+  Zulip side (A1). Shared (S11), who is in it is the service's to say, and
+  only people with a Zulip account can be; deleting it here leaves it
+  rather than deleting it for the others.
 - **Code:** `app/renderer/js/pages/sri.ts`, `sri-views.ts`;
   `app/main/sri-store.ts`.
 - **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
@@ -572,6 +603,155 @@ meets. None of them has a switch.
   `app/renderer/js/pages/sri.ts`.
 - **Checked by:** Nothing automated.
 - **Since:** 0.3.5.
+
+### S9 · People from Zulip
+
+- **Does:** SRI knows the organization's people, so that someone is chosen
+  by name wherever a person is added: to a project, to a planned meeting,
+  to a question. It also knows which of them is the person at this
+  computer, shown as "(you)". Each person may have a Google account linked
+  to them, shown and changed where they stand in a project.
+- **Where:** Desktop app, SRI side. The reading is done in the Zulip page
+  of the overlay's organization.
+- **Switch:** None. With no tab of the organization open, or nobody signed
+  in to Zulip there, nothing is read, and people are names typed by hand.
+- **Data:** Reads from Zulip, with the session of whoever is signed in
+  there, the list of the organization's accounts (number, name, and the
+  address as far as Zulip shows it to that account) and which one is
+  signed in: when the SRI side is opened, at most every ten minutes. Bots
+  and accounts no longer active are left out. Kept in the library on this
+  computer, where nobody is ever taken out again. An address in the
+  organization's Google domain becomes the person's linked Google account
+  until changed. Nothing is sent anywhere.
+- **Meets:** The Zulip page of the organization, where the window runs a
+  short script of SRI's own; it is not part of the overlay's script, so it
+  runs whichever of the overlay's features are switched off (F0), and only
+  in a page of the overlay's organization. A1, since the Zulip side has to
+  be loaded and signed in for it. S5, S10 and S2 choose among these
+  people. A name typed by hand before Zulip was read turns out to be the
+  account of the same name. Signed out, Zulip refuses and SRI goes on with
+  what it has.
+- **Code:** `app/renderer/js/pages/sri-zulip.ts` (`zulipPeople`);
+  `app/renderer/js/main.ts` (`inZulip`); `app/renderer/js/pages/sri.ts`
+  (`syncPeople`); `app/main/sri-store.ts` (`sync-people`, `link-google`).
+- **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
+  run by the pull-request checks, with a stand-in Zulip. Tried once by
+  hand against the real organization.
+- **Since:** Not released.
+
+### S10 · Planned meetings
+
+- **Does:** A meeting that is still to be held is planned in a project,
+  about questions of that project: from a question's page, a project's
+  page or the Meetings page. For each question it says what the meeting is
+  to reach, who owns that goal, what counts as success, what is going to
+  be tried and what has been tried; once it is marked as held, what was
+  agreed. Whoever owns a goal is in the meeting, others are added by name,
+  and each may have a role. A button posts the meeting as a thread in the
+  project's Zulip channel. Another puts it in Google Calendar as an event
+  with a Meet link and invites everyone in it who has a Google account
+  linked; the event is brought up to date and cancelled from the same
+  page.
+- **Where:** Desktop app, SRI side: a page of its own for each meeting, and
+  lists on the Meetings page, a project's page and a question's page.
+- **Switch:** None. Nothing leaves the computer until one of the two
+  buttons is pressed, and after that only when one is pressed again.
+- **Data:** Kept in the library on this computer. "Post as a thread" sends
+  the meeting as text (when, who with which role, each question with its
+  goal, owner, criteria and what was agreed) to Zulip, as a message from
+  the person in the project's channel. "Put in Google Calendar and invite"
+  sends to Google, with the person's own sign-in, the meeting's name and
+  time, the same text as the event's description, and the Google addresses
+  of those invited; Google then mails them, and again at every update and
+  at the cancellation. It reads back from Google the event's page, its
+  Meet link and, before an update, who is invited to it, and the address
+  of the signed-in account, which becomes the person's own linked account.
+- **Meets:** S5, in which it lives, and S2: only questions of its own
+  project, and one filed elsewhere or deleted is off it. S9 for the people
+  and their Google accounts: someone without one is in the meeting but not
+  invited, and the page says who. S3 for the Google sign-in, which must
+  include the calendar, and for the Meetings page. The Zulip page of the
+  organization for posting, through Zulip's own interface with the page's
+  request token, not through the compose box that F2, F3 and F7 write
+  into; with no such tab signed in nothing is posted. The message begins
+  with words in bold, so F2 and F3 do not take it for a reply or a thread,
+  and its topic is the meeting's day and name, with no " / " unless the
+  name has one (F3 would then nest it). A1 shows the thread on the Zulip
+  side. S1 neither lists nor counts planned meetings yet, and the bar of
+  S6 does not count down to them.
+- **Code:** `app/common/sri.ts` (`SriPlan`, `planPeople`, `planInvited`,
+  `planMarkdown`); `app/main/sri-store.ts`; `app/main/sri-plan-events.ts`;
+  `app/main/sri-meetings-google.ts` (`saveEvent`, `cancelEvent`);
+  `app/renderer/js/pages/sri-zulip.ts` (`zulipPost`);
+  `app/renderer/js/pages/sri.ts`, `sri-views.ts`.
+- **Checked by:** `tests/sri-store.test.mjs`, `tests/sri-ui.test.mjs` and
+  `tests/sri-meetings.test.mjs`, run by the pull-request checks, with a
+  stand-in Zulip and a stand-in Google. Posting was tried once by hand
+  against the real organization; the calendar has never been tried against
+  Google.
+- **Since:** Not released.
+
+### S11 · Shared projects
+
+- **Does:** A project is shared with the people in it: "Share it with the
+  people in it" on its page. From then on everyone in it has the project
+  in their own SRI, with its questions and their answers, its next steps
+  and notes, its planned meetings and the Google account linked to each
+  person, and what one of them changes the others see within a quarter of
+  a minute, or at once with "Bring up to date". A project someone was put
+  in arrives by itself. Changes made at the same time are brought
+  together: two people's next steps are both kept, two fields of the same
+  meeting too; where both changed the very same words, those that reached
+  the service first stand. Only an owner puts people in or takes them out;
+  anyone takes themselves out, and deleting a shared project here does
+  that, leaving it to the others.
+- **Where:** Desktop app, SRI side: a line under a project's name, a mark
+  in the list of projects. The service is asked through the Zulip page of
+  the overlay's organization.
+- **Switch:** None. A project is shared only by the button, each project
+  on its own. Where the overlay service does not keep projects (its
+  `/health` says whether it does) nothing is offered.
+- **Data:** This is the one part of the app that puts what people wrote on
+  Iliad's server. For a shared project the overlay service keeps: who is
+  in it, by Zulip user id, and as what; its name, description, notes and
+  next steps; each question with its statement, who asked, the links to
+  its Zulip threads, who works on it and when it was sent; each answer's
+  text, verdict and key points; each planned meeting with its goals,
+  owners, criteria, outcomes, people and roles, the link to its thread and
+  to its calendar event with the addresses invited; and the name and
+  linked Google account of each person in it. Files are not sent:
+  artifacts and an answer's file stay on the computer they were added on.
+  The service gives a project to the people in it and to nobody else; its
+  administrators can read its database. On this computer `share.json`
+  keeps what was last seen of each shared project. While the SRI side is
+  open, the app asks the service every quarter of a minute for what
+  changed (every minute when nothing is shared, to learn of a project the
+  person was put in).
+- **Meets:** S5, whose projects it shares, and with them S2 and S10; S9 for
+  the people, who in a shared project must have a Zulip account, and whose
+  linked Google accounts become known to everyone in the project. F0: the
+  service is asked with the token the overlay holds in the Zulip page,
+  through the relay the overlay uses, so with no tab of the organization
+  open, or the overlay not signed in to its service, nothing is brought up
+  to date and the project's page says so; what is changed meanwhile is
+  kept and sent later. It does not look at the overlay's switches. The
+  page is not drawn afresh under a box that is being typed into; what
+  arrived shows when the box is left. S10's calendar event stays in the
+  calendar of whoever put it there, and only their app changes or cancels
+  it. S4: an artifact filed under a shared project is still only on its
+  computer. S3: meetings with transcripts are not shared by this.
+- **Code:** `app/common/sri-share.ts` (what is shared, `merge3`,
+  `applyDocs`); `app/main/sri-share.ts` (what was last seen, bringing
+  together); `app/main/sri.ts`, `sri-share`; `app/renderer/js/pages/sri.ts`
+  (`syncShared`, `shareProject`, `shareMember`);
+  `app/renderer/js/pages/sri-zulip.ts` (`zulipService`). The service's side
+  is in the service's own repository.
+- **Checked by:** `tests/sri-share.test.mjs` and `tests/sri-ui.test.mjs`,
+  run by the pull-request checks, with a stand-in for the service
+  (`tests/share-service.mjs`). Tried by hand with two accounts in two
+  copies of the app against a copy of the service with project storage.
+- **Since:** Not released. Needs a version of the overlay service that
+  keeps projects.
 
 ## The browser extension
 

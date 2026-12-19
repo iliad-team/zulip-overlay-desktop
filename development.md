@@ -156,6 +156,26 @@ it is kept).
   to our swarm, and sent until an answer is posted. **Bundle open
   questions** copies the chosen questions as text and marks them sent; SRI
   itself sends nothing.
+- **Which questions are listed** is also narrowed by project and by person:
+  under the box that poses a question stand the projects, each with how
+  many questions it holds, and "No project"; any number can be chosen at
+  once, and "All" lets them go (`narrowed` in `sri-views.ts`). The people
+  who work on some question stand under them in the same way. The counts
+  beside Open, Sent and Answered are of what is listed. With exactly one
+  project chosen, a question posed there is posed in that project
+  (`soleProject`). A project deleted while chosen narrows nothing.
+- **Who works on a question** is said on its page, under "Working on it":
+  names, added one at a time and taken off with the mark beside each
+  (`question-people`; each name once, whatever its case). They are names
+  and nothing more: the library is this computer's, so nobody else sees
+  them and nobody is told. Names already in the library and those of who
+  was in the meetings kept here are offered while one is typed
+  (`knownPeople`). In the list a question shows its people as small tags.
+- **Days.** A question is asked on the day it is written down here, and an
+  answer given on the day it is posted, unless another day is said: both
+  dialogs have the day to change (`askedOn`, `answeredOn`; `askedDay` and
+  `answeredDay` in `app/common/sri.ts` say which day counts). A question
+  made from a Zulip message is asked on the day the message was posted.
 - A question can be made **from a Zulip message**: "→ SRI question" in the
   message's ⋯ menu (overlay feature F8, desktop app only) hands the message
   to SRI, which comes up with a dialog holding the question to look over:
@@ -177,6 +197,11 @@ it is kept).
   answer named an artifact are put right by `SriStore.adoptAnswerFiles`. Among the answered questions the list counts
   the verdicts, and a count narrows the list to that verdict. A new library
   starts with three sample pairs from the list (`app/main/sri-samples.ts`).
+  They are marked as examples (`sample`), say "Example" where they are
+  listed, name no day, since nobody knows when they were asked or answered,
+  and are not among what the overview lists as touched last. Libraries
+  that got them stamped with the day they were added have them marked
+  when next read (`SriStore.seedSamples`).
 - An answer a model wrote (from Anthropic or the swarm) stands on a peach
   ground with a peach edge, and "unverified model output" and the answerer's
   name in the list are set in the same tone; an answer written here keeps
@@ -366,6 +391,126 @@ it is kept).
   PDF cannot find words, and the bar says so.
 - **My projects** group artifacts, next steps, questions and notes. Notes are
   saved as they are typed.
+- **People.** The library knows people (`people` in the library,
+  `SriPerson`): the organization's Zulip accounts, and names added by
+  hand. Whenever SRI is looked at, though not more than every ten minutes,
+  it asks the Zulip page of the overlay's organization who there is and who
+  is signed in (`syncPeople` in `sri.ts`; the question itself is
+  `zulipPeople` in `sri-zulip.ts`, run inside the Zulip page by
+  `ServerManagerView.inZulip`, so with the session of whoever is signed in
+  there and without any key of the app's own). Bots and accounts no longer
+  active are left out. An account is known by its Zulip number; its name
+  follows Zulip's. Each person may have a **Google account linked**, which
+  is where invitations to meetings go: an account whose Zulip address is
+  in the organization's Google domain (`sriGoogleDomain`) starts with that
+  address, and the link is changed where the person stands in a project.
+- **A project has people** (its page, under People): each an owner or a
+  member. Whoever makes a project is its owner; someone is added by name,
+  the accounts not yet in it being offered. A project may name its **Zulip
+  channel**, a link shown under its title that opens on the Zulip side.
+  All of this is kept on this computer like the rest of the library:
+  nobody is told that they were added, and nobody else sees the project,
+  until it is shared (below).
+- **Planned meetings** (`plans` in the library, `SriPlan`) are a second
+  kind of meeting beside those with a transcript: one that is still to be
+  held. A planned meeting lives in one project and is about questions of
+  that project only; a question filed elsewhere or deleted is off it, and
+  a project that is deleted takes its meetings with it (`tidyPlans`).
+  - It is planned with **Plan a meeting** on a question's page (the
+    question is then on its list, and names it), on a project's page, or
+    with New meeting on the Meetings page, which lists what is planned
+    across the projects above the meetings held. A question's page says
+    when the next meeting about it is and when the last was held
+    (`questionPlans`); a question in no project says that it needs one.
+  - On its own page each question has what the meeting is to reach on it:
+    the goal, who owns it, what counts as success, what is going to be
+    tried and what has been tried. The boxes are typed into where they
+    stand and kept when left, without the page being drawn afresh
+    (`changePlanItem`). More questions of the project are added from a
+    list of those not yet on it.
+  - **Who is in it** (`planPeople`): whoever owns a goal, for that reason
+    alone, and anyone added by name. Each may have a role, typed freely,
+    with Moderator, Lead and Audit offered (`sriPlanRoles`).
+  - Its name, day, time and length are changed with Edit. **Mark as held**
+    gives each question a box for what was agreed and what happens next.
+  - **Post as a thread in the project's Zulip channel** posts the meeting
+    as it stands (`planMarkdown`) into the channel the project names, in a
+    topic made of its day and name, under the name of whoever is signed in
+    to Zulip (`zulipPost` in `sri-zulip.ts`). The link to the thread is
+    kept; posting again goes to the same thread. With no Zulip tab open on
+    that organization nothing is posted, and the page says so.
+  - **Google Calendar** (the section of that name on a planned meeting's
+    page; `app/main/sri-plan-events.ts`, and `saveEvent` and `cancelEvent`
+    in `sri-meetings-google.ts`). **Put in Google Calendar and invite**
+    makes an event with a Meet link in the calendar of whoever is signed in
+    to Google: the meeting's name and time, what it is about as the
+    description, and as those invited everyone in the meeting who has a
+    Google account linked (`planInvited`). The page says beforehand who is
+    invited and who is not for want of a linked account. Google sends the
+    invitations. The person's own account is linked by their being signed
+    in to it. A meeting needs a day and a time first.
+    Nothing reaches the calendar by itself after that: **Update the
+    invitation** brings the same event up to date (name, time, description,
+    who is invited; those still invited keep what they answered) and Google
+    tells everyone, so a change of a word does not send mail each time.
+    The page says when who is invited has changed since it was sent.
+    **Cancel the event** takes it out of everyone's calendar; the meeting
+    stays planned. A meeting that is in the calendar is taken out of it
+    before it is deleted, and a project cannot be deleted while one of its
+    meetings is still there, so that no event is left behind. What is
+    changed in Google Calendar itself is not read back.
+    A sign-in from before the app asked for the calendar cannot do any of
+    this and says so: Google has to be disconnected and connected again.
+- **Shared projects.** A project is shared with the people in it by the
+  button under its name; the overlay service then keeps it and gives it
+  to them and to nobody else. It needs a service that keeps projects (its
+  `/health` says `"projects": true`); against one that does not, nothing
+  is offered.
+  - **What is shared** (`sharedDocs` in `app/common/sri-share.ts`): the
+    project (name, description, notes, next steps, channel), each of its
+    questions, their answers, each planned meeting, and for each person in
+    it their name and linked Google account. Each is a document with a
+    kind and an id; the service does not look inside one, so what a kind
+    holds can change here without the service changing. Files are not
+    shared. A person is named by Zulip number and name, since a library's
+    own ids differ from computer to computer; each library finds or makes
+    its own person for it (`personOf`).
+  - **Bringing up to date** (`syncShared` in `sri.ts`, `SriShare` in
+    `app/main/sri-share.ts`). The window asks the service what changed
+    since the `rev` last seen and hands the answer to the main process,
+    which brings each document together with what the library holds,
+    measured against what the service had before (`share.json` beside the
+    library keeps that): `merge3` takes whatever only one side changed,
+    field by field, list items by their identity, plain lists as sets;
+    where both changed the same value, the service's stands. What then
+    differs here is sent, each document from the version it was changed
+    from; one the service refuses because someone was first comes back, is
+    brought together the same way and is sent again. This runs when SRI is
+    opened, a moment after any change, every quarter of a minute while SRI
+    is looked at, and from "Bring up to date". The page is not drawn
+    afresh under a box that is being typed into (`redrawWhenIdle`).
+  - **The service is asked through the Zulip page** (`zulipService` in
+    `sri-zulip.ts`): with the token the overlay's script holds there and
+    through the relay it uses. So nothing is brought up to date without a
+    signed-in tab of the organization; the project's page then says why,
+    and what was changed meanwhile is sent later.
+  - **Who is in it** is the service's to say (`shareMember`): an owner puts
+    people in, changes what they are and takes them out; anyone takes
+    themselves out. Only people with a Zulip account can be in a shared
+    project. Deleting a shared project here takes the person out of it and
+    leaves it to the others; someone taken out keeps what they have, as a
+    project of their own.
+  - To try it without the deployed service, run a copy of the service
+    with `OVERLAY_DEV_AUTH=1` and start two copies of the app with
+    `ZULIP_OVERLAY_SERVICE` set to it, each with its own
+    `--user-data-dir` and signed in to Zulip as a different account.
+- **One-line boxes keep what is typed into them** (a next step, a question,
+  a name): the page is drawn afresh for many reasons, such as a click into
+  the notes, notes being saved, or coming back from the Zulip side, and
+  none of them empties a box. Each box has a name (`data-draft`); what
+  stands in it is remembered before the page is drawn and put back after,
+  with the caret where it was (`keepDrafts`, `putDrafts` in `sri.ts`), and
+  is let go once it has been added.
 - **My artifacts** holds papers, notes, data and figures (PDF, Markdown,
   text, TeX, notebooks, CSV, JSON, PNG, JPEG), uploaded or dropped on the
   page. SRI keeps its own copy, so the original can be moved or deleted.
@@ -443,8 +588,12 @@ The overview points there too. The three steps:
 2. **Your Google account.** **Connect Google…** opens Google's sign-in in
    the browser. The app asks to read Meet's conference records and
    transcripts (`meetings.space.readonly`), the names of the transcript
-   files (`drive.metadata.readonly`), and to make files in your Drive only
-   when you save notes there (`drive.file`). The sign-in suggests accounts
+   files (`drive.metadata.readonly`), to make files in your Drive only
+   when you save notes there (`drive.file`), and to see and change the
+   events in your calendars (`calendar.events`), which is how planned
+   meetings are put in the calendar, changed and cancelled, and people
+   invited to them. Someone who connected Google before the calendar was
+   asked for disconnects and connects again. The sign-in suggests accounts
    of the organization's domain (`domain` in `sri-meetings-google.ts`).
 3. **Codex**, which writes the notes: install it (for example
    `npm install -g @openai/codex`, or see
@@ -459,8 +608,9 @@ on. Meetings that ended before Google was connected are not fetched.
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), make or
    choose a project in the organization's Google Workspace.
-2. Under APIs & Services, enable the **Google Meet REST API** and the
-   **Google Drive API**.
+2. Under APIs & Services, enable the **Google Meet REST API**, the
+   **Google Drive API** and the **Google Calendar API**. Add the scope
+   `calendar.events` to the consent screen beside the others.
 3. Set up the OAuth consent screen with the audience **Internal**, so that
    only the organization's accounts can sign in and no review by Google is
    needed.

@@ -24,6 +24,7 @@ import {
 export type GoogleEndpoints = {
   meet: string;
   drive: string;
+  calendar: string;
   upload: string;
   token: string;
   auth: string;
@@ -33,12 +34,14 @@ export type GoogleEndpoints = {
 export const googleEndpoints: GoogleEndpoints = {
   meet: "https://meet.googleapis.com/v2",
   drive: "https://www.googleapis.com/drive/v3",
+  calendar: "https://www.googleapis.com/calendar/v3",
   upload: "https://www.googleapis.com/upload/drive/v3/files",
   token: "https://oauth2.googleapis.com/token",
   auth: "https://accounts.google.com/o/oauth2/auth",
   revoke: "https://oauth2.googleapis.com/revoke",
 };
 
+const calendarScope = "https://www.googleapis.com/auth/calendar.events";
 const scopes = [
   // Conference records, participants, transcripts
   "https://www.googleapis.com/auth/meetings.space.readonly",
@@ -46,6 +49,9 @@ const scopes = [
   "https://www.googleapis.com/auth/drive.metadata.readonly",
   // Only files made here: the saved summaries
   "https://www.googleapis.com/auth/drive.file",
+  // Events in the person's calendars: planned meetings are made, changed
+  // and cancelled there, and people invited to them
+  calendarScope,
 ];
 const driveFolder = "SRI meeting summaries";
 const folderType = "application/vnd.google-apps.folder";
@@ -57,6 +63,25 @@ const recordName = /^conferenceRecords\/[\w\-]+$/v;
 export const transcriptName =
   /^conferenceRecords\/[\w\-]+\/transcripts\/[\w\-]+$/v;
 const fileId = /^[\w\-]+$/v;
+const eventId = /^[\w\-]+$/v;
+
+// A meeting as it goes into the calendar, and what the calendar says of it
+// once it is there: its event, the event's page and its Meet link.
+export type CalendarEvent = {
+  id: string | null; // The event to change; null makes a new one
+  title: string;
+  description: string;
+  start: Date;
+  end: Date;
+  zone: string; // The time zone it is planned in, as "Europe/Amsterdam"
+  attendees: string[]; // The addresses invited
+};
+export type CalendarSaved = {id: string; url: string; meet: string};
+const savedEventSchema = z.looseObject({
+  id: z.string().regex(eventId),
+  htmlLink: z.string().catch(""),
+  hangoutLink: z.string().catch(""),
+});
 
 const tokenSchema = z.looseObject({
   token: z.string().nullish(),
@@ -220,7 +245,7 @@ export class Google {
     url: string,
     options: {
       parameters?: Record<string, string>;
-      method?: "POST";
+      method?: "POST" | "PATCH" | "DELETE";
       body?: string | Uint8Array<ArrayBuffer>;
       type?: string;
       missingOk?: boolean;
@@ -247,7 +272,12 @@ export class Google {
       throw new MeetingError(`Google could not be reached for ${what}.`);
     }
 
-    if (options.missingOk && response.status === 404) {
+    // Gone is as good as missing; and what is deleted is answered with
+    // nothing.
+    if (
+      (options.missingOk && [404, 410].includes(response.status)) ||
+      (response.ok && options.method === "DELETE")
+    ) {
       return undefined;
     }
 
@@ -637,6 +667,105 @@ export class Google {
   }
 
   // Checks that a document saved earlier is still the owner's alone.
+  // That this sign-in may change the calendar. One from before the app
+  // asked for that has to be made again.
+  private calendarAllowed(): void {
+    const granted = z
+      .looseObject({scopes: z.array(z.string()).catch([])})
+      .safeParse(this.stored());
+    if (!granted.success) {
+      throw new MeetingError(
+        "Not connected to Google. Connect Google on the Meetings page.",
+      );
+    }
+
+    if (!granted.data.scopes.includes(calendarScope)) {
+      throw new MeetingError(
+        "Google was connected before the app could use your calendar. Disconnect and connect Google again on the Meetings page.",
+      );
+    }
+  }
+
+  // Puts a meeting in the person's own calendar, or changes the event it
+  // already is: its name, time, description and who is invited. Google
+  // sends the invitations and tells those invited of every change. A new
+  // event gets a Meet link. Whoever was invited before and still is keeps
+  // what they answered.
+  async saveEvent(event: CalendarEvent): Promise<CalendarSaved> {
+    this.calendarAllowed();
+    if (event.id !== null && !eventId.test(event.id)) {
+      throw new MeetingError("The calendar event has an invalid identifier.");
+    }
+
+    const events = `${this.endpoints.calendar}/calendars/primary/events`;
+    const before =
+      event.id === null
+        ? []
+        : z
+            .looseObject({
+              attendees: z.array(z.looseObject({email: z.string()})).catch([]),
+            })
+            .parse(
+              await this.call("the calendar event", `${events}/${event.id}`, {
+                parameters: {fields: "attendees"},
+              }),
+            ).attendees;
+    const body = JSON.stringify({
+      summary: event.title,
+      description: event.description,
+      start: {dateTime: event.start.toISOString(), timeZone: event.zone},
+      end: {dateTime: event.end.toISOString(), timeZone: event.zone},
+      attendees: event.attendees.map(
+        (email) =>
+          before.find((one) => one.email.toLowerCase() === email) ?? {email},
+      ),
+      ...(event.id === null && {
+        conferenceData: {
+          createRequest: {
+            requestId: crypto.randomUUID(),
+            conferenceSolutionKey: {type: "hangoutsMeet"},
+          },
+        },
+      }),
+    });
+    const saved = savedEventSchema.safeParse(
+      await this.call(
+        "your calendar",
+        event.id === null ? events : `${events}/${event.id}`,
+        {
+          method: event.id === null ? "POST" : "PATCH",
+          parameters: {conferenceDataVersion: "1", sendUpdates: "all"},
+          body,
+          type: "application/json",
+        },
+      ),
+    );
+    if (!saved.success) {
+      throw new MeetingError("The calendar returned an invalid event.");
+    }
+
+    return {
+      id: saved.data.id,
+      url: saved.data.htmlLink,
+      meet: saved.data.hangoutLink,
+    };
+  }
+
+  // Cancels an event: it leaves the calendars of everyone invited, who are
+  // told. One that is gone already is left at that.
+  async cancelEvent(id: string): Promise<void> {
+    this.calendarAllowed();
+    if (!eventId.test(id)) {
+      throw new MeetingError("The calendar event has an invalid identifier.");
+    }
+
+    await this.call(
+      "cancelling the calendar event",
+      `${this.endpoints.calendar}/calendars/primary/events/${id}`,
+      {method: "DELETE", parameters: {sendUpdates: "all"}, missingOk: true},
+    );
+  }
+
   async stillPrivate(id: string): Promise<void> {
     await this.ownerOnly(id, documentType);
   }

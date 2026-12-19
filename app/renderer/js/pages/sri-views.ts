@@ -15,15 +15,25 @@ import {
   type SriMeetingTranscript,
   type SriMeetings,
   type SriPaper,
+  type SriPerson,
+  type SriPlan,
+  type SriProject,
   type SriQuestion,
+  answeredDay,
   artifactsOf,
+  askedDay,
   daysBetween,
   eventWhen,
   meetingsSetUp,
+  planInvited,
+  planPeople,
+  questionPlans,
   splitAtLinks,
   sprintStatus,
   sriDestinations,
+  sriMemberRoles,
   sriPaperKinds,
+  sriPlanRoles,
   sriVerdicts,
   sriViewable,
   threadLabel,
@@ -38,10 +48,22 @@ export type View = {
   library: SriLibrary;
   projectId: string | undefined; // The project whose page is open
   filter: Filter; // Which questions the list shows
+  // The projects whose questions the list shows, "none" standing for the
+  // questions in no project; all of them if none is chosen.
+  inProjects: ReadonlySet<string>;
+  // The people whose questions it shows; everyone's if none is chosen.
+  ofPeople: ReadonlySet<string>;
+  people: string[]; // Every name known, to offer when one is typed
   // Among the answered ones, those whose answer has this verdict.
   verdict: "all" | keyof typeof sriVerdicts;
   expanded: ReadonlySet<string>; // Questions shown open in a list
   questionId: string | undefined; // The question whose page is open
+  planId: string | undefined; // The planned meeting whose page is open
+  planBusy: boolean; // Google is being asked about its calendar event
+  // How bringing the shared projects up to date last went, in words, and
+  // whether the overlay service keeps projects at all, once it has said.
+  shareState: string;
+  shareable: boolean | undefined;
   // The artifact whose page is open; and, while it is shown inside the
   // app, where its copy is.
   reader: {id: string; url: string | null} | undefined;
@@ -133,8 +155,14 @@ function shortDay(day: string): string {
 
 // "today", "3 days ago", or the date once that is over a month back.
 function ago(iso: string): string {
-  const date = new Date(iso);
-  const days = daysBetween(toDay(date), toDay(new Date()));
+  return agoDay(toDay(new Date(iso)));
+}
+
+// The same of a calendar day.
+function agoDay(day: string): string {
+  const [year, month, dayOfMonth] = day.split("-").map(Number);
+  const date = new Date(year!, month! - 1, dayOfMonth);
+  const days = daysBetween(day, toDay(new Date()));
   if (days <= 0) {
     return "today";
   }
@@ -234,6 +262,9 @@ function homePanel(view: View): Html {
       go: "projects",
     },
   ].filter((item) => item.count > 0);
+  const examples = new Set(
+    questions.filter((item) => item.sample).map((item) => item.id),
+  );
   const recent = [
     ...papers.map((item) => ({
       kind: "Artifact",
@@ -249,20 +280,25 @@ function homePanel(view: View): Html {
       act: "show-project",
       id: item.id,
     })),
-    ...questions.map((item) => ({
-      kind: "Question",
-      title: item.text,
-      when: item.createdAt,
-      act: "show-question",
-      id: item.id,
-    })),
-    ...answers.map((item) => ({
-      kind: "Answer",
-      title: item.text,
-      when: item.createdAt,
-      act: "show-question",
-      id: item.questionId,
-    })),
+    // The examples a library starts with were not touched by anyone.
+    ...questions
+      .filter((item) => !item.sample)
+      .map((item) => ({
+        kind: "Question",
+        title: item.text,
+        when: item.createdAt,
+        act: "show-question",
+        id: item.id,
+      })),
+    ...answers
+      .filter((item) => !examples.has(item.questionId))
+      .map((item) => ({
+        kind: "Answer",
+        title: item.text,
+        when: item.createdAt,
+        act: "show-question",
+        id: item.questionId,
+      })),
   ]
     .toSorted((a, b) => b.when.localeCompare(a.when))
     .slice(0, 5);
@@ -755,7 +791,13 @@ function projectsPanel(view: View): Html {
                     data-act="show-project"
                     data-id="${project.id}"
                   >
-                    <span class="sri-row-title">${project.title}</span>
+                    <span class="sri-row-title"
+                      >${project.title}${
+                        project.shared
+                          ? html` <span class="sri-share-mark">Shared</span>`
+                          : none
+                      }</span
+                    >
                     <span class="sri-row-meta"
                       >${[project.description, ...meta]
                         .filter(Boolean)
@@ -768,6 +810,135 @@ function projectsPanel(view: View): Html {
           </ul>`
     }
   `;
+}
+
+// Who is in a project: each with whether they own it and the Google account
+// linked to them, both changed where they stand. Someone is added by name,
+// the organization's Zulip accounts being offered.
+function membersSection(view: View, project: SriProject): Html {
+  const {people, me} = view.library;
+  const members = project.members.flatMap((member) => {
+    const person = people.find((one) => one.id === member.personId);
+    return person ? [{person, role: member.role}] : [];
+  });
+  const inIt = new Set(members.map((member) => member.person.id));
+  return html`<section class="sri-section">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">People</h2>
+      <span class="sri-count">${members.length}</span>
+    </div>
+    ${
+      members.length === 0
+        ? html`<p class="sri-empty">
+            Nobody is in this project yet. Add the people who work on it; the
+            first is its owner.
+          </p>`
+        : html`<ul class="sri-rows sri-members">
+            ${join(
+              members.map(
+                ({person, role}) =>
+                  html`<li class="sri-row sri-member">
+                    <span class="sri-row-title sri-member-name"
+                      >${person.name}${person.id === me ? " (you)" : ""}${
+                        person.zulipId === null
+                          ? html` <span class="sri-row-meta"
+                              >not on Zulip</span
+                            >`
+                          : none
+                      }</span
+                    >
+                    <select
+                      class="sri-select sri-member-role"
+                      data-change="member-role"
+                      data-id="${person.id}"
+                      aria-label="What ${person.name} is in this project"
+                    >
+                      ${choices(sriMemberRoles, role)}
+                    </select>
+                    <input
+                      class="sri-input sri-member-google"
+                      type="email"
+                      maxlength="200"
+                      data-change="member-google"
+                      data-id="${person.id}"
+                      value="${person.google}"
+                      placeholder="Google account, for invitations"
+                      aria-label="Google account of ${person.name}"
+                    />
+                    <button
+                      class="sri-link sri-danger"
+                      data-act="drop-member"
+                      data-id="${person.id}"
+                      aria-label="Take ${person.name} out of this project"
+                      title="Take out of this project"
+                    >
+                      ×
+                    </button>
+                  </li>`,
+              ),
+            )}
+          </ul>`
+    }
+    <form class="sri-inline-form" data-form="add-member">
+      <input
+        class="sri-input sri-member-input"
+        name="text"
+        maxlength="120"
+        list="sri-directory"
+        placeholder="Add someone by name"
+        aria-label="Someone to add to this project"
+        data-draft="member-${project.id}"
+        autocomplete="off"
+        required
+      />
+      <button class="sri-button">Add</button>
+    </form>
+    <datalist id="sri-directory">
+      ${join(
+        people
+          .filter((one) => !inIt.has(one.id))
+          .map((one) => html`<option value="${one.name}"></option>`),
+      )}
+    </datalist>
+    <p class="sri-row-meta sri-members-note">
+      ${
+        people.some((one) => one.zulipId !== null)
+          ? "Names are the organization's Zulip accounts."
+          : "Open the organization in the Zulip tab and its accounts are offered here."
+      }
+      ${
+        project.shared
+          ? "This project is shared: everyone here has it in their own SRI and sees what the others change. Only an owner puts people in or takes them out; anyone can take themselves out."
+          : `This list is kept on this computer only: nobody is told, and nobody else sees the project${
+              view.shareable === false ? "" : " until it is shared"
+            }.`
+      }
+    </p>
+  </section>`;
+}
+
+// Whether a project is shared with the people in it, how up to date it is,
+// and the way to share one that is not. Nothing is offered where the
+// overlay service has said that it keeps no projects.
+function shareLine(view: View, project: SriProject): Html {
+  if (project.shared) {
+    return html`<p class="sri-lede sri-share-line">
+      <span class="sri-share-mark">Shared</span> with the people in it.
+      ${view.shareState}
+      <button class="sri-link" data-act="sync-shared">Bring up to date</button>
+    </p>`;
+  }
+
+  if (view.shareable === false) {
+    return none;
+  }
+
+  return html`<p class="sri-lede sri-share-line">
+    Only on this computer.
+    <button class="sri-link" data-act="share-project" data-id="${project.id}">
+      Share it with the people in it
+    </button>
+  </p>`;
 }
 
 function projectPanel(view: View): Html {
@@ -791,6 +962,14 @@ function projectPanel(view: View): Html {
             ? none
             : html`<p class="sri-lede">${linked(project.description)}</p>`
         }
+        ${
+          project.channel === ""
+            ? none
+            : html`<p class="sri-lede sri-project-channel">
+                Discussed in ${reference(project.channel)}
+              </p>`
+        }
+        ${shareLine(view, project)}
       </div>
       <div class="sri-head-actions">
         <button
@@ -851,6 +1030,7 @@ function projectPanel(view: View): Html {
             maxlength="240"
             placeholder="Add a next step"
             aria-label="New next step"
+            data-draft="step-${project.id}"
             required
           />
           <button class="sri-button">Add</button>
@@ -894,6 +1074,20 @@ function projectPanel(view: View): Html {
         }
       </section>
     </div>
+    ${membersSection(view, project)}
+    <section class="sri-section">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Meetings</h2>
+        <button class="sri-link" data-act="plan-meeting" data-id="">
+          Plan a meeting
+        </button>
+      </div>
+      ${planRows(
+        view,
+        view.library.plans.filter((plan) => plan.projectId === project.id),
+        "No meeting is planned in this project.",
+      )}
+    </section>
     <section class="sri-section">
       <div class="sri-section-head">
         <h2 class="sri-heading">Artifacts</h2>
@@ -924,13 +1118,15 @@ function projectPanel(view: View): Html {
       <div class="sri-section-head">
         <h2 class="sri-heading">Questions</h2>
       </div>
-      ${askForm("Ask a question about this project")}
+      ${askForm("Ask a question about this project", `ask-${project.id}`)}
       ${join(questions.toReversed().map((item) => questionItem(view, item)))}
     </section>
   `;
 }
 
-function askForm(placeholder: string): Html {
+// `draft` names what is typed into it, so that it is kept while the page
+// is drawn afresh (see SriWorkspace.render).
+function askForm(placeholder: string, draft: string): Html {
   return html`<form class="sri-inline-form" data-form="ask">
     <input
       class="sri-input sri-ask-input"
@@ -938,6 +1134,7 @@ function askForm(placeholder: string): Html {
       maxlength="500"
       placeholder="${placeholder}"
       aria-label="New question"
+      data-draft="${draft}"
       required
     />
     <button class="sri-button sri-primary">Ask</button>
@@ -969,7 +1166,13 @@ function verdictPill(answer: SriAnswer | undefined): Html {
 function answerCard(view: View, answer: SriAnswer): Html {
   const paper = view.library.papers.find((item) => item.id === answer.paperId);
   const model = answer.from !== "self";
-  const by = `${answerers[answer.from]} · ${ago(answer.createdAt)}`;
+  const given = answeredDay(
+    answer,
+    view.library.questions.find((item) => item.id === answer.questionId),
+  );
+  const by = [answerers[answer.from], given === undefined ? "" : agoDay(given)]
+    .filter(Boolean)
+    .join(" · ");
   const points = answer.summary
     .split("\n")
     .map((line) => line.trim())
@@ -1062,31 +1265,59 @@ function questionStatus(view: View, question: SriQuestion): Html {
       latest.from === "self"
         ? html`here`
         : html`by <span class="sri-origin">${answerers[latest.from]}</span>`;
+    const given = answeredDay(latest, question);
     return html`${
       answers.length === 1 ? "Answered" : `${answers.length} answers, latest`
     }
-    ${who} ${ago(latest.createdAt)}`;
+    ${who} ${given === undefined ? "" : agoDay(given)}`;
   }
 
+  // When an example was sent is not known.
   return html`${
     question.sentTo === null
       ? "Not sent yet"
-      : `Sent to ${sriDestinations[question.sentTo]} ${ago(
-          question.sentAt ?? question.createdAt,
-        )}`
+      : `Sent to ${sriDestinations[question.sentTo]}${
+          question.sample
+            ? ""
+            : ` ${ago(question.sentAt ?? question.createdAt)}`
+        }`
   }`;
 }
 
+// Where a question stands, who asked it and when, and its project. An
+// example says that it is one, in place of the days nobody knows.
 function questionMeta(view: View, question: SriQuestion): Html {
-  return html`${questionStatus(view, question)} ·
+  const asked = askedDay(question);
+  return html`${question.sample ? "Example · " : ""}${questionStatus(
+    view,
+    question,
+  )}
+  ·
   ${[
-    `asked ${question.askedBy === "" ? "" : `by ${question.askedBy} `}${ago(
-      question.createdAt,
-    )}`,
+    [
+      "asked",
+      question.askedBy === "" ? "" : `by ${question.askedBy}`,
+      asked === undefined ? "" : agoDay(asked),
+    ]
+      .filter(Boolean)
+      .join(" "),
     projectName(view, question.projectId),
   ]
     .filter(Boolean)
     .join(" · ")}`;
+}
+
+// Who is working on a question, each name a small tag.
+function peopleTags(question: SriQuestion): Html {
+  return question.people.length === 0
+    ? none
+    : html`<span class="sri-people" aria-label="Working on it"
+        >${join(
+          question.people.map(
+            (name) => html`<span class="sri-person">${name}</span>`,
+          ),
+        )}</span
+      >`;
 }
 
 export function choices(
@@ -1120,7 +1351,7 @@ function questionItem(view: View, question: SriQuestion): Html {
       <span class="sri-question-text">${question.text}</span>
       <span class="sri-entry-meta">
         <span class="sri-row-meta">${questionMeta(view, question)}</span>
-        ${verdictPill(latest)}
+        ${peopleTags(question)} ${verdictPill(latest)}
       </span>
     </summary>
     <div class="sri-question-body">
@@ -1144,12 +1375,97 @@ function questionItem(view: View, question: SriQuestion): Html {
   </details>`;
 }
 
+// Everyone who works on some question, in the order of the alphabet.
+function questionPeople(library: SriLibrary): string[] {
+  return [
+    ...new Set(library.questions.flatMap((item) => item.people)),
+  ].toSorted((a, b) => a.localeCompare(b));
+}
+
+// What the list of questions is narrowed to, without what is no longer
+// there to choose: a project since deleted, a name on no question now.
+function narrowing(view: View): {
+  inProjects: ReadonlySet<string>;
+  ofPeople: ReadonlySet<string>;
+} {
+  const names = new Set(questionPeople(view.library));
+  return {
+    inProjects: new Set(
+      [...view.inProjects].filter(
+        (id) =>
+          id === "none" || view.library.projects.some((item) => item.id === id),
+      ),
+    ),
+    ofPeople: names.intersection(view.ofPeople),
+  };
+}
+
+// The questions in the chosen projects that the chosen people work on.
+export function narrowed(view: View): SriQuestion[] {
+  const {inProjects, ofPeople} = narrowing(view);
+  return view.library.questions.filter(
+    (item) =>
+      (inProjects.size === 0 || inProjects.has(item.projectId ?? "none")) &&
+      (ofPeople.size === 0 || item.people.some((name) => ofPeople.has(name))),
+  );
+}
+
+// The project the list is narrowed to, if it is exactly one: a question
+// posed there is posed in that project.
+export function soleProject(view: View): SriProject | undefined {
+  const {inProjects} = narrowing(view);
+  const [id] = inProjects;
+  return inProjects.size === 1
+    ? view.library.projects.find((item) => item.id === id)
+    : undefined;
+}
+
+// A row of choices that narrow a list, any number of them at once: "All",
+// then one for each, with how many it holds.
+function chips(
+  label: string,
+  act: string,
+  chosen: ReadonlySet<string>,
+  items: Array<{id: string; name: string; count: number}>,
+): Html {
+  return html`<div class="sri-narrow" role="group" aria-label="${label}">
+    <span class="sri-narrow-label">${label}</span>
+    <button
+      class="sri-chip"
+      data-act="${act}"
+      data-id=""
+      aria-pressed="${chosen.size === 0}"
+    >
+      All
+    </button>
+    ${join(
+      items.map(
+        (item) =>
+          html`<button
+            class="sri-chip"
+            data-act="${act}"
+            data-id="${item.id}"
+            aria-pressed="${chosen.has(item.id)}"
+          >
+            ${item.name}
+            <span class="sri-segment-count">${item.count}</span>
+          </button>`,
+      ),
+    )}
+  </div>`;
+}
+
 // Questions and their answers in one list. A question says where it stands
 // and, once answered, by whom and with what verdict; its page has the
 // answers in full. Among the answered, counts by verdict also filter, in
 // the manner of Iliad's question list.
 function questionsPanel(view: View): Html {
-  const {questions} = view.library;
+  const everyQuestion = view.library.questions;
+  const {projects} = view.library;
+  const {inProjects, ofPeople} = narrowing(view);
+  const questions = narrowed(view);
+  const names = questionPeople(view.library);
+  const only = soleProject(view);
   const counts: Record<Filter, number> = {
     all: questions.length,
     open: 0,
@@ -1170,7 +1486,10 @@ function questionsPanel(view: View): Html {
     )
     .toReversed();
   const empty: Record<Filter, string> = {
-    all: "No questions yet. Pose one above: a short title now, its statement and the Zulip threads it came out of with Edit.",
+    all:
+      everyQuestion.length === 0
+        ? "No questions yet. Pose one above: a short title now, its statement and the Zulip threads it came out of with Edit."
+        : "No question is in the projects and of the people chosen above.",
     open:
       questions.length === 0
         ? "No questions yet."
@@ -1209,7 +1528,44 @@ function questionsPanel(view: View): Html {
         </div>
       </div>
     </div>
-    ${askForm("Pose a question")}
+    ${askForm(
+      only ? `Pose a question in ${only.title}` : "Pose a question",
+      "ask-questions",
+    )}
+    ${
+      projects.length === 0
+        ? none
+        : chips("Projects", "in-project", inProjects, [
+            ...projects.map((project) => ({
+              id: project.id,
+              name: project.title,
+              count: everyQuestion.filter(
+                (item) => item.projectId === project.id,
+              ).length,
+            })),
+            {
+              id: "none",
+              name: "No project",
+              count: everyQuestion.filter((item) => item.projectId === null)
+                .length,
+            },
+          ])
+    }
+    ${
+      names.length === 0
+        ? none
+        : chips(
+            "People",
+            "of-person",
+            ofPeople,
+            names.map((name) => ({
+              id: name,
+              name,
+              count: everyQuestion.filter((item) => item.people.includes(name))
+                .length,
+            })),
+          )
+    }
     ${
       view.filter === "answered" && answered.length > 0
         ? html`<div
@@ -1318,6 +1674,53 @@ function questionPanel(view: View): Html {
             >`,
           )
     }
+    ${block(
+      "Working on it",
+      html`<div class="sri-people sri-people-edit">
+        ${join(
+          question.people.map(
+            (name) =>
+              html`<span class="sri-person"
+                >${name}<button
+                  class="sri-person-drop"
+                  data-act="drop-person"
+                  data-id="${name}"
+                  aria-label="Take ${name} off this question"
+                  title="Take off this question"
+                >
+                  ×
+                </button></span
+              >`,
+          ),
+        )}
+        <form class="sri-inline-form sri-person-form" data-form="add-person">
+          <input
+            class="sri-input sri-person-input"
+            name="text"
+            maxlength="120"
+            list="sri-people-known"
+            placeholder="${
+              question.people.length === 0
+                ? "Nobody yet. Add a name"
+                : "Add a name"
+            }"
+            aria-label="Someone working on this question"
+            data-draft="person-${question.id}"
+            autocomplete="off"
+            required
+          />
+          <button class="sri-button sri-small">Add</button>
+        </form>
+        <datalist id="sri-people-known">
+          ${join(
+            view.people
+              .filter((name) => !question.people.includes(name))
+              .map((name) => html`<option value="${name}"></option>`),
+          )}
+        </datalist>
+      </div>`,
+    )}
+    ${block("Meetings", questionMeetings(view, question))}
     ${join(answers.map((answer) => answerCard(view, answer)))}
     <div class="sri-form-row sri-detail-foot">
       <button class="sri-link" data-act="write-answer" data-id="${question.id}">
@@ -1333,6 +1736,543 @@ function questionPanel(view: View): Html {
             >
               Mark as not sent
             </button>`
+      }
+    </div>
+  `;
+}
+
+// --------------------------------------------------------- planned meetings
+
+// When a planned meeting is: its day and time, or that it has none yet.
+function planWhen(plan: SriPlan): string {
+  if (plan.date === null) {
+    return "No day yet";
+  }
+
+  return plan.time === null
+    ? fullDay(plan.date)
+    : `${fullDay(plan.date)}, ${plan.time}`;
+}
+
+// A planned meeting in a list: when it is, its name, and what it is about.
+function planRow(view: View, plan: SriPlan, project = false): Html {
+  const people = planPeople(view.library, plan).length;
+  return html`<li class="sri-row">
+    <button class="sri-row-main" data-act="show-plan" data-id="${plan.id}">
+      <span class="sri-row-title">${plan.title}</span>
+      <span class="sri-row-meta"
+        >${[
+          plan.held ? `Held ${planWhen(plan)}` : planWhen(plan),
+          project ? projectName(view, plan.projectId) : undefined,
+          plural(plan.items.length, "question"),
+          plural(people, "person", "people"),
+        ]
+          .filter(Boolean)
+          .join(" · ")}</span
+      >
+    </button>
+  </li>`;
+}
+
+// Planned meetings, those still to be held first and the nearest of them
+// first, then those held, the latest first.
+function planRows(
+  view: View,
+  plans: SriPlan[],
+  empty: string,
+  project = false,
+): Html {
+  const byDay = (a: SriPlan, b: SriPlan): number =>
+    (a.date ?? "9999").localeCompare(b.date ?? "9999") ||
+    (a.time ?? "").localeCompare(b.time ?? "");
+  const ordered = [
+    ...plans.filter((plan) => !plan.held).toSorted(byDay),
+    ...plans
+      .filter((plan) => plan.held)
+      .toSorted(byDay)
+      .toReversed(),
+  ];
+  return ordered.length === 0
+    ? html`<p class="sri-row-meta sri-plans-none">${empty}</p>`
+    : html`<ul class="sri-rows sri-plans">
+        ${join(ordered.map((plan) => planRow(view, plan, project)))}
+      </ul>`;
+}
+
+// On the Meetings page: what is planned, across the projects, above the
+// meetings that were held and have a transcript.
+function plannedSection(view: View): Html {
+  return html`<section class="sri-section sri-planned">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">Planned</h2>
+      <button class="sri-link" data-act="new-plan">New meeting</button>
+    </div>
+    ${planRows(
+      view,
+      view.library.plans.filter((plan) => !plan.held),
+      "No meeting is planned. A meeting is planned in a project, about its questions: from here, from the project or from a question.",
+      true,
+    )}
+  </section>`;
+}
+
+// On a question's page: when the next meeting about it is and when the
+// last one was held, and the way to plan one.
+function questionMeetings(view: View, question: SriQuestion): Html {
+  const {next, last} = questionPlans(view.library, question.id);
+  const line = (label: string, plan: SriPlan): Html =>
+    html`<span class="sri-plan-line"
+      >${label}
+      <button class="sri-link" data-act="show-plan" data-id="${plan.id}">
+        ${plan.title}</button
+      ><span class="sri-row-meta">${planWhen(plan)}</span></span
+    >`;
+  return html`<div class="sri-question-meetings">
+    ${next ? line("Next:", next) : none}
+    ${last ? line("Last held:", last) : none}
+    ${
+      !next && !last
+        ? html`<span class="sri-row-meta"
+            >No meeting about this question yet.</span
+          >`
+        : none
+    }
+    ${
+      question.projectId === null
+        ? html`<span class="sri-row-meta"
+            >A meeting is planned in a project: give this question a project
+            with Edit, and one can be planned about it.</span
+          >`
+        : html`<button
+            class="sri-button sri-small"
+            data-act="plan-meeting"
+            data-id="${question.id}"
+          >
+            Plan a meeting
+          </button>`
+    }
+  </div>`;
+}
+
+// A box of a planned meeting that is typed into where it stands and kept
+// when it is left. Its text is put in after the markup (see render).
+function planBox(
+  label: string,
+  field: string,
+  questionId: string,
+  rows = 2,
+): Html {
+  return html`<label class="sri-field sri-plan-field"
+    >${label}
+    <textarea
+      class="sri-textarea"
+      rows="${rows}"
+      maxlength="${field === "outcome" ? 5000 : 2000}"
+      data-change="plan-item"
+      data-field="${field}"
+      data-id="${questionId}"
+    ></textarea>
+  </label>`;
+}
+
+// A planned meeting and Google Calendar: who would be invited and the way
+// to put it there, or the event it is, with the ways to bring that up to
+// date and to cancel it.
+function planCalendar(view: View, plan: SriPlan): Html {
+  const {invited, unlinked} = planInvited(view.library, plan);
+  const names = (people: SriPerson[]): string =>
+    people.map((one) => one.name).join(", ");
+  const who = html`${
+    invited.length === 0
+      ? "Nobody in this meeting has a Google account linked, so nobody is invited."
+      : `Invited: ${names(invited)}.`
+  }
+  ${
+    unlinked.length === 0
+      ? ""
+      : `Not invited, because no Google account is linked to them: ${names(
+          unlinked,
+        )}. Link one on the project's page, under People.`
+  }`;
+  const {event} = plan;
+  // An event is in the calendar of whoever put it there, and theirs alone
+  // to change.
+  const organizer = view.library.people.find((one) => one.id === event?.by);
+  if (event !== null && organizer && organizer.id !== view.library.me) {
+    return html`<section class="sri-section sri-plan-calendar">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Google Calendar</h2>
+      </div>
+      <p class="sri-row-meta">
+        In the Google Calendar of ${organizer.name}, who sent the invitations
+        ${ago(event.sentAt)} and is the one who can change or cancel the event.
+        ${event.url === "" ? none : reference(event.url)}
+        ${event.meet === "" ? none : reference(event.meet)}
+      </p>
+    </section>`;
+  }
+
+  const addresses = invited.map((one) => one.google);
+  const changed =
+    event !== null &&
+    (event.invited.length !== addresses.length ||
+      addresses.some((address) => !event.invited.includes(address)));
+  return html`<section class="sri-section sri-plan-calendar">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">Google Calendar</h2>
+    </div>
+    ${
+      event === null
+        ? html`<p class="sri-row-meta">
+              Not in the calendar. Putting it there makes an event with a Meet
+              link in your Google Calendar, and Google invites the people.
+              ${who}
+            </p>
+            <div class="sri-form-row">
+              <button
+                class="sri-button sri-primary"
+                data-act="plan-event"
+                data-id="${plan.id}"
+                ${view.planBusy ? html`disabled` : none}
+              >
+                ${
+                  view.planBusy
+                    ? "Asking Google…"
+                    : "Put in Google Calendar and invite"
+                }
+              </button>
+              ${
+                plan.date === null || plan.time === null
+                  ? html`<span class="sri-row-meta"
+                      >It needs a day and a time first.</span
+                    >`
+                  : none
+              }
+            </div>`
+        : html`<p class="sri-row-meta">
+              In your Google Calendar, last sent ${ago(event.sentAt)}.
+              ${event.url === "" ? none : reference(event.url)}
+              ${event.meet === "" ? none : reference(event.meet)}
+            </p>
+            <p class="sri-row-meta">
+              ${who}
+              ${
+                changed
+                  ? "Who is invited has changed since it was sent: update the invitation."
+                  : ""
+              }
+              Changes made here reach the calendar when you update the
+              invitation, and Google then tells those invited.
+            </p>
+            <div class="sri-form-row">
+              <button
+                class="sri-button"
+                data-act="plan-event"
+                data-id="${plan.id}"
+                ${view.planBusy ? html`disabled` : none}
+              >
+                ${view.planBusy ? "Asking Google…" : "Update the invitation"}
+              </button>
+              <button
+                class="sri-button sri-danger"
+                data-act="plan-event-cancel"
+                data-id="${plan.id}"
+                data-confirm="Really cancel?"
+                ${view.planBusy ? html`disabled` : none}
+              >
+                Cancel the event
+              </button>
+            </div>`
+    }
+  </section>`;
+}
+
+// A planned meeting on a page of its own: when it is, the questions it is
+// about, each with what the meeting is to reach on it, and who is in it.
+function planPanel(view: View): Html {
+  const plan = view.library.plans.find((item) => item.id === view.planId);
+  if (!plan) {
+    return meetingsPanel(view);
+  }
+
+  const {library} = view;
+  const project = library.projects.find((item) => item.id === plan.projectId);
+  const people = planPeople(library, plan);
+  const inIt = new Set(people.map((one) => one.person.id));
+  const members = new Set(project?.members.map((one) => one.personId));
+  // Whoever is in the project or in the meeting can own a goal.
+  const candidates = library.people.filter(
+    (one) => members.has(one.id) || inIt.has(one.id),
+  );
+  const onIt = new Set(plan.items.map((item) => item.questionId));
+  const more = library.questions.filter(
+    (question) =>
+      question.projectId === plan.projectId && !onIt.has(question.id),
+  );
+  return html`
+    <button class="sri-back" data-act="back">‹ Back</button>
+    <div class="sri-head">
+      <div class="sri-head-text">
+        <h1 class="sri-title">${plan.title}</h1>
+        <p class="sri-lede">
+          ${plan.held ? "Held" : "Planned"} ·
+          ${planWhen(plan)}${
+            plan.date !== null && plan.time !== null
+              ? `, ${plan.minutes} minutes`
+              : ""
+          }
+          ·
+          <button
+            class="sri-link"
+            data-act="show-project"
+            data-id="${plan.projectId}"
+          >
+            ${project?.title ?? "Project"}
+          </button>
+        </p>
+      </div>
+      <div class="sri-head-actions">
+        <button class="sri-button" data-act="edit-plan" data-id="${plan.id}">
+          ${plan.date === null ? "Set the day" : "Edit"}
+        </button>
+        <button
+          class="sri-button sri-danger"
+          data-act="delete-plan"
+          data-id="${plan.id}"
+          data-confirm="Really delete?"
+        >
+          Delete
+        </button>
+      </div>
+    </div>
+    <section class="sri-section sri-section-first">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Questions</h2>
+        <span class="sri-count">${plan.items.length}</span>
+      </div>
+      ${
+        plan.items.length === 0
+          ? html`<p class="sri-empty">
+              This meeting is about no question yet. Add the questions of
+              ${project?.title ?? "its project"} it is to discuss.
+            </p>`
+          : none
+      }
+      ${join(
+        plan.items.map((item) => {
+          const question = library.questions.find(
+            (one) => one.id === item.questionId,
+          );
+          return html`<section class="sri-block sri-plan-item">
+            <h3 class="sri-block-label sri-plan-item-head">
+              <button
+                class="sri-link"
+                data-act="show-question"
+                data-id="${item.questionId}"
+              >
+                ${question?.text ?? "Question"}
+              </button>
+              <button
+                class="sri-link sri-danger"
+                data-act="plan-drop-question"
+                data-id="${item.questionId}"
+                aria-label="Take this question off the meeting"
+                title="Take off this meeting"
+              >
+                ×
+              </button>
+            </h3>
+            <div class="sri-block-body sri-plan-fields">
+              ${planBox(
+                "Goal: what the meeting is to reach on it",
+                "goal",
+                item.questionId,
+              )}
+              <label class="sri-field sri-plan-field"
+                >Who owns that goal
+                <select
+                  class="sri-select"
+                  data-change="plan-owner"
+                  data-id="${item.questionId}"
+                >
+                  <option value="">Nobody yet</option>
+                  ${join(
+                    candidates.map(
+                      (one) =>
+                        html`<option
+                          value="${one.id}"
+                          ${one.id === item.ownerId ? html`selected` : none}
+                        >
+                          ${one.name}
+                        </option>`,
+                    ),
+                  )}
+                </select>
+              </label>
+              ${planBox("What counts as success", "success", item.questionId)}
+              ${planBox("What we are going to try", "toTry", item.questionId)}
+              ${planBox("What we have tried already", "tried", item.questionId)}
+              ${
+                plan.held
+                  ? planBox(
+                      "What was agreed, and what happens next",
+                      "outcome",
+                      item.questionId,
+                      3,
+                    )
+                  : none
+              }
+            </div>
+          </section>`;
+        }),
+      )}
+      ${
+        more.length === 0
+          ? none
+          : html`<div class="sri-form-row">
+              <select
+                class="sri-select sri-plan-add"
+                data-change="plan-add-question"
+                aria-label="Add a question of this project to the meeting"
+              >
+                <option value="">Add a question of this project…</option>
+                ${join(
+                  more.map(
+                    (question) =>
+                      html`<option value="${question.id}">
+                        ${question.text}
+                      </option>`,
+                  ),
+                )}
+              </select>
+            </div>`
+      }
+    </section>
+    <section class="sri-section">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">People</h2>
+        <span class="sri-count">${people.length}</span>
+      </div>
+      ${
+        people.length === 0
+          ? html`<p class="sri-empty">
+              Nobody is in this meeting yet. Whoever owns a goal is in it; add
+              anyone else by name.
+            </p>`
+          : html`<ul class="sri-rows sri-members">
+              ${join(
+                people.map(
+                  ({person, role, owns, added}) =>
+                    html`<li class="sri-row sri-member">
+                      <span class="sri-row-title sri-member-name"
+                        >${person.name}${
+                          person.id === library.me ? " (you)" : ""
+                        }
+                        <span class="sri-row-meta"
+                          >${[
+                            owns ? "owns a goal" : "",
+                            person.google === ""
+                              ? "no Google account linked"
+                              : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}</span
+                        ></span
+                      >
+                      <input
+                        class="sri-input sri-plan-role"
+                        maxlength="40"
+                        list="sri-plan-roles"
+                        data-change="plan-role"
+                        data-id="${person.id}"
+                        value="${role}"
+                        placeholder="Role, if any"
+                        aria-label="What ${person.name} is in this meeting as"
+                      />
+                      ${
+                        added
+                          ? html`<button
+                              class="sri-link sri-danger"
+                              data-act="plan-drop-person"
+                              data-id="${person.id}"
+                              aria-label="Take ${person.name} out of this meeting"
+                              title="${
+                                owns
+                                  ? "Take the role away; as owner of a goal they stay in the meeting"
+                                  : "Take out of this meeting"
+                              }"
+                            >
+                              ×
+                            </button>`
+                          : html`<span class="sri-member-fixed"></span>`
+                      }
+                    </li>`,
+                ),
+              )}
+            </ul>`
+      }
+      <form class="sri-inline-form" data-form="plan-person">
+        <input
+          class="sri-input sri-plan-person-input"
+          name="text"
+          maxlength="120"
+          list="sri-plan-directory"
+          placeholder="Add someone by name"
+          aria-label="Someone to add to this meeting"
+          data-draft="plan-person-${plan.id}"
+          autocomplete="off"
+          required
+        />
+        <button class="sri-button">Add</button>
+      </form>
+      <datalist id="sri-plan-directory">
+        ${join(
+          [
+            ...library.people.filter((one) => members.has(one.id)),
+            ...library.people.filter((one) => !members.has(one.id)),
+          ]
+            .filter((one) => !inIt.has(one.id))
+            .map((one) => html`<option value="${one.name}"></option>`),
+        )}
+      </datalist>
+      <datalist id="sri-plan-roles">
+        ${join(sriPlanRoles.map((role) => html`<option value="${role}"></option>`))}
+      </datalist>
+    </section>
+    ${planCalendar(view, plan)}
+    <div class="sri-form-row sri-detail-foot sri-plan-foot">
+      <button
+        class="sri-button"
+        data-act="${plan.held ? "plan-unheld" : "plan-held"}"
+        data-id="${plan.id}"
+      >
+        ${plan.held ? "Not held after all" : "Mark as held"}
+      </button>
+      ${
+        plan.thread === ""
+          ? html`<button
+              class="sri-button"
+              data-act="plan-post"
+              data-id="${plan.id}"
+              title="${
+                project?.channel === ""
+                  ? "Give the project its Zulip channel first, with Edit on its page"
+                  : "Posts this meeting, as it stands here, as a new thread in the project's Zulip channel, under your name"
+              }"
+            >
+              Post as a thread in the project's Zulip channel
+            </button>`
+          : html`<span class="sri-plan-thread"
+                >Its thread: ${reference(plan.thread)}</span
+              >
+              <button
+                class="sri-link"
+                data-act="plan-post"
+                data-id="${plan.id}"
+                title="Posts this meeting as it stands now into the same thread"
+              >
+                Post it again as it stands now
+              </button>`
       }
     </div>
   `;
@@ -1679,8 +2619,9 @@ function meetingsSteps(view: View, inbox: Inbox): Html {
         "connected",
         html`<p class="sri-setup-what">
             Google opens in your browser to sign in. The app may then read your
-            Meet transcripts, and make files in your Drive only when you save
-            notes there.
+            Meet transcripts, make files in your Drive only when you save notes
+            there, and put the meetings you plan here in your calendar, change
+            them there and invite people to them.
           </p>
           <div class="sri-setup-actions">
             <button
@@ -1916,7 +2857,7 @@ function meetingHits(view: View, meetings: SriMeeting[], query: string): Html {
 function meetingsPanel(view: View): Html {
   const inbox = view.meetings;
   if (inbox?.state !== "ready") {
-    return meetingsSetup(inbox);
+    return html`${meetingsSetup(inbox)}${plannedSection(view)}`;
   }
 
   const ready = meetingsSetUp(inbox.connected, inbox.setup);
@@ -1958,7 +2899,7 @@ function meetingsPanel(view: View): Html {
         </div>
       </div>
     </div>
-    ${ready ? none : meetingsSteps(view, inbox)}
+    ${plannedSection(view)} ${ready ? none : meetingsSteps(view, inbox)}
     ${
       query === ""
         ? shown.length === 0
@@ -3283,6 +4224,7 @@ export const panels = {
   project: projectPanel,
   questions: questionsPanel,
   question: questionPanel,
+  plan: planPanel,
   artifact: artifactPanel,
   reading: readingPanel,
   events: eventsPanel,

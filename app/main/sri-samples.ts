@@ -13,7 +13,7 @@ type Sample = {
 };
 
 // Raised when the samples gain something a library seeded earlier lacks.
-export const sampleRound = 2;
+export const sampleRound = 3;
 
 export const sriSamples: Sample[] = [
   {

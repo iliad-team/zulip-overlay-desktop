@@ -5,15 +5,27 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  answeredDay,
   artifactsOf,
+  askedDay,
   eventText,
   eventWhen,
+  knownPeople,
   linksIn,
   parseThreads,
+  personNamed,
+  planMarkdown,
+  planPeople,
+  planTimes,
+  questionPlans,
   splitAtLinks,
   sprintStatus,
   threadLabel,
+  toDay,
   upcomingEvents,
+  zulipChannel,
+  zulipTopic,
+  zulipTopicLink,
 } from "../app/common/sri.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 
@@ -819,7 +831,21 @@ test("sample questions and their answers are added once", async (t) => {
     "Saddle to saddle TTN",
   );
   t.assert.match(seeded.answers[2].summary, /^Covered: .+\nMethod: /v);
-  t.assert.strictEqual(seeded.sampleRound, 2);
+  t.assert.strictEqual(seeded.sampleRound, 3);
+  // They are examples: nobody knows when they were asked or answered, so
+  // they name no day.
+  t.assert.deepStrictEqual(
+    seeded.questions.map((question) => [question.sample, askedDay(question)]),
+    [
+      [true, undefined],
+      [true, undefined],
+      [true, undefined],
+    ],
+  );
+  t.assert.strictEqual(
+    answeredDay(seeded.answers[0], seeded.questions[0]),
+    undefined,
+  );
 
   // A library seeded before answers had key points is given them, once,
   // and only where none have been written since.
@@ -831,12 +857,528 @@ test("sample questions and their answers are added once", async (t) => {
     path.join(store.directory, "library.json"),
     JSON.stringify(older),
   );
+  // One seeded when the examples were stamped with the day of seeding, as
+  // if asked and answered then, has them marked as examples; a question of
+  // the person's own is left as it is.
+  for (const question of older.questions) {
+    question.sample = false;
+  }
+
+  older.questions.push({
+    ...older.questions[0],
+    id: crypto.randomUUID(),
+    text: "A question of my own",
+  });
+  await fs.writeFile(
+    path.join(store.directory, "library.json"),
+    JSON.stringify(older),
+  );
   const upgraded = store.seedSamples();
   t.assert.match(upgraded.answers[0].summary, /^Covered: /v);
   t.assert.strictEqual(upgraded.answers[1].summary, "Mine: kept.");
-  t.assert.strictEqual(upgraded.questions.length, 3);
+  t.assert.strictEqual(upgraded.questions.length, 4);
+  t.assert.deepStrictEqual(
+    upgraded.questions.map((question) => question.sample),
+    [true, true, true, false],
+  );
+  t.assert.strictEqual(
+    askedDay(upgraded.questions[3]),
+    toDay(new Date(upgraded.questions[3].createdAt)),
+  );
 
   // Deleted samples do not come back.
   store.act({type: "delete-question", id: seeded.questions[0].id});
-  t.assert.strictEqual(store.seedSamples().questions.length, 2);
+  t.assert.strictEqual(store.seedSamples().questions.length, 3);
+});
+
+test("a question names the day it was asked and who is working on it", async (t) => {
+  const {store} = await fixture(t);
+  // Asked some days before it is written down here, as one made from a
+  // Zulip message is.
+  const [question] = store.act({
+    type: "ask",
+    text: "Does the bound hold?",
+    detail: "",
+    projectId: null,
+    askedOn: "2026-11-02",
+  }).questions;
+  t.assert.strictEqual(askedDay(question), "2026-11-02");
+  t.assert.deepStrictEqual(question.people, []);
+
+  // A change that says nothing of the day leaves it; one that names a day
+  // or none changes it.
+  const saved = {
+    type: "save-question",
+    id: question.id,
+    text: question.text,
+    detail: "For every n.",
+    projectId: null,
+    askedBy: "Ada",
+    threads: [],
+  };
+  t.assert.strictEqual(store.act(saved).questions[0].askedOn, "2026-11-02");
+  const today = toDay(new Date());
+  t.assert.strictEqual(
+    askedDay(store.act({...saved, askedOn: null}).questions[0]),
+    today,
+  );
+  t.assert.throws(() => store.act({...saved, askedOn: "last week"}), Error);
+
+  // An answer too may have been given before it is posted here.
+  const answer = {
+    type: "answer",
+    questionId: question.id,
+    text: "It does.",
+    paperId: null,
+    title: "",
+    from: "anthropic",
+    verdict: null,
+    summary: "",
+  };
+  store.act(answer);
+  const [posted, earlier] = store.act({
+    ...answer,
+    answeredOn: "2026-11-20",
+  }).answers;
+  t.assert.strictEqual(answeredDay(posted, question), today);
+  t.assert.strictEqual(answeredDay(earlier, question), "2026-11-20");
+
+  // People are names, each once whatever its case, in the order given.
+  const tagged = store.act({
+    type: "question-people",
+    id: question.id,
+    people: ["Noor", "Ada Park", "noor"],
+  });
+  t.assert.deepStrictEqual(tagged.questions[0].people, ["Noor", "Ada Park"]);
+  t.assert.deepStrictEqual(knownPeople(tagged), ["Ada", "Ada Park", "Noor"]);
+  // Editing the question leaves them alone.
+  t.assert.deepStrictEqual(store.act(saved).questions[0].people, [
+    "Noor",
+    "Ada Park",
+  ]);
+  t.assert.throws(
+    () => store.act({type: "question-people", id: question.id, people: [""]}),
+    Error,
+  );
+  t.assert.deepStrictEqual(
+    store.act({type: "question-people", id: question.id, people: []})
+      .questions[0].people,
+    [],
+  );
+
+  // A library written before any of this still loads.
+  const older = store.read();
+  for (const item of older.questions) {
+    delete item.askedOn;
+    delete item.people;
+    delete item.sample;
+  }
+
+  for (const item of older.answers) {
+    delete item.answeredOn;
+  }
+
+  await fs.writeFile(
+    path.join(store.directory, "library.json"),
+    JSON.stringify(older),
+  );
+  const [read] = store.read().questions;
+  t.assert.deepStrictEqual(
+    [read.askedOn, read.people, read.sample],
+    [null, [], false],
+  );
+  t.assert.strictEqual(store.read().answers[0].answeredOn, null);
+});
+
+test("people are Zulip accounts or names, linked to Google accounts and put in projects", async (t) => {
+  const {store} = await fixture(t);
+  const zulip = {
+    type: "sync-people",
+    me: 11,
+    people: [
+      {zulipId: 11, name: "Ada Park", email: "Ada@iliad.ac"},
+      {zulipId: 12, name: "Noor Haddad", email: "user12@zulip.invalid"},
+    ],
+  };
+  // Before Zulip has said who is who, a project has nobody in it, and
+  // someone added by name is its first owner.
+  const before = store.act({
+    type: "create-project",
+    title: "Early",
+    description: "",
+  });
+  t.assert.deepStrictEqual(before.projects[0].members, []);
+  const [early] = before.projects;
+  const byHand = store.act({
+    type: "add-member",
+    id: early.id,
+    name: "Noor Haddad",
+  });
+  t.assert.deepStrictEqual(
+    byHand.people.map((one) => [one.name, one.zulipId]),
+    [["Noor Haddad", null]],
+  );
+  t.assert.strictEqual(byHand.projects[0].members[0].role, "owner");
+
+  // Zulip's accounts are known by their number. Someone added by hand
+  // under the same name turns out to be that account. An address in the
+  // organization's Google domain is taken to be the Google account.
+  const synced = store.act(zulip);
+  t.assert.deepStrictEqual(
+    synced.people.map((one) => [one.name, one.zulipId, one.google]),
+    [
+      ["Noor Haddad", 12, ""],
+      ["Ada Park", 11, "ada@iliad.ac"],
+    ],
+  );
+  const [noor, ada] = synced.people;
+  t.assert.strictEqual(synced.me, ada.id);
+  t.assert.strictEqual(synced.projects[0].members[0].personId, noor.id);
+  t.assert.strictEqual(personNamed(synced, " ADA park ").id, ada.id);
+
+  // A link is the person's to change, and Zulip's next word leaves it; a
+  // new name follows Zulip's.
+  store.act({type: "link-google", personId: ada.id, google: ""});
+  store.act({type: "link-google", personId: noor.id, google: "Noor@iliad.ac"});
+  t.assert.throws(
+    () => store.act({type: "link-google", personId: noor.id, google: "noor"}),
+    Error,
+  );
+  const again = store.act({
+    ...zulip,
+    people: [{zulipId: 11, name: "Ada Park-Lee", email: "ada@iliad.ac"}],
+  });
+  t.assert.deepStrictEqual(
+    again.people.map((one) => [one.name, one.google]),
+    [
+      ["Noor Haddad", "noor@iliad.ac"],
+      ["Ada Park-Lee", ""],
+    ],
+  );
+
+  // From then on whoever makes a project owns it.
+  const made = store.act({
+    type: "create-project",
+    title: "Later",
+    description: "",
+    channel: "https://alignment-theory.zulipchat.com/#narrow/channel/77-later",
+  }).projects[1];
+  t.assert.deepStrictEqual(made.members, [{personId: ada.id, role: "owner"}]);
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "create-project",
+        title: "No link",
+        description: "",
+        channel: "later",
+      }),
+    Error,
+  );
+  store.act({type: "add-member", id: made.id, name: "noor haddad"});
+  store.act({type: "add-member", id: made.id, name: "Noor Haddad"});
+  store.act({
+    type: "member-role",
+    id: made.id,
+    personId: noor.id,
+    role: "owner",
+  });
+  t.assert.deepStrictEqual(store.read().projects[1].members, [
+    {personId: ada.id, role: "owner"},
+    {personId: noor.id, role: "owner"},
+  ]);
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "member-role",
+        id: early.id,
+        personId: ada.id,
+        role: "owner",
+      }),
+    /Member not found/v,
+  );
+  store.act({type: "drop-member", id: made.id, personId: ada.id});
+  t.assert.deepStrictEqual(store.read().projects[1].members, [
+    {personId: noor.id, role: "owner"},
+  ]);
+  // Saving a project leaves its people and, unless it is named, its channel.
+  const saved = store.act({
+    type: "save-project",
+    id: made.id,
+    title: "Later still",
+    description: "",
+    notes: "",
+    tasks: [],
+  }).projects[1];
+  t.assert.strictEqual(saved.members.length, 1);
+  t.assert.match(saved.channel, /77-later$/v);
+  t.assert.deepStrictEqual(knownPeople(store.read()), [
+    "Ada Park-Lee",
+    "Noor Haddad",
+  ]);
+
+  // A library written before there were people still loads.
+  const older = store.read();
+  delete older.people;
+  delete older.me;
+  for (const project of older.projects) {
+    delete project.members;
+    delete project.channel;
+  }
+
+  await fs.writeFile(
+    path.join(store.directory, "library.json"),
+    JSON.stringify(older),
+  );
+  t.assert.deepStrictEqual(
+    [store.read().people, store.read().me, store.read().projects[0].members],
+    [[], null, []],
+  );
+});
+
+test("a meeting is planned in a project, about its questions, with a goal and an owner for each", async (t) => {
+  const {store} = await fixture(t);
+  store.act({type: "create-project", title: "Probe study", description: ""});
+  store.act({type: "create-project", title: "Elsewhere", description: ""});
+  const [project, elsewhere] = store.read().projects;
+  const ask = (text, projectId) =>
+    store.act({type: "ask", text, detail: "", projectId}).questions.at(-1);
+  const first = ask("Does the probe fail at every width?", project.id);
+  const second = ask("Is seed 3 special?", project.id);
+  const other = ask("A question of another project", elsewhere.id);
+  const loose = ask("A question of no project", null);
+  store.act({type: "add-member", id: project.id, name: "Ada Park"});
+  store.act({type: "add-member", id: project.id, name: "Noor Haddad"});
+  const [ada, noor] = store.read().people;
+
+  // Planned about a question, a meeting is named after it and has it on
+  // its list; it has no day yet.
+  const plan = store
+    .act({type: "plan-meeting", projectId: project.id, questionId: first.id})
+    .plans.at(-1);
+  t.assert.strictEqual(
+    plan.title,
+    "Meeting on Does the probe fail at every width?",
+  );
+  t.assert.deepStrictEqual(
+    [plan.projectId, plan.date, plan.time, plan.minutes, plan.held],
+    [project.id, null, null, 60, false],
+  );
+  t.assert.deepStrictEqual(
+    plan.items.map((item) => item.questionId),
+    [first.id],
+  );
+  const now = () => store.read().plans.find((one) => one.id === plan.id);
+
+  // It is about questions of its own project and no others.
+  for (const stranger of [other, loose]) {
+    t.assert.throws(
+      () =>
+        store.act({
+          type: "plan-question",
+          id: plan.id,
+          questionId: stranger.id,
+          on: true,
+        }),
+      /questions of its own project/v,
+    );
+    t.assert.throws(
+      () =>
+        store.act({
+          type: "plan-meeting",
+          projectId: project.id,
+          questionId: stranger.id,
+        }),
+      /questions of its own project/v,
+    );
+  }
+
+  const add = {type: "plan-question", id: plan.id, questionId: second.id};
+  store.act({...add, on: true});
+  store.act({...add, on: true});
+  t.assert.strictEqual(now().items.length, 2);
+
+  // What it is to reach on a question is said a piece at a time; what is
+  // not named stays.
+  const item = {type: "plan-item", id: plan.id, questionId: first.id};
+  store.act({...item, goal: "Agree on the widths to rerun."});
+  store.act({...item, ownerId: noor.id, success: "A list of three widths."});
+  store.act({...item, toTry: "Width 64.", tried: "Width 16."});
+  t.assert.deepStrictEqual(now().items[0], {
+    questionId: first.id,
+    goal: "Agree on the widths to rerun.",
+    ownerId: noor.id,
+    success: "A list of three widths.",
+    toTry: "Width 64.",
+    tried: "Width 16.",
+    outcome: "",
+  });
+  t.assert.throws(
+    () => store.act({...item, questionId: other.id, goal: "No."}),
+    /not on this meeting/v,
+  );
+  t.assert.throws(
+    () => store.act({...item, ownerId: crypto.randomUUID()}),
+    /Person not found/v,
+  );
+
+  // Whoever owns a goal is in the meeting; others are put in by name and
+  // may have a role, as may an owner.
+  const who = () =>
+    planPeople(store.read(), now()).map((one) => [
+      one.person.name,
+      one.role,
+      one.owns,
+      one.added,
+    ]);
+  t.assert.deepStrictEqual(who(), [["Noor Haddad", "", true, false]]);
+  store.act({type: "plan-person", id: plan.id, name: "ada park"});
+  store.act({type: "plan-person", id: plan.id, name: "Sam Visitor"});
+  store.act({
+    type: "plan-role",
+    id: plan.id,
+    personId: ada.id,
+    role: " Moderator ",
+  });
+  store.act({type: "plan-role", id: plan.id, personId: noor.id, role: "Lead"});
+  t.assert.deepStrictEqual(who(), [
+    ["Ada Park", "Moderator", false, true],
+    ["Sam Visitor", "", false, true],
+    ["Noor Haddad", "Lead", true, true],
+  ]);
+  const sam = store.read().people.at(-1);
+  store.act({type: "plan-drop-person", id: plan.id, personId: sam.id});
+  store.act({type: "plan-drop-person", id: plan.id, personId: noor.id});
+  t.assert.deepStrictEqual(who(), [
+    ["Ada Park", "Moderator", false, true],
+    ["Noor Haddad", "", true, false],
+  ]);
+
+  // Its day and time, and what a question says of its meetings: the next
+  // one to be held, and once it is held the last one.
+  store.act({
+    type: "save-plan",
+    id: plan.id,
+    title: "Widths",
+    date: "2027-01-12",
+    time: "15:30",
+    minutes: 45,
+  });
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "save-plan",
+        id: plan.id,
+        title: "Widths",
+        date: "2027-01-12",
+        time: "25:00",
+        minutes: 45,
+      }),
+    Error,
+  );
+  const times = planTimes(now());
+  t.assert.strictEqual(
+    times.start.getHours() * 60 + times.start.getMinutes(),
+    930,
+  );
+  t.assert.strictEqual(times.end - times.start, 45 * 60_000);
+  const later = store
+    .act({type: "plan-meeting", projectId: project.id, questionId: first.id})
+    .plans.at(-1);
+  t.assert.deepStrictEqual(
+    [
+      questionPlans(store.read(), first.id).next.id,
+      questionPlans(store.read(), first.id).last,
+      questionPlans(store.read(), second.id).all.length,
+      questionPlans(store.read(), other.id).next,
+    ],
+    [plan.id, undefined, 1, undefined],
+  );
+  store.act({type: "plan-held", id: plan.id, held: true});
+  store.act({...item, outcome: "Rerun 32, 64 and 128. Noor by Friday."});
+  t.assert.deepStrictEqual(
+    [
+      questionPlans(store.read(), first.id).next.id,
+      questionPlans(store.read(), first.id).last.id,
+    ],
+    [later.id, plan.id],
+  );
+
+  // As text for its thread in Zulip.
+  t.assert.strictEqual(
+    planMarkdown(store.read(), now()),
+    [
+      "**Held:** 2027-01-12 15:30, 45 minutes",
+      "**People:** Ada Park (Moderator), Noor Haddad",
+      "",
+      "**1. Does the probe fail at every width?**",
+      "- **Goal:** Agree on the widths to rerun.",
+      "- **Owner:** Noor Haddad",
+      "- **Success:** A list of three widths.",
+      "- **To try:** Width 64.",
+      "- **Tried already:** Width 16.",
+      "- **Agreed:** Rerun 32, 64 and 128. Noor by Friday.",
+      "",
+      "**2. Is seed 3 special?**",
+    ].join("\n"),
+  );
+  store.act({
+    type: "plan-thread",
+    id: plan.id,
+    thread:
+      "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study/topic/2027-01-12.20Widths/near/5",
+  });
+  t.assert.strictEqual(zulipTopic(now().thread), "2027-01-12 Widths");
+
+  // A question filed elsewhere or deleted is off the meeting; a project
+  // that is deleted takes its meetings with it.
+  store.act({
+    type: "save-question",
+    id: second.id,
+    text: second.text,
+    detail: "",
+    projectId: elsewhere.id,
+    askedBy: "",
+    threads: [],
+  });
+  t.assert.deepStrictEqual(
+    now().items.map((one) => one.questionId),
+    [first.id],
+  );
+  store.act({type: "delete-question", id: first.id});
+  t.assert.deepStrictEqual(now().items, []);
+  store.act({type: "delete-plan", id: later.id});
+  t.assert.strictEqual(store.read().plans.length, 1);
+  store.act({type: "delete-project", id: project.id});
+  t.assert.deepStrictEqual(store.read().plans, []);
+});
+
+test("a link to a Zulip channel is taken apart and made into links to its topics", (t) => {
+  const channel = zulipChannel(
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study",
+  );
+  t.assert.deepStrictEqual(channel, {
+    origin: "https://alignment-theory.zulipchat.com",
+    id: 77,
+    slug: "-probe-study",
+  });
+  const link = zulipTopicLink(channel, "2027-01-12 Widths (v2.1)?", 5);
+  t.assert.strictEqual(
+    link,
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study/topic/2027-01-12.20Widths.20(v2.2E1).3F/near/5",
+  );
+  t.assert.strictEqual(zulipTopic(link), "2027-01-12 Widths (v2.1)?");
+  t.assert.strictEqual(
+    threadLabel(link),
+    "probe study › 2027-01-12 Widths (v2.1)?",
+  );
+  t.assert.strictEqual(
+    zulipChannel("https://example.org/#narrow/stream/9/topic/x").id,
+    9,
+  );
+  t.assert.strictEqual(
+    zulipChannel("https://example.org/#narrow/dm/9"),
+    undefined,
+  );
+  t.assert.strictEqual(zulipChannel("not a link"), undefined);
+  t.assert.strictEqual(zulipTopic(""), undefined);
 });

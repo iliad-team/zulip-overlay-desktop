@@ -3401,6 +3401,18 @@
     };
   }
 
+  // The calendar day, here, of a time Zulip gives in seconds; null if it
+  // gives none.
+  function localDay(seconds) {
+    const date = new Date(Number(seconds) * 1000);
+    if (!Number.isFinite(date.getTime()) || Number(seconds) <= 0) {
+      return null;
+    }
+
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+
   // Hands a message to the app's SRI side as a question to look over: at
   // once in the message's own words, and again in Muse's wording if Muse
   // can be asked and answers. Nothing is added to SRI by this; the person
@@ -3424,6 +3436,7 @@
       detail: source.slice(0, 5000),
       thread: `${location.origin}/${topicHash(message.stream_id, message.subject)}/near/${id}`,
       askedBy: String(message.sender_full_name ?? "").slice(0, 120),
+      askedOn: localDay(message.timestamp),
     };
     const ask =
       state.muse !== undefined &&

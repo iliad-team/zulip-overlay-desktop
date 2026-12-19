@@ -1250,6 +1250,170 @@ body {
   font-weight: 650;
 }
 
+/* Choices that narrow the list of questions: by project, by person. */
+.sri-narrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.sri-chip {
+  padding: 1px 12px;
+  border: 1px solid transparent;
+  border-radius: 99px;
+  background: var(--sri-hover);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sri-chip[aria-pressed="true"] {
+  border-color: currentcolor;
+  font-weight: 650;
+}
+
+.sri-narrow-label {
+  min-width: 62px;
+  color: var(--sri-muted);
+  font-size: 12px;
+}
+
+/* That a project is shared with the people in it. */
+.sri-share-mark {
+  padding: 0 8px;
+  border: 1px solid var(--sri-accent);
+  border-radius: 99px;
+  color: var(--sri-accent);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+/* Who is in a project: a name, what they are in it, and the Google account
+   linked to them. */
+.sri-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.sri-member-name {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.sri-member-role {
+  flex: none;
+  width: 110px;
+}
+
+.sri-member-google {
+  flex: none;
+  width: 260px;
+}
+
+.sri-member-google[aria-invalid="true"] {
+  border-color: var(--sri-danger);
+}
+
+.sri-members-note {
+  margin-top: 2px;
+}
+
+/* A planned meeting: each of its questions a block of boxes typed into
+   where they stand. */
+.sri-plan-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.sri-plan-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  max-width: none;
+}
+
+.sri-plan-field {
+  margin: 0;
+}
+
+.sri-plan-add {
+  width: auto;
+  max-width: 100%;
+}
+
+.sri-plan-role {
+  flex: none;
+  width: 180px;
+}
+
+.sri-member-fixed {
+  flex: none;
+  width: 12px;
+}
+
+.sri-question-meetings,
+.sri-plan-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.sri-question-meetings {
+  gap: 6px 18px;
+}
+
+/* Who is working on a question: each name a small tag. */
+.sri-people {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.sri-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 9px;
+  border: 1px solid var(--sri-line-strong);
+  border-radius: 99px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.sri-person-drop {
+  margin-right: -5px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--sri-muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.sri-person-drop:hover {
+  color: var(--sri-danger);
+}
+
+.sri-person-form {
+  margin: 0;
+}
+
+.sri-person-input {
+  width: 200px;
+  height: 24px;
+  font-size: 12px;
+}
+
 .sri-entry-meta {
   display: flex;
   flex-wrap: wrap;
