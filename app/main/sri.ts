@@ -23,6 +23,7 @@ import {
   sriBriefSchema,
   sriMeetingDownloads,
   sriMeetingsSteps,
+  sriProjectDraftSchema,
   sriQuestionDraftSchema,
 } from "../common/sri.ts";
 
@@ -154,6 +155,21 @@ export function registerSri(window: BrowserWindow): void {
         window.webContents,
         "sri-draft-question",
         sriQuestionDraftSchema.parse(draft),
+      );
+    }
+  });
+
+  // And so does a Zulip channel to make a project of.
+  ipcMain.handle("sri-project-from-channel", (event, draft) => {
+    if (!isOverlayUrl(event.senderFrame?.url ?? "")) {
+      throw new Error("Only a Zulip page of the overlay may do this.");
+    }
+
+    if (!window.isDestroyed()) {
+      send(
+        window.webContents,
+        "sri-draft-project",
+        sriProjectDraftSchema.parse(draft),
       );
     }
   });

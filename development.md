@@ -262,7 +262,11 @@ it is kept).
     the step `sign-in` of `sri-meetings-open`). The one sign-in serves the
     calendar and the transcripts. Where this copy of the app has no file
     that describes it to Google, the same click first asks for that file,
-    once. The account that signs in is linked to the person among the
+    once. While Google's page is waited for (five minutes at most), the
+    button's place offers to open the page again, to copy its link for
+    another browser or profile, and to give the waiting up
+    (`sri-google-sign-in`; `signInPage` and `cancelSignIn` in
+    `sri-meetings-google.ts`). The account that signs in is linked to the person among the
     library's people, and its address is kept with the sign-in and shown
     ("Signed in to Google as ..."). The overview says when nobody is signed
     in. **Codex** is no part of signing in: while it is missing or signed
@@ -449,6 +453,18 @@ it is kept).
   is where invitations to meetings go: an account whose Zulip address is
   in the organization's Google domain (`sriGoogleDomain`) starts with that
   address, and the link is changed where the person stands in a project.
+- **A project and its Zulip channel.** A project that names no channel
+  offers "Create one for it" under its title, and a new project has a box
+  to tick for the same: Zulip is asked, with the person's own session, to
+  make a private channel named after the project with the project's people
+  who have a Zulip account in it (`createChannel` in `sri.ts`,
+  `zulipCreateChannel`); a channel of that name that is there already is
+  linked to instead. The other way round, "→ SRI project" in a channel's
+  own menu on the Zulip side (overlay feature F9) hands the channel to
+  SRI, which shows the new-project dialog filled in from it
+  (`draftProject`); the people in the channel who are known here are put
+  in the project when it is made. A question made from a message in a
+  project's channel is filed under that project.
 - **A project has people** (its page, under People): each an owner or a
   member. Whoever makes a project is its owner; someone is added by name,
   the accounts not yet in it being offered. A project may name its **Zulip
@@ -475,7 +491,24 @@ it is kept).
     list of those not yet on it.
   - **Who is in it** (`planPeople`): whoever owns a goal, for that reason
     alone, and anyone added by name. Each may have a role, typed freely,
-    with Moderator, Lead and Audit offered (`sriPlanRoles`).
+    with Moderator, Lead and Audit offered (`sriPlanRoles`). Whoever is in
+    the Zulip channel of the meeting's project and not yet in the meeting
+    is suggested above the box, one at a time or all at once: Zulip is
+    asked who is in the channel when the meeting's page opens
+    (`loadChannelMembers`, `zulipChannelMembers`). An address typed into
+    the box instead of a name is a **guest**: someone without a Zulip
+    account, invited to this meeting alone and not kept among the
+    library's people (`plan.guests`, `plan-guest`).
+  - **Its time is said in a time zone** (`plan.zone`): this computer's
+    unless another is chosen in Edit, where the zones the project's
+    meetings use and a few others are offered and any other can be typed.
+    Its page says the time in that zone and, where that is not this
+    computer's, in this computer's too. `planTimes` gives the moment
+    (`zonedMoment`), which is what the calendar gets. A meeting from before
+    zones were kept has none, and its time is taken as this computer's.
+  - **New meeting** on the Meetings page asks for the project, or makes
+    one: with "A new project…" chosen, and always where there is no
+    project yet, it asks for the new project's name.
   - Its name, day, time and length are changed with Edit. **Mark as held**
     gives each question a box for what was agreed and what happens next.
   - **Post as a thread in the project's Zulip channel** posts the meeting

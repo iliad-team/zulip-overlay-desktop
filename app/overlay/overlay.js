@@ -3481,6 +3481,103 @@
       .catch(() => undefined);
   }
 
+  // ------------------------------------------- F9: SRI project from a channel
+  //
+  // One level up from F8: Zulip's own menu of a channel (the ⋮ beside it in
+  // the left sidebar) gets a line "→ SRI project" in the desktop app. It
+  // hands the channel to the app's SRI side: its name, its description, a
+  // link to it and who is in it. SRI shows a dialog with the project to
+  // look over; nothing is made until the person says so there. It has the
+  // switch of F8.
+
+  // Adds the line to the channel's menu, if Zulip has just drawn one.
+  function addSriProjectItem() {
+    const $list = document.querySelector(
+      "#stream-actions-menu-popover ul.popover-menu-list[data-stream-id]",
+    );
+    if (
+      $list === null ||
+      $list.querySelector(".zo-sri-project") !== null ||
+      bridge.sriProject === undefined ||
+      !isOn("sri")
+    ) {
+      return;
+    }
+
+    const id = Number($list.dataset.streamId);
+    const name = String($list.dataset.name ?? "");
+    const $separator = document.createElement("li");
+    $separator.className = "popover-menu-separator";
+    $separator.setAttribute("role", "separator");
+    $separator.dataset.zo = "";
+    const $item = document.createElement("li");
+    $item.className = "link-item popover-menu-list-item zo-sri-project";
+    $item.setAttribute("role", "none");
+    $item.dataset.zo = "";
+    const $link = document.createElement("a");
+    $link.className = "popover-menu-link";
+    $link.setAttribute("role", "menuitem");
+    $link.tabIndex = 0;
+    $link.title =
+      "Make a project of this channel on the SRI side of the app; you look it over there first";
+    // An arrow where Zulip's own lines have their icon, so that the words
+    // stand in line with theirs.
+    const $icon = document.createElement("span");
+    $icon.className = "popover-menu-icon zo-sri-project-icon";
+    $icon.setAttribute("aria-hidden", "true");
+    $icon.textContent = "→";
+    const $label = document.createElement("span");
+    $label.className = "popover-menu-label";
+    $label.textContent = "SRI project";
+    $link.append($icon, $label);
+    $item.append($link);
+    const hand = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      // Zulip's menu closes, as it does after one of its own lines.
+      $list.closest("[data-tippy-root]")?._tippy?.hide();
+      void startSriProject(id, name);
+    };
+
+    $link.addEventListener("click", hand);
+    $link.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        hand(event);
+      }
+    });
+    $list.append($separator, $item);
+  }
+
+  // Hands a channel to the app's SRI side as a project to look over.
+  // Nothing is made by this; the person does that there.
+  async function startSriProject(id, name) {
+    const [described, members] = await Promise.all([
+      zulipGet(`/streams/${id}`),
+      zulipGet(`/streams/${id}/members`),
+    ]);
+    const title = String(described?.stream?.name ?? name);
+    if (title === "") {
+      notice("that channel could not be read, so no project was made");
+      return;
+    }
+
+    try {
+      await bridge.sriProject({
+        title: title.slice(0, 240),
+        description: String(described?.stream?.description ?? "").slice(
+          0,
+          2000,
+        ),
+        channel: `${location.origin}/#narrow/channel/${id}-${encodeHashComponent(title.replaceAll(" ", "-"))}`,
+        members: (members?.subscribers ?? [])
+          .filter((member) => Number.isInteger(member) && member > 0)
+          .slice(0, 2000),
+      });
+    } catch {
+      notice("the app did not take the channel, so no project was made");
+    }
+  }
+
   // Offer the feature only where Muse's compose API answers this sign-in.
   async function startMuse() {
     const me = await muse("GET", "/me");
@@ -3642,6 +3739,7 @@
 
       addSettingsButton();
       placeMuse();
+      addSriProjectItem();
 
       // Zulip removes a channel's topic list when you leave the channel;
       // take the sort control that stood above it away too.

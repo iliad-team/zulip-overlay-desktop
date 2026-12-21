@@ -11,6 +11,7 @@ import type {
   SriMeetingTranscript,
   SriMeetings,
   SriMeetingsStep,
+  SriProjectDraft,
   SriQuestionDraft,
 } from "./sri.ts";
 import type {MenuProperties, ServerConfig} from "./types.ts";
@@ -91,6 +92,7 @@ export type MainCall = {
   // From a Zulip page of the overlay's organization: a message to make an
   // SRI question of. It is handed to the window as "sri-draft-question".
   "sri-question-from-post": (draft: SriQuestionDraft) => void;
+  "sri-project-from-channel": (draft: SriProjectDraft) => void;
   // Has the page an artifact is read in find words: anew, the next or
   // previous match, or no more. What it finds comes back as "sri-found".
   "sri-reader-find": (
@@ -143,6 +145,7 @@ export type MainCall = {
 export type RendererMessage = {
   // A question to be made from a Zulip message, or Muse's wording of one.
   "sri-draft-question": (draft: SriQuestionDraft) => void;
+  "sri-draft-project": (draft: SriProjectDraft) => void;
   // A meeting was fetched or prepared without the window asking.
   "sri-meetings-changed": () => void;
   // The keys for finding on the page were pressed inside an artifact.

@@ -1269,3 +1269,12 @@ mark.zo-inline {
   outline: 2px solid currentcolor;
   outline-offset: 1px;
 }
+
+/* F9: the arrow of "SRI project" in a channel's menu, where Zulip's own
+   lines have their icon. */
+.zo-sri-project-icon {
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+  font-style: normal;
+}

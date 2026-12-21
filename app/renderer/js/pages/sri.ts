@@ -28,6 +28,7 @@ import {
   type SriMeetingsStep,
   type SriPlan,
   type SriProject,
+  type SriProjectDraft,
   type SriQuestionDraft,
   type SriSchedule,
   answeredDay,
@@ -3456,11 +3457,27 @@ export class SriWorkspace {
       )}`;
   }
 
-  private projectDialog(project?: SriProject): void {
+  // `from` is a Zulip channel the project is being made of: its name,
+  // description and link fill the dialog, and its people who are known
+  // here are put in the project once it is made.
+  private projectDialog(project?: SriProject, from?: SriProjectDraft): void {
     this.showDialog({
-      title: project ? "Edit project" : "New project",
+      title: project
+        ? "Edit project"
+        : from
+          ? "Project from a Zulip channel"
+          : "New project",
       submit: project ? "Save" : "Create",
       body: html`
+        ${
+          from
+            ? html`<p class="sri-draft-note" role="status">
+                From the channel ${threadLabel(from.channel)}. Nothing is made
+                until you choose Create. The project is linked to the channel,
+                and the people in the channel are put in the project.
+              </p>`
+            : none
+        }
         <label class="sri-field"
           >Name
           <input
@@ -3488,7 +3505,7 @@ export class SriWorkspace {
             placeholder="https://…zulipchat.com/#narrow/channel/…"
         /></label>
         ${
-          project
+          project || from
             ? none
             : html`<label class="sri-check">
                 <input type="checkbox" name="makeChannel" />
@@ -3497,9 +3514,9 @@ export class SriWorkspace {
         }
       `,
       values: {
-        title: project?.title ?? "",
-        description: project?.description ?? "",
-        channel: project?.channel ?? "",
+        title: project?.title ?? from?.title ?? "",
+        description: project?.description ?? from?.description ?? "",
+        channel: project?.channel ?? from?.channel ?? "",
       },
       onSubmit: async (data) => {
         const title = field(data, "title");
@@ -3534,6 +3551,19 @@ export class SriWorkspace {
           });
           this.projectId = this.library.projects.at(-1)!.id;
           this.page = "project";
+          // Whoever is in the channel and known here is in the project.
+          const inChannel = new Set(from?.members);
+          for (const person of this.library.people) {
+            if (person.zulipId !== null && inChannel.has(person.zulipId)) {
+              // eslint-disable-next-line no-await-in-loop
+              await this.apply({
+                type: "add-member",
+                id: this.projectId,
+                name: person.name,
+              });
+            }
+          }
+
           if (channel === "" && data.get("makeChannel") !== null) {
             const made = this.projectId;
             // After the dialog has closed and the project's page is drawn.
@@ -4599,6 +4629,30 @@ export class SriWorkspace {
     await this.flushNotes();
   }
 
+  // A project in the making from a Zulip channel, shown to be looked over
+  // before it is made. A channel that a project is linked to already
+  // leads to that project instead.
+  draftProject(draft: SriProjectDraft): void {
+    const channel = zulipChannel(draft.channel);
+    const linked = this.library.projects.find((project) => {
+      const its = zulipChannel(project.channel);
+      return (
+        channel !== undefined &&
+        its !== undefined &&
+        its.id === channel.id &&
+        its.origin === channel.origin
+      );
+    });
+    if (linked) {
+      this.navigate("project", linked.id);
+      this.notify("This channel has a project already: this one.");
+      return;
+    }
+
+    this.navigate("projects");
+    this.projectDialog(undefined, draft);
+  }
+
   // A question in the making from a Zulip message, shown to be looked over
   // before it is added. Muse's wording, when it comes under the same name,
   // replaces only what has not been changed meanwhile.
@@ -4998,6 +5052,10 @@ export function mountSri(
   });
   // "→ SRI question" on a Zulip message: SRI comes up with the question
   // to look over. Muse's wording follows without changing sides.
+  ipcRenderer.on("sri-draft-project", (_event, draft) => {
+    show(true);
+    workspace.draftProject(draft);
+  });
   ipcRenderer.on("sri-draft-question", (_event, draft) => {
     if (draft.muse === "none" || draft.muse === "asked") {
       show(true);

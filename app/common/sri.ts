@@ -496,6 +496,16 @@ export const sriQuestionDraftSchema = z.object({
 });
 export type SriQuestionDraft = z.infer<typeof sriQuestionDraftSchema>;
 
+// A project in the making, from a Zulip channel: the channel's name and
+// description, a link to it, and who is in it, by Zulip number.
+export const sriProjectDraftSchema = z.object({
+  title: z.string().trim().min(1).max(240),
+  description: z.string().max(2000),
+  channel: z.url({protocol: /^https$/v}).max(2000),
+  members: z.array(z.number().int().positive()).max(2000),
+});
+export type SriProjectDraft = z.infer<typeof sriProjectDraftSchema>;
+
 export type SriPerson = z.infer<typeof sriPersonSchema>;
 export type SriPlan = z.infer<typeof sriPlanSchema>;
 export type SriPaper = z.infer<typeof sriPaperSchema>;

@@ -4273,6 +4273,69 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
   await click("dialog [data-cancel]");
 });
 
+test("a Zulip channel arrives as a project to look over, with the channel's people", async (t) => {
+  const channel =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/91-reading-group";
+  const before = store.read().projects.length;
+  // It is picked on the Zulip side; SRI comes up with it.
+  await click('[data-workspace="zulip"]');
+  heard["sri-draft-project"](
+    {},
+    {
+      title: "reading group",
+      description: "What we read next",
+      channel,
+      // Ada and Noor are known here; 99 is nobody the library knows.
+      members: [11, 12, 99],
+    },
+  );
+  await flush();
+  t.assert.strictEqual($("#sri").hidden, false);
+  t.assert.strictEqual(
+    text(".sri-dialog-title"),
+    "Project from a Zulip channel",
+  );
+  t.assert.match(
+    text(".sri-draft-note"),
+    /From the channel reading group\. Nothing is made until you choose Create/v,
+  );
+  t.assert.deepStrictEqual(
+    ["title", "description", "channel"].map(
+      (name) => $(`dialog [name="${name}"]`).value,
+    ),
+    ["reading group", "What we read next", channel],
+  );
+  t.assert.strictEqual($('dialog [name="makeChannel"]'), null);
+  // Nothing is made until the person says so.
+  t.assert.strictEqual(store.read().projects.length, before);
+  fill('dialog [name="title"]', "Reading group");
+  await submit("dialog form");
+  const made = store.read().projects.at(-1);
+  t.assert.deepStrictEqual(
+    [made.title, made.channel],
+    ["Reading group", channel],
+  );
+  const names = made.members.map(
+    (member) =>
+      store.read().people.find((one) => one.id === member.personId).name,
+  );
+  t.assert.deepStrictEqual(names.toSorted(), ["Ada Park", "Noor Haddad"]);
+  t.assert.strictEqual(text(".sri-title"), "Reading group");
+
+  // Picked again, the channel leads to the project it has.
+  await click('.sri-nav-item[data-go="home"]');
+  heard["sri-draft-project"](
+    {},
+    {title: "reading group", description: "", channel, members: []},
+  );
+  await flush();
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(text(".sri-title"), "Reading group");
+  t.assert.match(text(".sri-status"), /has a project already/v);
+  await click('[data-act="delete-project"]');
+  await click('[data-act="delete-project"]');
+});
+
 test("a project is shared with the people in it, and what one changes the others see", async (t) => {
   // The overlay service, with this computer's person signed in as Ada (11)
   // and Noor (12) acting from another computer.
