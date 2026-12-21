@@ -524,8 +524,10 @@ it is kept).
     stand and kept when left, without the page being drawn afresh
     (`changePlanItem`). More questions of the project are added from a
     list of those not yet on it.
-  - **Who is in it** (`planPeople`): whoever owns a goal, for that reason
-    alone, and anyone added by name. Each may have a role, typed freely,
+  - **Who is in it** (`planPeople`): whoever planned it, from the start
+    (they can take themselves out like anyone else; in the calendar, the
+    person whose calendar the event is in is marked as coming); whoever
+    owns a goal, for that reason alone; and anyone added by name. Each may have a role, typed freely,
     with Moderator, Lead and Audit offered (`sriPlanRoles`). Whoever is in
     the Zulip channel of the meeting's project and not yet in the meeting
     is suggested above the box, one at a time or all at once: Zulip is

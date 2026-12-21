@@ -3604,6 +3604,12 @@ test("a meeting is planned from a question, in its project, and posted as a thre
     ["Every width? ×"],
   );
   t.assert.strictEqual(boxOf("outcome"), null);
+  // Whoever plans a meeting is in it from the start, and can take
+  // themselves out like anyone else.
+  t.assert.deepStrictEqual(plan().people, [{personId: library().me, role: ""}]);
+  t.assert.match(text(".sri-member-name"), /^ ?Ada Park \(you\)/v);
+  await click('[data-act="plan-drop-person"]');
+  t.assert.deepStrictEqual(plan().people, []);
 
   // What it is to reach is typed where it stands, and kept when the box
   // is left, without the page being drawn afresh.
@@ -4165,6 +4171,9 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
   await click(`[data-act="show-project"][data-id="${project().id}"]`);
   await click('.sri-section [data-act="plan-meeting"]');
   await flush();
+  // (Ada, who planned it, is in it already; out of it, she is suggested
+  // like the others.)
+  await click('[data-act="plan-drop-person"]');
   const suggested = () =>
     $$(".sri-plan-suggested .sri-chip").map((chip) => chip.textContent.trim());
   t.assert.match(text(".sri-plan-suggested"), /^ ?In probe study/v);

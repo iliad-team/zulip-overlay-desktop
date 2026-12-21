@@ -619,7 +619,9 @@ export class SriStore {
           time: null,
           zone: "",
           minutes: 60,
-          people: [],
+          // Whoever plans a meeting is in it, once Zulip has said who that
+          // is; they can take themselves out like anyone else.
+          people: library.me === null ? [] : [{personId: library.me, role: ""}],
           guests: [],
           items: question
             ? [

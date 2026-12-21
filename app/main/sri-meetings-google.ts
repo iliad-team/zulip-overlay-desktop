@@ -75,6 +75,9 @@ export type CalendarEvent = {
   end: Date;
   zone: string; // The time zone it is planned in, as "Europe/Amsterdam"
   attendees: string[]; // The addresses invited
+  // The address of the account whose calendar it is, if it is among them:
+  // whoever puts a meeting in their own calendar is coming to it.
+  own?: string;
 };
 export type CalendarSaved = {id: string; url: string; meet: string};
 const savedEventSchema = z.looseObject({
@@ -766,7 +769,10 @@ export class Google {
       end: {dateTime: event.end.toISOString(), timeZone: event.zone},
       attendees: event.attendees.map(
         (email) =>
-          before.find((one) => one.email.toLowerCase() === email) ?? {email},
+          before.find((one) => one.email.toLowerCase() === email) ??
+          (email === event.own?.toLowerCase()
+            ? {email, responseStatus: "accepted"}
+            : {email}),
       ),
       ...(event.id === null && {
         conferenceData: {

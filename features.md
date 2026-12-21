@@ -734,7 +734,8 @@ meets. None of them has a switch.
   page or the Meetings page. For each question it says what the meeting is
   to reach, who owns that goal, what counts as success, what is going to
   be tried and what has been tried; once it is marked as held, what was
-  agreed. Whoever owns a goal is in the meeting, others are added by name,
+  agreed. Whoever plans a meeting is in it from the start; whoever owns a
+  goal is in it too, others are added by name,
   and each may have a role; whoever is in the project's Zulip channel is
   suggested, and someone without a Zulip account is invited by address,
   for that meeting alone. Its time is said in a time zone, this computer's

@@ -2147,7 +2147,7 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
       summary: "Widths",
       description: [
         "Planned: 2027-01-12 15:30, 45 minutes",
-        "People: Sam Visitor, Ada Park (Lead), Noor Haddad",
+        "People: Ada Park (Lead), Sam Visitor, Noor Haddad",
         "",
         "1. Every width?",
         "- Goal: Agree on the widths.",
@@ -2158,7 +2158,11 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
         dateTime: new Date(start.getTime() + 45 * 60_000).toISOString(),
         timeZone: zone,
       },
-      attendees: [{email: "ada@iliad.test"}, {email: "noor@iliad.ac"}],
+      // Whoever puts it in their own calendar is coming to it.
+      attendees: [
+        {email: "ada@iliad.test", responseStatus: "accepted"},
+        {email: "noor@iliad.ac"},
+      ],
       conferenceData: undefined,
     },
   );
@@ -2205,8 +2209,8 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
     ["Widths, later", new Date(2027, 0, 13, 10, 0).toISOString(), undefined],
   );
   t.assert.deepStrictEqual(changed.attendees, [
+    {email: "ada@iliad.test", responseStatus: "accepted"},
     {email: "sam@iliad.ac"},
-    {email: "ada@iliad.test"},
     {email: "noor@iliad.ac", responseStatus: "accepted"},
   ]);
   t.assert.deepStrictEqual(

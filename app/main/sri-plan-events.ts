@@ -24,7 +24,8 @@ export async function sendPlanEvent(
   zone: string,
 ): Promise<SriLibrary> {
   // The person's own account is linked by their being signed in to it.
-  store.linkOwnGoogle(await google.account().catch(() => ""));
+  const own = await google.account().catch(() => "");
+  store.linkOwnGoogle(own);
   const library = store.read();
   const plan = library.plans.find((one) => one.id === id);
   if (!plan) {
@@ -57,6 +58,7 @@ export async function sendPlanEvent(
     // The zone its time was said in, so that the calendar shows it so.
     zone: plan.zone === "" ? zone : plan.zone,
     attendees: invited,
+    own,
   });
   return store.setPlanEvent(id, {
     id: saved.id,
