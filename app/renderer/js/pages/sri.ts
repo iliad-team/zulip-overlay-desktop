@@ -4959,7 +4959,11 @@ export function mountSri(
         ? html`<div
             class="app-test"
             role="note"
-            title="This copy of the app talks to the test copy of the overlay service (${overlayServiceUrl}), not the real one. What is stored there is not backed up and may be emptied. It does not update itself."
+            title="This copy of the app talks to the test copy of the overlay service (${overlayServiceUrl}), not the real one. What is stored there is not backed up and may be emptied. ${
+              overlayTestBuild.updates === ""
+                ? "It does not update itself."
+                : "It updates itself to newer test builds, never to a release."
+            }"
           >
             Test
             build${

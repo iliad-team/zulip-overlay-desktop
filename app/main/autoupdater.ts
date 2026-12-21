@@ -30,9 +30,12 @@ export async function appUpdater(updateFromMenu = false): Promise<void> {
     return;
   }
 
-  // A test build never updates itself: not to a release, which would put
-  // the person back on the real service unasked, and not to anything else.
-  if (overlayTestBuild) {
+  // A test build never updates itself to a release, which would put the
+  // person back on the real service unasked. One whose mark names where
+  // newer test builds are follows those, by the same updaters as a
+  // release, which for it look there (overlayUpdateUrl, and the address
+  // the packager wrote into the app); any other does not update at all.
+  if (overlayTestBuild && overlayTestBuild.updates === "") {
     if (updateFromMenu) {
       await dialog.showMessageBox({
         message: `${app.name} ${app.getVersion()} is a test build and does not update itself.`,

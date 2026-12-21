@@ -147,7 +147,7 @@ update address out of the packaging settings, and writes
 knows itself by that file (`overlayTestBuild` in
 `app/common/overlay-config.ts`): it then talks to the test copy, shows a
 yellow label in the bar across the top of the window, and its updater does
-nothing. Its own name gives it its own folder for settings, sign-in and the
+nothing (unless it was made to follow the test builds, below). Its own name gives it its own folder for settings, sign-in and the
 SRI library, and its own place among the installed programs, so a released
 copy on the same computer is left alone. The Google sign-in and the meetings
 are kept under `~/.config/sri` and `~/.local/share/sri`, which both copies
@@ -158,6 +158,23 @@ A test build has the Google client description built in (see
 `SRI_GOOGLE_CLIENT`, or where that is not set from `SRI_GOOGLE_CLIENT_TEST`,
 which only a test build reads: so test builds can carry the client before it
 is decided that releases do.
+
+**Test builds that update themselves.** Started with **follow** ticked as
+well, the run also publishes the test build as the newest one (the job
+`test-release`): its installers and update files become the assets of the
+pre-release **Test builds** (tag `overlay-test-builds`, made once and never
+moved), and the build is made to look there for newer test builds: the
+packaging settings get that address (`build.publish`, with the channel named
+`latest`) and the mark gets it too (`updates`), which is what
+`overlayUpdateUrl` and the updater's refusal in `autoupdater.ts` go by. So a
+person installs a following test build once and gets every later one by
+itself, on the terms of a release: Windows and the Linux AppImage at their
+next start, macOS once the app is in Applications. A test build made without
+**follow** never updates. Neither kind ever updates to a release: a release
+is found at `releases/latest`, which is never a pre-release, and no test
+build looks there. There is one such place for every branch, so whoever
+publishes last is what every following test build becomes: say so where the
+people using them will read it before publishing from another branch.
 
 A release cannot be one: the file is ignored by git, the step that writes it
 does not run for a tag, the script refuses a tag, and a tag's build fails if

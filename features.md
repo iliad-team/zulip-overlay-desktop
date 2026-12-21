@@ -446,7 +446,10 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   Test", beside a released copy and with its own settings, sign-in and SRI
   library; it talks to the test copy of the overlay service; a yellow
   label in the bar across the top of the window says that it is a test
-  build, of which branch and commit; and it never updates itself.
+  build, of which branch and commit; and it never updates itself to a
+  release. A test build made to follow the test builds updates itself to
+  newer test builds, as a release does to newer releases; any other does
+  not update at all.
 - **Where:** Desktop app only, and only in a build that the workflow
   "Overlay build" made when started by hand with "test" ticked. Its
   installers are that run's artifacts, not a release.
@@ -457,9 +460,14 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   backed up and may be emptied. A test build signs in to it as to the real
   service, by a code sent to the bot. Nothing of a test build goes to the
   real service.
-- **Meets:** A2: the updater does nothing in a test build, on any system,
-  and "Check for updates" says so; the mark is a file among the app's
-  resources that a release's build cannot have. F0 and everything that
+- **Meets:** A2: its updaters, which in a test build that follows the
+  test builds look at the pre-release "Test builds" instead of the latest
+  release, and in any other test build do nothing ("Check for updates"
+  says so). The two places never meet: a release looks at the latest
+  release, which is never a pre-release, and a test build's address is
+  written into it when it is built. Whichever branch published a test
+  build last is what every following test build becomes. The mark is a
+  file among the app's resources that a release's build cannot have. F0 and everything that
   uses its sign-in, which here is to the test copy. F7: Muse's service
   does not know the test copy's sign-ins, so Ask Muse does not work in a
   test build. A1's bar, where the label stands, on the Zulip side too. S3:
@@ -471,7 +479,9 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   `app/renderer/js/pages/sri.ts` (`mountSri`);
   `tools/overlay-test-build.mjs`; `.github/workflows/overlay-build.yml`.
 - **Checked by:** Nothing in the pull-request checks. Tried by hand from
-  source with a mark file, against the test copy.
+  source with a mark file, against the test copy, and packaged for Linux
+  to read what it says of itself. A test build updating itself has not
+  been watched on any system.
 - **Since:** Never in a release, by its nature.
 
 ## The SRI workspace

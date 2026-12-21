@@ -8,14 +8,21 @@ export const overlayHosts = (
   process.env.ZULIP_OVERLAY_HOSTS ?? "alignment-theory.zulipchat.com"
 ).split(",");
 
+// Where test builds that update themselves find newer ones: the assets of
+// the pre-release "Test builds", which no release looks at.
+const overlayTestUpdates =
+  "https://github.com/iliad-team/zulip-overlay-desktop/releases/download/overlay-test-builds";
+
 // A test build is a copy of the app made to try a branch with real people
 // before it is released (development.md, "Test builds"). It knows itself by
 // a file among its resources, which only the build started by hand with
 // "test" ticked puts there (tools/overlay-test-build.mjs) and a release
 // never has. It talks to the test copy of the overlay service, says so in
-// its window, and never updates itself. ILIAD_OVERLAY_TEST_MARK names such
-// a file for trying this from source.
-function testBuild(): {branch: string; commit: string} | undefined {
+// its window, and never updates itself to a release: either not at all,
+// or, where its mark says so, to newer test builds only.
+// ILIAD_OVERLAY_TEST_MARK names such a file for trying this from source.
+function testBuild():
+  {branch: string; commit: string; updates: string} | undefined {
   try {
     const mark: unknown = JSON.parse(
       fs.readFileSync(
@@ -24,10 +31,20 @@ function testBuild(): {branch: string; commit: string} | undefined {
         "utf8",
       ),
     );
-    const {branch, commit} = mark as {branch?: unknown; commit?: unknown};
+    const {branch, commit, updates} = mark as {
+      branch?: unknown;
+      commit?: unknown;
+      updates?: unknown;
+    };
     return {
       branch: typeof branch === "string" ? branch : "",
       commit: typeof commit === "string" ? commit : "",
+      // Where it finds newer test builds, if it follows them: never where
+      // releases are. "" for one that does not update itself.
+      updates:
+        typeof updates === "string" && updates.startsWith(overlayTestUpdates)
+          ? updates
+          : "",
     };
   } catch {
     return undefined;
@@ -61,9 +78,13 @@ export const overlayDownloadUrl =
 // the newest release that is not a pre-release. Must match the `publish`
 // address in package.json, which the Windows and Linux updater uses.
 // ILIAD_OVERLAY_UPDATE_URL points it elsewhere for the update test.
+// A test build that follows the test builds looks there instead, and a
+// test build that does not never looks anywhere (autoupdater.ts).
 export const overlayUpdateUrl =
   process.env.ILIAD_OVERLAY_UPDATE_URL ??
-  "https://github.com/iliad-team/zulip-overlay-desktop/releases/latest/download";
+  (overlayTestBuild && overlayTestBuild.updates !== ""
+    ? overlayTestBuild.updates
+    : "https://github.com/iliad-team/zulip-overlay-desktop/releases/latest/download");
 
 export function isOverlayUrl(url: string): boolean {
   return URL.canParse(url) && overlayHosts.includes(new URL(url).host);

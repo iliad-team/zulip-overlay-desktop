@@ -35,6 +35,8 @@ const commit = environment.GITHUB_SHA ?? "";
 // and its own place among the installed programs: a released copy on the
 // same computer is not touched.
 manifest.productName = "Iliad Overlay Test";
+// The packager names the folder downloaded updates wait in after this.
+manifest.name = "iliad-overlay-test";
 manifest.desktopName = "ac.iliad.OverlayTest.desktop";
 manifest.build.appId = "ac.iliad.overlay.test";
 // Told apart from a release by its version and its file names.
@@ -45,10 +47,19 @@ for (const target of ["mac", "linux", "nsis"]) {
   ].artifactName.replace("Iliad-Overlay-", "Iliad-Overlay-Test-");
 }
 
-// Nowhere to update from: null, because without the setting the packager
-// takes the repository's releases as the place, and writes that into the
-// app. The app also refuses to look (autoupdater.ts).
-manifest.build.publish = null;
+// Where it updates from. A test build that is to follow the test builds
+// (ILIAD_TEST_FOLLOW=true, set by the workflow when the build is also
+// published there) looks at the assets of the pre-release "Test builds",
+// and nowhere else: the channel is named, because the packager would
+// otherwise name the update files after the "test" in the version. Any
+// other test build has nowhere to update from: null, because without the
+// setting the packager takes the repository's releases as the place and
+// writes that into the app. The app also refuses to look (autoupdater.ts).
+const follows = environment.ILIAD_TEST_FOLLOW === "true";
+const updates = `https://github.com/${environment.GITHUB_REPOSITORY ?? "iliad-team/zulip-overlay-desktop"}/releases/download/overlay-test-builds`;
+manifest.build.publish = follows
+  ? {provider: "generic", url: updates, channel: "latest"}
+  : null;
 fs.writeFileSync("package.json", `${JSON.stringify(manifest, null, 2)}\n`);
 
 // What the app finds among its resources and knows itself by
@@ -56,8 +67,17 @@ fs.writeFileSync("package.json", `${JSON.stringify(manifest, null, 2)}\n`);
 fs.mkdirSync("build", {recursive: true});
 fs.writeFileSync(
   "build/test-build.json",
-  `${JSON.stringify({branch, commit, built: new Date().toISOString()}, null, 2)}\n`,
+  `${JSON.stringify(
+    {
+      branch,
+      commit,
+      built: new Date().toISOString(),
+      ...(follows && {updates}),
+    },
+    null,
+    2,
+  )}\n`,
 );
 console.log(
-  `Test build ${manifest.version} of ${branch}${commit === "" ? "" : ` (${commit.slice(0, 7)})`}: "${manifest.productName}", ${manifest.build.appId}.`,
+  `Test build ${manifest.version} of ${branch}${commit === "" ? "" : ` (${commit.slice(0, 7)})`}: "${manifest.productName}", ${manifest.build.appId}; ${follows ? `updates itself from ${updates}` : "does not update itself"}.`,
 );
