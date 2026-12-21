@@ -157,6 +157,8 @@ let googleConnected = false;
 // Codex is found to be when it is looked for again.
 const meetingsSetup = {client: "own", codex: "ready"};
 let codexAfterCheck = "ready";
+// Whether the person picks the Google client file when asked for it.
+let clientPicked = true;
 let waitingReady = true; // What the overview is told
 const heard = {}; // What the page listens for from the main process
 // Three meetings as they would be listed, and the notes of the first.
@@ -313,6 +315,21 @@ Object.defineProperties(globalThis, {
         case "sri-meetings-open": {
           meetingsAsked.push(argument);
           switch (argument) {
+            // One sign-in: the file is asked for where the app has none,
+            // and the person picks it or does not.
+            case "sign-in": {
+              if (meetingsSetup.client === "missing" && !clientPicked) {
+                break;
+              }
+
+              if (meetingsSetup.client === "missing") {
+                meetingsSetup.client = "own";
+              }
+
+              googleConnected = true;
+              break;
+            }
+
             case "connect": {
               googleConnected = true;
               break;
@@ -341,6 +358,7 @@ Object.defineProperties(globalThis, {
           return {
             state: "ready",
             connected: googleConnected,
+            account: googleConnected ? "ada@iliad.ac" : "",
             meetings: structuredClone(meetingList),
             problem: "",
             setup: {...meetingsSetup},
@@ -1353,16 +1371,6 @@ test("an event has a page with what is known about it, reached from the bar and 
   );
 });
 
-// The steps of setting meetings up: whether each is done, and its title.
-const setupSteps = () =>
-  $$(".sri-setup-step").map((step) => [
-    step.dataset.done,
-    step
-      .querySelector(".sri-setup-title")
-      .textContent.replaceAll(/\s+/gv, " ")
-      .trim(),
-  ]);
-
 test("meetings are listed, and Google is connected from the list", async (t) => {
   // The count of meetings still waiting is beside the panel's name.
   t.assert.strictEqual(
@@ -1390,21 +1398,27 @@ test("meetings are listed, and Google is connected from the list", async (t) => 
   t.assert.strictEqual($$(".sri-rows .sri-row").length, 3);
   await click('.sri-segment[data-id="waiting"]');
 
-  // Meetings already here are listed without Google. Until it is
-  // connected, the steps of setting meetings up stand above them, the
-  // others marked done.
-  t.assert.deepStrictEqual(setupSteps(), [
-    ["true", "Google client description · chosen"],
-    ["false", "Your Google account"],
-    ["true", "Codex, which writes the notes · installed and signed in"],
-  ]);
+  // Meetings already here are listed without Google. Until someone is
+  // signed in, one button stands above them, and nothing else: this copy
+  // of the app has the file that describes it to Google, and Codex is
+  // there.
+  t.assert.match(text(".sri-setup"), /One sign-in is all it takes/v);
+  t.assert.strictEqual(
+    text(".sri-setup .sri-button").trim(),
+    "Sign in with Google",
+  );
+  t.assert.strictEqual($(".sri-google-client"), null);
+  t.assert.strictEqual($(".sri-codex-note"), null);
   t.assert.strictEqual($(".sri-detail-foot"), null);
-  await click('[data-act="meetings"][data-id="connect"]');
-  t.assert.strictEqual(meetingsAsked.at(-1), "connect");
-  // Connecting it is what makes new ones arrive, and it can be asked to
-  // look at once.
+  await click('[data-act="google-sign-in"]');
+  t.assert.strictEqual(meetingsAsked.at(-1), "sign-in");
+  // Signed in, the button gives way to a line that says as whom, and new
+  // meetings can be looked for at once.
   t.assert.strictEqual($(".sri-setup"), null);
-  t.assert.match(text(".sri-detail-foot"), /Google Meet is connected/v);
+  t.assert.match(
+    text(".sri-detail-foot"),
+    /Signed in to Google as ada@iliad\.ac: planned meetings go into its calendar/v,
+  );
   await click('[data-act="meetings"][data-id="check"]');
   t.assert.strictEqual(meetingsAsked.at(-1), "check");
   t.assert.strictEqual(
@@ -2420,7 +2434,7 @@ test("meetings are searched for words, and one found opens where they are", asyn
   t.assert.strictEqual($(".sri-hits-count"), null);
 });
 
-test("someone new is led from the overview through setting meetings up", async (t) => {
+test("someone new signs in to Google with one button, and Codex is not part of it", async (t) => {
   // Nothing is in place: no client description, no Google, no Codex.
   meetingsSetup.client = "missing";
   meetingsSetup.codex = "missing";
@@ -2433,53 +2447,55 @@ test("someone new is led from the overview through setting meetings up", async (
   const row = $('.sri-main .sri-row-main[data-go="meetings"]');
   t.assert.match(
     row.textContent.replaceAll(/\s+/gv, " "),
-    /Set up meetings, so that your Google Meet meetings arrive here with notes/v,
+    /Sign in with Google, for your calendar and the notes of your meetings/v,
   );
   await click(row);
   t.assert.strictEqual(text(".sri-title"), "Meetings");
+  // One button. This copy of the app has no file that describes it to
+  // Google, so a line says that the button asks for it first.
   t.assert.deepStrictEqual(
-    setupSteps().map(([done]) => done),
-    ["false", "false", "false"],
+    $$(".sri-setup .sri-button").map((button) => button.textContent.trim()),
+    ["Sign in with Google"],
   );
-  // Google cannot be connected before the client description is chosen.
-  t.assert.strictEqual(
-    $('[data-act="meetings"][data-id="connect"]').disabled,
-    true,
-  );
-  t.assert.match(text(".sri-setup"), /ask a colleague/iv);
   t.assert.match(
-    text(".sri-setup"),
+    text(".sri-google-client"),
+    /first asks for the file google-client\.json, once/v,
+  );
+  // Asked for the file, the person picks none: nothing has happened.
+  clientPicked = false;
+  await click('[data-act="google-sign-in"]');
+  t.assert.strictEqual(meetingsAsked.at(-1), "sign-in");
+  t.assert.notStrictEqual($(".sri-setup"), null);
+
+  // Codex is no step of signing in: it stands apart, as what notes from
+  // transcripts need, and says that the calendar does not need it.
+  t.assert.match(
+    text(".sri-codex-note"),
     /npm install -g @openai\/codex.+codex login/sv,
   );
-  await click('[data-act="meetings"][data-id="client"]');
-  t.assert.strictEqual(meetingsAsked.at(-1), "client");
-  t.assert.deepStrictEqual(
-    setupSteps().map(([done]) => done),
-    ["true", "false", "false"],
+  t.assert.match(
+    text(".sri-codex-note"),
+    /The calendar and planned meetings do not need it/v,
   );
-  t.assert.strictEqual(
-    $('[data-act="meetings"][data-id="connect"]').disabled,
-    false,
-  );
-
-  // Codex found but not signed in says how to sign in; looked for again
-  // once it is, it is done.
   codexAfterCheck = "signed-out";
   await click('[data-act="meetings"][data-id="codex"]');
-  t.assert.match(text(".sri-setup"), /installed but not signed in/v);
+  t.assert.match(text(".sri-codex-note"), /installed but not signed in/v);
   await click('[data-act="meetings"][data-id="codex-page"]');
   t.assert.strictEqual(meetingsAsked.at(-1), "codex-page");
+
+  // The file picked, the same click signs in. Signed in without Codex,
+  // the person is signed in all the same, and the note about Codex stays.
+  clientPicked = true;
+  await click('[data-act="google-sign-in"]');
+  t.assert.strictEqual($(".sri-setup"), null);
+  t.assert.match(
+    text(".sri-detail-foot"),
+    /Signed in to Google as ada@iliad\.ac/v,
+  );
+  t.assert.notStrictEqual($(".sri-codex-note"), null);
   codexAfterCheck = "ready";
   await click('[data-act="meetings"][data-id="codex"]');
-  t.assert.deepStrictEqual(
-    setupSteps().map(([done]) => done),
-    ["true", "false", "true"],
-  );
-
-  // Once Google is connected the steps give way to the meetings.
-  await click('[data-act="meetings"][data-id="connect"]');
-  t.assert.strictEqual($(".sri-setup"), null);
-  t.assert.match(text(".sri-detail-foot"), /Google Meet is connected/v);
+  t.assert.strictEqual($(".sri-codex-note"), null);
   waitingReady = true;
   heard["sri-meetings-changed"]();
   await flush();
@@ -3897,6 +3913,49 @@ test("a planned meeting is put in Google Calendar from its page, updated and can
   t.assert.deepStrictEqual(calendarAsked.slice(asked), [["cancel", "event1"]]);
   t.assert.strictEqual(library().plans.length, plans - 1);
   t.assert.strictEqual(text(".sri-status"), "Meeting deleted.");
+});
+
+test("Google is signed in to from a planned meeting's page, where the calendar needs it", async (t) => {
+  const project = store
+    .read()
+    .projects.find((one) => one.title === "Probe study");
+  // Nobody is signed in to Google.
+  googleConnected = false;
+  waitingReady = false;
+  t.after(() => {
+    googleConnected = true;
+    waitingReady = true;
+  });
+  await click('.sri-nav-item[data-go="projects"]');
+  await click(`[data-act="show-project"][data-id="${project.id}"]`);
+  await click('.sri-plans [data-act="show-plan"]');
+  await flush();
+  // In place of the button that puts the meeting in the calendar stands
+  // the one that signs in, so nobody is sent to another page first.
+  t.assert.match(
+    text(".sri-plan-calendar"),
+    /You are not signed in to Google yet/v,
+  );
+  t.assert.strictEqual(
+    text(".sri-plan-calendar .sri-google-sign-in .sri-button").trim(),
+    "Sign in with Google",
+  );
+  t.assert.strictEqual(
+    $('[data-act="plan-event"]').closest(".sri-form-row").hidden,
+    true,
+  );
+
+  // Signed in from here, the page stays and now offers the calendar.
+  waitingReady = true;
+  await click(".sri-plan-calendar [data-act='google-sign-in']");
+  await flush();
+  t.assert.strictEqual(meetingsAsked.at(-1), "sign-in");
+  t.assert.strictEqual($(".sri-plan-calendar .sri-google-sign-in"), null);
+  t.assert.strictEqual(
+    $('[data-act="plan-event"]').closest(".sri-form-row").hidden,
+    false,
+  );
+  t.assert.notStrictEqual($(".sri-plan-calendar"), null);
 });
 
 test("a project is shared with the people in it, and what one changes the others see", async (t) => {

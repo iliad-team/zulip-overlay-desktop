@@ -692,7 +692,15 @@ test("the first look only notes what is there; later meetings are fetched and pr
   await meetings.check();
   t.assert.deepStrictEqual(
     {...meetings.open(), meetings: undefined},
-    {state: "ready", connected: true, problem: "", meetings: undefined},
+    // Signed in, the app knows as whom: the address is kept with the
+    // sign-in.
+    {
+      state: "ready",
+      connected: true,
+      account: "ada@iliad.test",
+      problem: "",
+      meetings: undefined,
+    },
   );
 });
 

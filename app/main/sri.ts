@@ -19,7 +19,6 @@ import {isOverlayUrl} from "../common/overlay-config.ts";
 import {shareStepSchema} from "../common/sri-share.ts";
 import {
   type SriMeetingsSetup,
-  meetingsSetUp,
   sriBriefSchema,
   sriMeetingDownloads,
   sriMeetingsSteps,
@@ -331,8 +330,31 @@ export function registerSri(window: BrowserWindow): void {
           break;
         }
 
+        // One sign-in: the file that describes the app to Google is
+        // asked for only where this copy of the app has none, then Google's
+        // page opens. The account that signed in is the person's own, and
+        // is linked to them among the library's people.
+        case "sign-in":
         case "connect": {
-          await meetings.connect(async (url) => shell.openExternal(url));
+          if (step === "sign-in" && google.client() === "missing") {
+            const chosen = await dialog.showOpenDialog(window, {
+              title:
+                "This copy of the app needs Iliad's Google client file once: google-client.json",
+              properties: ["openFile"],
+              filters: [
+                {name: "Google client description", extensions: ["json"]},
+              ],
+            });
+            if (chosen.canceled || chosen.filePaths[0] === undefined) {
+              break;
+            }
+
+            google.useClient(chosen.filePaths[0]);
+          }
+
+          store.linkOwnGoogle(
+            await meetings.connect(async (url) => shell.openExternal(url)),
+          );
           await meetings.check();
           break;
         }
@@ -363,7 +385,9 @@ export function registerSri(window: BrowserWindow): void {
     authorize(event);
     return {
       count: meetings.waiting() ?? null,
-      ready: meetingsSetUp(google.connected(), await setup()),
+      // Signed in to Google: all it takes for the calendar and for
+      // meetings to arrive.
+      ready: google.connected(),
     };
   });
   const meetingId = z.string().min(1).max(400);

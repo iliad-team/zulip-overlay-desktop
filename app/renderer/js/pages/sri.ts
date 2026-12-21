@@ -264,6 +264,7 @@ export class SriWorkspace {
   private waiting: number | undefined; // Meetings not finished with
   // Whether new meetings arrive without anything more to set up, once known.
   private meetingsSetUp: boolean | undefined;
+  private googleClient: View["googleClient"];
   private meetingFilter: View["meetingFilter"] = "waiting";
   private meetingQuery = ""; // What the meetings are searched for
   private meetingHits: View["meetingHits"]; // The meetings found for it
@@ -549,6 +550,11 @@ export class SriWorkspace {
     },
     "show-plan": (id) => {
       this.navigate("plan", id);
+      // Whether Google is signed in to is asked afresh for its page.
+      void this.openMeetings();
+    },
+    "google-sign-in": () => {
+      void this.openMeetings("sign-in");
     },
     // A meeting is planned about a question, in that question's project,
     // or with no question named in the project whose page is open.
@@ -1665,8 +1671,11 @@ export class SriWorkspace {
 
   // Reads the meetings, first doing what was asked (see SriMeetingsStep).
   private async openMeetings(first: SriMeetingsStep = "list"): Promise<void> {
+    // Google is also signed in to from a planned meeting's page.
     const listed = (): boolean =>
-      this.page === "meetings" || this.page === "meeting";
+      this.page === "meetings" ||
+      this.page === "meeting" ||
+      this.page === "plan";
     if (first !== "list") {
       this.meetingBusy = first;
       if (listed()) {
@@ -1682,6 +1691,15 @@ export class SriWorkspace {
 
     if (first !== "list") {
       this.meetingBusy = "";
+    }
+
+    if (this.meetings.state === "ready") {
+      this.googleClient = this.meetings.setup.client;
+      // Away from the Meetings page there is nowhere else to say why a
+      // sign-in did not work.
+      if (this.page === "plan" && this.meetings.problem !== "") {
+        this.notify(this.meetings.problem, true);
+      }
     }
 
     if (listed() && !this.typingNotes()) {
@@ -2557,8 +2575,9 @@ export class SriWorkspace {
 
     // The overview says how many meetings wait, or that they are to be set
     // up; draw it with what is new.
+    // A planned meeting's page says whether Google is signed in to, too.
     if (
-      this.page === "home" &&
+      (this.page === "home" || this.page === "plan") &&
       (this.waiting !== before[0] || this.meetingsSetUp !== before[1])
     ) {
       this.render();
@@ -3134,6 +3153,7 @@ export class SriWorkspace {
       editingText: this.editingText,
       waiting: this.waiting,
       meetingsSetUp: this.meetingsSetUp,
+      googleClient: this.googleClient,
       meetings: this.meetings,
       meetingFilter: this.meetingFilter,
       meetingQuery: this.meetingQuery,

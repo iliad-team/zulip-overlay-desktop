@@ -417,6 +417,15 @@ export class Google {
     return this.stored() !== undefined;
   }
 
+  // The address of the account signed in, as kept at the sign-in; "" for a
+  // sign-in from before it was kept, and when nobody is signed in.
+  signedInAs(): string {
+    const saved = z
+      .looseObject({account: z.string().catch("")})
+      .safeParse(this.stored());
+    return saved.success ? saved.data.account : "";
+  }
+
   // The address of the signed-in account.
   async account(): Promise<string> {
     const about = z.object({user: z.object({emailAddress: z.string()})}).parse(
@@ -522,7 +531,17 @@ export class Google {
           expiry: new Date(Date.now() + grant.expires_in * 1000).toISOString(),
         }),
       );
-      return await this.account();
+      // Whose account it is is kept with the sign-in, for the app to say.
+      const address = await this.account();
+      const saved = this.stored();
+      if (saved) {
+        privateWrite(
+          this.tokenFile,
+          JSON.stringify({...saved, account: address}),
+        );
+      }
+
+      return address;
     } finally {
       clearTimeout(timer);
       server.close();
@@ -675,7 +694,7 @@ export class Google {
       .safeParse(this.stored());
     if (!granted.success) {
       throw new MeetingError(
-        "Not connected to Google. Connect Google on the Meetings page.",
+        "Not signed in to Google. Sign in with Google first.",
       );
     }
 
@@ -691,7 +710,12 @@ export class Google {
   // sends the invitations and tells those invited of every change. A new
   // event gets a Meet link. Whoever was invited before and still is keeps
   // what they answered.
-  async saveEvent(event: CalendarEvent): Promise<CalendarSaved> {
+  // `tell` says whom Google tells of it: everyone invited, or nobody, which
+  // is for trying this against a real calendar.
+  async saveEvent(
+    event: CalendarEvent,
+    tell: "all" | "none" = "all",
+  ): Promise<CalendarSaved> {
     this.calendarAllowed();
     if (event.id !== null && !eventId.test(event.id)) {
       throw new MeetingError("The calendar event has an invalid identifier.");
@@ -734,7 +758,7 @@ export class Google {
         event.id === null ? events : `${events}/${event.id}`,
         {
           method: event.id === null ? "POST" : "PATCH",
-          parameters: {conferenceDataVersion: "1", sendUpdates: "all"},
+          parameters: {conferenceDataVersion: "1", sendUpdates: tell},
           body,
           type: "application/json",
         },
@@ -753,7 +777,7 @@ export class Google {
 
   // Cancels an event: it leaves the calendars of everyone invited, who are
   // told. One that is gone already is left at that.
-  async cancelEvent(id: string): Promise<void> {
+  async cancelEvent(id: string, tell: "all" | "none" = "all"): Promise<void> {
     this.calendarAllowed();
     if (!eventId.test(id)) {
       throw new MeetingError("The calendar event has an invalid identifier.");
@@ -762,7 +786,7 @@ export class Google {
     await this.call(
       "cancelling the calendar event",
       `${this.endpoints.calendar}/calendars/primary/events/${id}`,
-      {method: "DELETE", parameters: {sendUpdates: "all"}, missingOk: true},
+      {method: "DELETE", parameters: {sendUpdates: tell}, missingOk: true},
     );
   }
 

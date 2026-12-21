@@ -993,6 +993,9 @@ export type SriMeetingsRead =
   | {
       state: "ready";
       connected: boolean;
+      // The address of the Google account signed in; "" if none is, or it
+      // was signed in before the address was kept.
+      account: string;
       meetings: SriMeeting[];
       problem: string;
     }
@@ -1013,22 +1016,16 @@ export type SriMeetings =
   | (Extract<SriMeetingsRead, {state: "ready"}> & {setup: SriMeetingsSetup})
   | Extract<SriMeetingsRead, {state: "error"}>;
 
-// Whether new meetings arrive and are prepared without anything more to do.
-// The client description is needed only to connect: a sign-in keeps its own
-// copy.
-export function meetingsSetUp(
-  connected: boolean,
-  setup: SriMeetingsSetup,
-): boolean {
-  return connected && setup.codex === "ready";
-}
-
 // What the window can ask of the meetings before they are listed: nothing,
 // a look at Google, signing in or out, choosing the file that describes the
 // app to Google, looking for Codex again, or opening Codex's own page.
 export const sriMeetingsSteps = [
   "list",
   "check",
+  // Everything it takes to be signed in to Google, in one go: the file
+  // that describes the app to Google is asked for first if this copy of
+  // the app has none, then Google's sign-in opens.
+  "sign-in",
   "connect",
   "disconnect",
   "client",

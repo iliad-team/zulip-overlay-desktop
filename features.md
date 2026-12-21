@@ -512,8 +512,10 @@ meets. None of them has a switch.
   brief are typed into where they are read. Meetings can be searched, and
   each side of a meeting downloaded as a file. A notification says when a
   new meeting is ready.
-- **Where:** Desktop app, SRI side. Does nothing until its three set-up
-  steps are done (`development.md`, "Setting up meetings").
+- **Where:** Desktop app, SRI side. Fetches nothing until the person has
+  signed in to Google, with the one button on the Meetings page, and
+  writes no notes until Codex is installed and signed in
+  (`development.md`, "Setting up meetings").
 - **Switch:** None in the app. Without a connected Google account nothing
   is fetched, and without Codex signed in nothing is written.
 - **Data:** This and S10 are the parts of SRI that send anything. From
@@ -722,8 +724,9 @@ meets. None of them has a switch.
 - **Checked by:** `tests/sri-store.test.mjs`, `tests/sri-ui.test.mjs` and
   `tests/sri-meetings.test.mjs`, run by the pull-request checks, with a
   stand-in Zulip and a stand-in Google. Posting was tried once by hand
-  against the real organization; the calendar has never been tried against
-  Google.
+  against the real organization; creating, changing and cancelling an
+  event was tried once against Google itself, with a test account and
+  nobody notified.
 - **Since:** Not released.
 
 ### S11 · Shared projects

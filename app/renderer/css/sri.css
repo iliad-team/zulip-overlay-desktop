@@ -1292,6 +1292,21 @@ body {
   font-size: 12px;
 }
 
+/* The one button that signs in to Google, with a line under it where the
+   app has to ask for a file first. */
+.sri-google-sign-in {
+  margin: 8px 0;
+}
+
+.sri-form-row[hidden] {
+  display: none;
+}
+
+.sri-google-client {
+  max-width: 70ch;
+  margin-top: 6px;
+}
+
 /* That a project is shared with the people in it. */
 .sri-share-mark {
   padding: 0 8px;

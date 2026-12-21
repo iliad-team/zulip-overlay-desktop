@@ -24,7 +24,6 @@ import {
   askedDay,
   daysBetween,
   eventWhen,
-  meetingsSetUp,
   planInvited,
   planPeople,
   questionPlans,
@@ -75,6 +74,10 @@ export type View = {
   waiting: number | undefined; // Meetings not finished with, once counted
   // Whether new meetings arrive without anything more to set up, once known.
   meetingsSetUp: boolean | undefined;
+  // What of Google's sign-in this copy of the app has: the file that
+  // describes it to Google, of the person's own or built in, or none.
+  // Undefined until the main process has said.
+  googleClient: "own" | "built-in" | "missing" | undefined;
   // The meetings on this computer; undefined while they are being read.
   meetings: SriMeetings | undefined;
   meetingFilter: "waiting" | "all"; // Which meetings the panel lists
@@ -321,8 +324,8 @@ function homePanel(view: View): Html {
                       >
                         <span class="sri-todo-count"></span>
                         <span class="sri-row-title"
-                          >Set up meetings, so that your Google Meet meetings
-                          arrive here with notes</span
+                          >Sign in with Google, for your calendar and the notes
+                          of your meetings</span
                         >
                       </button>
                     </li>`
@@ -1928,7 +1931,18 @@ function planCalendar(view: View, plan: SriPlan): Html {
               link in your Google Calendar, and Google invites the people.
               ${who}
             </p>
-            <div class="sri-form-row">
+            ${
+              view.meetingsSetUp === false
+                ? html`<p class="sri-row-meta">
+                      You are not signed in to Google yet.
+                    </p>
+                    ${googleSignIn(view, view.googleClient ?? "built-in")}`
+                : none
+            }
+            <div
+              class="sri-form-row"
+              ${view.meetingsSetUp === false ? html`hidden` : none}
+            >
               <button
                 class="sri-button sri-primary"
                 data-act="plan-event"
@@ -2549,142 +2563,119 @@ function meetingsSetup(inbox: SriMeetings | undefined): Html {
 
 type Inbox = Extract<SriMeetings, {state: "ready"}>;
 
-// One step of setting meetings up: done, or what to do and the buttons that
-// do it.
-function setupStep(
-  done: boolean,
-  title: string,
-  doneText: string,
-  todo: Html,
+// Signing in to Google, where nobody is signed in: one button. The same
+// sign-in serves the calendar (planned meetings are put there and people
+// invited) and the meetings with a transcript. Where this copy of the app
+// does not carry the file that describes it to Google, the button asks for
+// that file first, once.
+function googleSignIn(
+  view: View,
+  client: "own" | "built-in" | "missing",
 ): Html {
-  return html`<li class="sri-setup-step" data-done="${done}">
-    <span class="sri-setup-mark" aria-hidden="true">${done ? "✓" : ""}</span>
-    <div class="sri-setup-text">
-      <h3 class="sri-setup-title">
-        ${title}${done ? html`<span class="sri-setup-done"> · ${doneText}</span>` : none}
-      </h3>
-      ${done ? none : todo}
-    </div>
-  </li>`;
+  const busy = view.meetingBusy;
+  return html`<div class="sri-google-sign-in">
+    <button
+      class="sri-button sri-primary"
+      data-act="google-sign-in"
+      ${busy === "" ? "" : "disabled"}
+    >
+      ${
+        busy === "sign-in"
+          ? "Waiting for the sign-in in your browser…"
+          : "Sign in with Google"
+      }
+    </button>
+    ${
+      client === "missing"
+        ? html`<p class="sri-row-meta sri-google-client">
+            This copy of the app does not carry Iliad's Google client, so the
+            button first asks for the file google-client.json, once. Garrett or
+            a colleague who has meetings set up has it.
+          </p>`
+        : none
+    }
+  </div>`;
 }
 
-// What meetings need before they arrive by themselves: the Google client
-// description, the person's Google account, and Codex. Shown until all of
-// it is in place.
+// What stands on the Meetings page until someone is signed in to Google,
+// and, apart from that, what Codex still needs before notes are written.
 function meetingsSteps(view: View, inbox: Inbox): Html {
   const busy = view.meetingBusy;
   const {setup, connected} = inbox;
-  const disabled = busy === "" ? "" : "disabled";
-  return html`<section class="sri-section sri-setup">
-    <div class="sri-section-head">
-      <h2 class="sri-heading">Set up meetings</h2>
-    </div>
-    <p class="sri-setup-lede">
-      Meetings arrive here by themselves once these steps are done. A few
-      minutes after a Google Meet meeting with a transcript ends, the app
-      fetches the transcript, Codex writes notes from it, and you look them over
-      here. Everything stays on this computer until you save a version somewhere
-      else.
-    </p>
-    ${inbox.problem === "" ? none : html`<p class="sri-problem">${inbox.problem}</p>`}
-    <ol class="sri-setup-steps">
-      ${setupStep(
-        setup.client !== "missing" || connected,
-        "Google client description",
-        {
-          own: "chosen",
-          "built-in": "built into this app",
-          missing: "kept with the sign-in",
-        }[setup.client],
-        html`<p class="sri-setup-what">
-            The app signs in to Google with a client description, a file named
-            google-client.json. Ask a colleague who has meetings set up for
-            theirs (it is in ~/.config/sri on their computer), or make one as
-            “Setting up meetings” in development.md says. Then choose it here.
+  return html`${
+    connected
+      ? none
+      : html`<section class="sri-section sri-setup">
+          <div class="sri-section-head">
+            <h2 class="sri-heading">Google</h2>
+          </div>
+          <p class="sri-setup-lede">
+            One sign-in is all it takes. With it the app puts the meetings you
+            plan here in your Google Calendar and invites the people, and
+            fetches the transcripts of your Google Meet meetings so that notes
+            can be written from them. Google opens in your browser.
           </p>
-          <div class="sri-setup-actions">
-            <button
-              class="sri-button sri-primary"
-              data-act="meetings"
-              data-id="client"
-              ${disabled}
-            >
-              ${busy === "client" ? "Choosing…" : "Choose the file…"}
-            </button>
-          </div>`,
-      )}
-      ${setupStep(
-        connected,
-        "Your Google account",
-        "connected",
-        html`<p class="sri-setup-what">
-            Google opens in your browser to sign in. The app may then read your
-            Meet transcripts, make files in your Drive only when you save notes
-            there, and put the meetings you plan here in your calendar, change
-            them there and invite people to them.
-          </p>
-          <div class="sri-setup-actions">
-            <button
-              class="sri-button ${setup.client === "missing" ? "" : "sri-primary"}"
-              data-act="meetings"
-              data-id="connect"
-              ${busy === "" && setup.client !== "missing" ? "" : "disabled"}
-            >
-              ${
-                busy === "connect"
-                  ? "Waiting for the sign-in in your browser…"
-                  : "Connect Google…"
-              }
-            </button>
-          </div>`,
-      )}
-      ${setupStep(
-        setup.codex === "ready",
-        "Codex, which writes the notes",
-        "installed and signed in",
-        html`<p class="sri-setup-what">
+          ${
+            inbox.problem === ""
+              ? none
+              : html`<p class="sri-problem">${inbox.problem}</p>`
+          }
+          ${googleSignIn(view, setup.client)}
+        </section>`
+  }
+  ${
+    setup.codex === "ready"
+      ? none
+      : html`<section class="sri-section sri-codex-note">
+          <div class="sri-section-head">
+            <h2 class="sri-heading">Notes from transcripts</h2>
+          </div>
+          <p class="sri-setup-lede">
             ${
               setup.codex === "signed-out"
-                ? html`Codex is installed but not signed in. Run
-                    <code>codex login</code> in a terminal, then check again.`
-                : html`Install Codex, for example with
-                    <code>npm install -g @openai/codex</code> in a terminal,
-                    then sign in with <code>codex login</code>.`
+                ? html`Codex, which writes the notes of a meeting from its
+                    transcript on this computer, is installed but not signed in.
+                    Run <code>codex login</code> in a terminal.`
+                : html`The notes of a meeting are written from its transcript by
+                    Codex, on this computer, and Codex is not installed here:
+                    for example <code>npm install -g @openai/codex</code> in a
+                    terminal, then <code>codex login</code>.`
             }
-          </p>
-          <div class="sri-setup-actions">
+            The calendar and planned meetings do not need it.
             <button
-              class="sri-button"
+              class="sri-link"
               data-act="meetings"
               data-id="codex"
-              ${disabled}
+              ${busy === "" ? "" : "disabled"}
             >
               ${busy === "codex" ? "Checking…" : "Check again"}
             </button>
+            ·
             <button class="sri-link" data-act="meetings" data-id="codex-page">
               Codex's page
             </button>
-          </div>`,
-      )}
-    </ol>
-    <p class="sri-setup-lede">
-      Meet makes a transcript only when someone in the meeting turns transcripts
-      on. Meetings that ended before Google was connected are not fetched.
-    </p>
-  </section>`;
+          </p>
+        </section>`
+  }`;
 }
 
 // Whether new meetings arrive: Google connected or not, and what went
 // wrong the last time it was asked.
-function googleLine(view: View, connected: boolean, problem: string): Html {
+function googleLine(
+  view: View,
+  connected: boolean,
+  problem: string,
+  account = "",
+): Html {
   const busy = view.meetingBusy;
   return html`
     ${problem === "" ? none : html`<p class="sri-problem">${problem}</p>`}
     <p class="sri-detail-foot sri-row-meta">
       ${
         connected
-          ? html`Google Meet is connected: new transcripts are fetched and
-              prepared while this app is open ·
+          ? html`Signed in to Google${account === "" ? "" : ` as ${account}`}:
+              planned meetings go into its calendar, and new transcripts are
+              fetched and prepared while this app is open ·
               <button
                 class="sri-link"
                 data-act="meetings"
@@ -2698,23 +2689,11 @@ function googleLine(view: View, connected: boolean, problem: string): Html {
                 class="sri-link"
                 data-act="meetings"
                 data-id="disconnect"
-                data-confirm="Disconnect Google?"
+                data-confirm="Sign out of Google?"
               >
-                Disconnect
+                Sign out
               </button>`
-          : html`Google is not connected, so no new meetings arrive ·
-              <button
-                class="sri-link"
-                data-act="meetings"
-                data-id="connect"
-                ${busy === "" ? "" : "disabled"}
-              >
-                ${
-                  busy === "connect"
-                    ? "Waiting for the sign-in in your browser…"
-                    : "Connect Google…"
-                }
-              </button>`
+          : none
       }
     </p>
   `;
@@ -2860,7 +2839,7 @@ function meetingsPanel(view: View): Html {
     return html`${meetingsSetup(inbox)}${plannedSection(view)}`;
   }
 
-  const ready = meetingsSetUp(inbox.connected, inbox.setup);
+  const ready = inbox.connected && inbox.setup.codex === "ready";
   const query = view.meetingQuery.trim();
   const waiting = inbox.meetings.filter((meeting) => isWaiting(meeting));
   const shown = view.meetingFilter === "waiting" ? waiting : inbox.meetings;
@@ -2919,7 +2898,12 @@ function meetingsPanel(view: View): Html {
     }
     ${
       ready || inbox.connected
-        ? googleLine(view, inbox.connected, ready ? inbox.problem : "")
+        ? googleLine(
+            view,
+            inbox.connected,
+            inbox.connected ? inbox.problem : "",
+            inbox.account,
+          )
         : none
     }
   `;

@@ -249,14 +249,19 @@ it is kept).
   or background job. Meetings are kept under `~/.local/share/sri/meetings`,
   one folder a meeting, readable by this user only (the file layout is
   listed at the top of `sri-meetings.ts`).
-  - **Set up meetings.** Until meetings arrive by themselves, the Meetings
-    page starts with three steps, each marked once it is done, and the
-    overview says that meetings are to be set up: the Google client
-    description (chosen from a file, unless the app was built with one),
-    the person's Google account, and Codex installed and signed in (asked
-    of `codex login status`; "Check again" asks again, and so does every
-    visit to the page until it is ready). Connecting Google is offered only
-    once there is a client description. See
+  - **Signing in to Google** is one button, "Sign in with Google": on the
+    Meetings page until someone is signed in, and on a planned meeting's
+    page in place of the button that puts the meeting in the calendar, so
+    that nobody is sent elsewhere first (`googleSignIn` in `sri-views.ts`;
+    the step `sign-in` of `sri-meetings-open`). The one sign-in serves the
+    calendar and the transcripts. Where this copy of the app has no file
+    that describes it to Google, the same click first asks for that file,
+    once. The account that signs in is linked to the person among the
+    library's people, and its address is kept with the sign-in and shown
+    ("Signed in to Google as ..."). The overview says when nobody is signed
+    in. **Codex** is no part of signing in: while it is missing or signed
+    out, a note on the Meetings page says what it is for (notes from
+    transcripts) and that the calendar does not need it. See
     [Setting up meetings](#setting-up-meetings).
   - **Google.** The sign-in is in `~/.config/sri/meet-token.json`. Signing
     in uses the person's own client description,
@@ -610,30 +615,34 @@ desktop app.
 
 ## Setting up meetings
 
-Someone new opens SRI, then **Meetings**, and follows **Set up meetings**.
-The overview points there too. The three steps:
+Someone new opens SRI, then **Meetings**, and presses **Sign in with
+Google**. The overview points there too, and a planned meeting's page has
+the same button. What it takes:
 
 1. **The Google client description**, a file named `google-client.json`
    that tells Google which app is signing in. A release built with one (see
-   below) has this step done already. Otherwise ask a colleague who has
-   meetings set up for theirs (it is in `~/.config/sri` on their computer)
-   and choose it with **Choose the file…**; the app keeps a copy in
+   below) needs nothing from the person. Otherwise the button asks for the
+   file the first time: a colleague who has meetings set up has it (in
+   `~/.config/sri` on their computer); the app keeps a copy in
    `~/.config/sri/google-client.json`, readable by you only.
-2. **Your Google account.** **Connect Google…** opens Google's sign-in in
-   the browser. The app asks to read Meet's conference records and
-   transcripts (`meetings.space.readonly`), the names of the transcript
-   files (`drive.metadata.readonly`), to make files in your Drive only
-   when you save notes there (`drive.file`), and to see and change the
-   events in your calendars (`calendar.events`), which is how planned
-   meetings are put in the calendar, changed and cancelled, and people
-   invited to them. Someone who connected Google before the calendar was
-   asked for disconnects and connects again. The sign-in suggests accounts
-   of the organization's domain (`domain` in `sri-meetings-google.ts`).
-3. **Codex**, which writes the notes: install it (for example
-   `npm install -g @openai/codex`, or see
-   [its page](https://github.com/openai/codex)), then run `codex login` in a
-   terminal. The model it is asked for is `modelName` in
-   `sri-meetings-prepare.ts`; the Codex account must have access to it.
+2. **Your Google account.** Google's sign-in opens in the browser. The app
+   asks to read Meet's conference records and transcripts
+   (`meetings.space.readonly`), the names of the transcript files
+   (`drive.metadata.readonly`), to make files in your Drive only when you
+   save notes there (`drive.file`), and to see and change the events in
+   your calendars (`calendar.events`), which is how planned meetings are
+   put in the calendar, changed and cancelled, and people invited to them.
+   Someone who signed in before the calendar was asked for signs out and
+   in again. The sign-in suggests accounts of the organization's domain
+   (`domain` in `sri-meetings-google.ts`).
+
+For notes from transcripts, and for nothing else:
+
+- **Codex**, which writes the notes: install it (for example
+  `npm install -g @openai/codex`, or see
+  [its page](https://github.com/openai/codex)), then run `codex login` in a
+  terminal. The model it is asked for is `modelName` in
+  `sri-meetings-prepare.ts`; the Codex account must have access to it.
 
 Meet makes a transcript only when someone in the meeting turns transcripts
 on. Meetings that ended before Google was connected are not fetched.
