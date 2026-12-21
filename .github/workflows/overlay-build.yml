@@ -75,9 +75,12 @@ jobs:
       # Cloud downloads it), build it into the app, so that people connect
       # Google for meetings without a file of their own. Without the secret
       # each person chooses the file in the app.
+      # A test build takes it from SRI_GOOGLE_CLIENT_TEST where the first is
+      # not set, so that test builds can carry the client before it is
+      # decided that releases do. That secret is never read for a tag.
       - name: Build in the Google client for meetings
         env:
-          SRI_GOOGLE_CLIENT: ${{ secrets.SRI_GOOGLE_CLIENT }}
+          SRI_GOOGLE_CLIENT: ${{ secrets.SRI_GOOGLE_CLIENT || (inputs.test && github.ref_type != 'tag' && secrets.SRI_GOOGLE_CLIENT_TEST) || '' }}
         run: |
           if [ -z "$SRI_GOOGLE_CLIENT" ]; then
             echo "No SRI_GOOGLE_CLIENT secret; people choose the Google client file in the app."

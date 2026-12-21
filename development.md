@@ -153,6 +153,12 @@ copy on the same computer is left alone. The Google sign-in and the meetings
 are kept under `~/.config/sri` and `~/.local/share/sri`, which both copies
 use.
 
+A test build has the Google client description built in (see
+[Setting up meetings](#setting-up-meetings)) from the repository secret
+`SRI_GOOGLE_CLIENT`, or where that is not set from `SRI_GOOGLE_CLIENT_TEST`,
+which only a test build reads: so test builds can carry the client before it
+is decided that releases do.
+
 A release cannot be one: the file is ignored by git, the step that writes it
 does not run for a tag, the script refuses a tag, and a tag's build fails if
 the file is there all the same. Ask Muse does not work in a test build,
