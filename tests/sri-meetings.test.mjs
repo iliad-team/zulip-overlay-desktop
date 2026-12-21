@@ -598,6 +598,39 @@ test("signing in opens Google's page and keeps the result here", async (t) => {
 let budget;
 let features;
 
+test("a sign-in that is waited for can be opened again or given up", async (t) => {
+  // Google's page opens and nothing comes back: lost, or in the wrong
+  // browser. The page can be had again, and the waiting given up, which
+  // leaves the app as it was, ready for another try.
+  const before = google.connected();
+  t.assert.strictEqual(google.signInPage(), undefined);
+  let opened;
+  const waiting = google.connect((address) => {
+    opened = address;
+  });
+  await new Promise((resolve) => {
+    setTimeout(resolve, 50);
+  });
+  t.assert.match(opened, /\/auth\?response_type=code/v);
+  t.assert.strictEqual(google.signInPage(), opened);
+  google.cancelSignIn();
+  await t.assert.rejects(waiting, /sign-in was given up/v);
+  t.assert.strictEqual(google.signInPage(), undefined);
+  t.assert.strictEqual(google.connected(), before);
+  // A second sign-in takes the place of one still waiting.
+  const first = google.connect(() => undefined);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  const second = google.connect(() => undefined);
+  await t.assert.rejects(first, /given up/v);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  google.cancelSignIn();
+  await t.assert.rejects(second, /given up/v);
+});
+
 test("the first look only notes what is there; later meetings are fetched and prepared", async (t) => {
   // A meeting from before the app took this over is not fetched, and its
   // transcript is not sent to a model, unasked.

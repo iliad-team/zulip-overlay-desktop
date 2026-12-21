@@ -22,9 +22,11 @@ import {
   answeredDay,
   artifactsOf,
   askedDay,
+  clockIn,
   daysBetween,
   eventWhen,
   planInvited,
+  localZone,
   planPeople,
   questionPlans,
   splitAtLinks,
@@ -38,6 +40,8 @@ import {
   threadLabel,
   toDay,
   upcomingEvents,
+  zonePlace,
+  zonedMoment,
 } from "../../../common/sri.ts";
 
 // A question is open until it is sent off, then sent until an answer is in.
@@ -58,6 +62,9 @@ export type View = {
   expanded: ReadonlySet<string>; // Questions shown open in a list
   questionId: string | undefined; // The question whose page is open
   planId: string | undefined; // The planned meeting whose page is open
+  // Who is in the Zulip channel of that meeting's project, by Zulip number,
+  // once Zulip has said; undefined before, and where there is no channel.
+  channelMembers: ReadonlySet<number> | undefined;
   planBusy: boolean; // Google is being asked about its calendar event
   // How bringing the shared projects up to date last went, in words, and
   // whether the overlay service keeps projects at all, once it has said.
@@ -972,6 +979,21 @@ function projectPanel(view: View): Html {
                 Discussed in ${reference(project.channel)}
               </p>`
         }
+        ${
+          project.channel === ""
+            ? html`<p class="sri-lede sri-project-channel">
+                No Zulip channel yet.
+                <button
+                  class="sri-link"
+                  data-act="create-channel"
+                  data-id="${project.id}"
+                  title="Makes a private Zulip channel named after the project, with the people of the project who have a Zulip account in it"
+                >
+                  Create one for it
+                </button>
+              </p>`
+            : none
+        }
         ${shareLine(view, project)}
       </div>
       <div class="sri-head-actions">
@@ -1752,9 +1774,20 @@ function planWhen(plan: SriPlan): string {
     return "No day yet";
   }
 
-  return plan.time === null
-    ? fullDay(plan.date)
-    : `${fullDay(plan.date)}, ${plan.time}`;
+  if (plan.time === null) {
+    return fullDay(plan.date);
+  }
+
+  // Said in its own time zone, and where that is not this computer's,
+  // in this computer's time as well.
+  const here = localZone();
+  const moment = zonedMoment(plan.date, plan.time, plan.zone);
+  return plan.zone === "" || plan.zone === here
+    ? `${fullDay(plan.date)}, ${plan.time}`
+    : `${fullDay(plan.date)}, ${plan.time} ${zonePlace(plan.zone)} time (${clockIn(
+        moment,
+        here,
+      )}${toDay(moment) === plan.date ? "" : ` on ${shortDay(toDay(moment))}`} your time)`;
 }
 
 // A planned meeting in a list: when it is, its name, and what it is about.
@@ -1883,13 +1916,19 @@ function planBox(
 // date and to cancel it.
 function planCalendar(view: View, plan: SriPlan): Html {
   const {invited, unlinked} = planInvited(view.library, plan);
+  const guests =
+    plan.guests.length === 0
+      ? ""
+      : ` Also invited, by email: ${plan.guests.join(", ")}.`;
   const names = (people: SriPerson[]): string =>
     people.map((one) => one.name).join(", ");
   const who = html`${
     invited.length === 0
-      ? "Nobody in this meeting has a Google account linked, so nobody is invited."
+      ? plan.guests.length === 0
+        ? "Nobody in this meeting has a Google account linked, so nobody is invited."
+        : "Nobody in this meeting has a Google account linked."
       : `Invited: ${names(invited)}.`
-  }
+  }${guests}
   ${
     unlinked.length === 0
       ? ""
@@ -1915,7 +1954,7 @@ function planCalendar(view: View, plan: SriPlan): Html {
     </section>`;
   }
 
-  const addresses = invited.map((one) => one.google);
+  const {addresses} = planInvited(view.library, plan);
   const changed =
     event !== null &&
     (event.invited.length !== addresses.length ||
@@ -2017,6 +2056,14 @@ function planPanel(view: View): Html {
   // Whoever is in the project or in the meeting can own a goal.
   const candidates = library.people.filter(
     (one) => members.has(one.id) || inIt.has(one.id),
+  );
+  // Whoever is in the project's Zulip channel and not yet in the meeting
+  // is suggested first.
+  const suggested = library.people.filter(
+    (one) =>
+      one.zulipId !== null &&
+      view.channelMembers?.has(one.zulipId) === true &&
+      !inIt.has(one.id),
   );
   const onIt = new Set(plan.items.map((item) => item.questionId));
   const more = library.questions.filter(
@@ -2225,13 +2272,70 @@ function planPanel(view: View): Html {
               )}
             </ul>`
       }
+      ${
+        plan.guests.length === 0
+          ? none
+          : html`<ul class="sri-rows sri-members sri-guests">
+              ${join(
+                plan.guests.map(
+                  (email) =>
+                    html`<li class="sri-row sri-member">
+                      <span class="sri-row-title sri-member-name"
+                        >${email}
+                        <span class="sri-row-meta"
+                          >invited by email, for this meeting only</span
+                        ></span
+                      >
+                      <button
+                        class="sri-link sri-danger"
+                        data-act="plan-drop-guest"
+                        data-id="${email}"
+                        aria-label="Take ${email} off this meeting"
+                        title="Take off this meeting"
+                      >
+                        ×
+                      </button>
+                    </li>`,
+                ),
+              )}
+            </ul>`
+      }
+      ${
+        suggested.length === 0
+          ? none
+          : html`<div class="sri-narrow sri-plan-suggested">
+              <span class="sri-narrow-label"
+                >In ${threadLabel(project?.channel ?? "")}</span
+              >
+              ${join(
+                suggested.map(
+                  (one) =>
+                    html`<button
+                      class="sri-chip"
+                      data-act="plan-add"
+                      data-id="${one.name}"
+                      title="Put ${one.name} in this meeting"
+                    >
+                      + ${one.name}
+                    </button>`,
+                ),
+              )}
+              ${
+                suggested.length > 1
+                  ? html`<button class="sri-link" data-act="plan-add-all">
+                      Add all ${suggested.length}
+                    </button>`
+                  : none
+              }
+            </div>`
+      }
       <form class="sri-inline-form" data-form="plan-person">
         <input
           class="sri-input sri-plan-person-input"
           name="text"
-          maxlength="120"
+          maxlength="200"
           list="sri-plan-directory"
-          placeholder="Add someone by name"
+          placeholder="Add someone by name, or by email if they are not on Zulip"
           aria-label="Someone to add to this meeting"
           data-draft="plan-person-${plan.id}"
           autocomplete="off"
@@ -2242,8 +2346,13 @@ function planPanel(view: View): Html {
       <datalist id="sri-plan-directory">
         ${join(
           [
-            ...library.people.filter((one) => members.has(one.id)),
-            ...library.people.filter((one) => !members.has(one.id)),
+            ...suggested,
+            ...library.people.filter(
+              (one) => members.has(one.id) && !suggested.includes(one),
+            ),
+            ...library.people.filter(
+              (one) => !members.has(one.id) && !suggested.includes(one),
+            ),
           ]
             .filter((one) => !inIt.has(one.id))
             .map((one) => html`<option value="${one.name}"></option>`),
@@ -2585,6 +2694,24 @@ function googleSignIn(
           : "Sign in with Google"
       }
     </button>
+    ${
+      busy === "sign-in"
+        ? html`<p class="sri-row-meta sri-google-waiting">
+            Lost the page, or it opened in the wrong browser?
+            <button class="sri-link" data-act="google-waiting" data-id="again">
+              Open it again
+            </button>
+            ·
+            <button class="sri-link" data-act="google-waiting" data-id="copy">
+              Copy its link
+            </button>
+            to paste where you want it ·
+            <button class="sri-link" data-act="google-waiting" data-id="cancel">
+              Give up
+            </button>
+          </p>`
+        : none
+    }
     ${
       client === "missing"
         ? html`<p class="sri-row-meta sri-google-client">

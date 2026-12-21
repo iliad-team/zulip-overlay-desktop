@@ -86,6 +86,7 @@ export type MainCall = {
   ) => SriMeetingNotes;
   "sri-meeting-retry": (id: string) => SriMeeting[];
   "sri-plan-event": (id: string, what: "send" | "cancel") => SriLibrary;
+  "sri-google-sign-in": (what: "again" | "copy" | "cancel") => boolean;
   "sri-share": (step: ShareStepAsked) => ShareStepDone;
   // From a Zulip page of the overlay's organization: a message to make an
   // SRI question of. It is handed to the window as "sri-draft-question".

@@ -4,6 +4,7 @@ import {
   type IpcMainInvokeEvent,
   Notification,
   app,
+  clipboard,
   dialog,
   session,
   webContents,
@@ -380,6 +381,35 @@ export function registerSri(window: BrowserWindow): void {
 
     const ready = {...opened, setup: await setup(step === "codex")};
     return problem === "" ? ready : {...ready, problem};
+  });
+  // While Google's sign-in is waited for: its page is opened again, its
+  // link copied (for the browser profile the person means to use), or the
+  // waiting given up. False if no sign-in is under way.
+  ipcMain.handle("sri-google-sign-in", async (event, what) => {
+    authorize(event);
+    const page = google.signInPage();
+    if (page === undefined) {
+      return false;
+    }
+
+    switch (z.enum(["again", "copy", "cancel"]).parse(what)) {
+      case "again": {
+        await shell.openExternal(page);
+        break;
+      }
+
+      case "copy": {
+        clipboard.writeText(page);
+        break;
+      }
+
+      case "cancel": {
+        google.cancelSignIn();
+        break;
+      }
+    }
+
+    return true;
   });
   ipcMain.handle("sri-meetings-waiting", async (event) => {
     authorize(event);

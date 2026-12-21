@@ -210,14 +210,37 @@ const planItem = z.object({
 const planRole = z.string().trim().max(40);
 const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/v);
 const planLength = z.number().int().min(5).max(1440);
+
+// Whether a name is a time zone this computer knows.
+export function isZone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", {timeZone: zone}).format(0);
+    return zone !== "";
+  } catch {
+    return false;
+  }
+}
+
+const planZone = z
+  .string()
+  .max(60)
+  .refine((zone) => zone === "" || isZone(zone), {
+    message: "That is not a time zone.",
+  });
 export const sriPlanSchema = z.object({
   id: z.uuid(),
   projectId: z.uuid(),
   title,
   date: day.nullable(),
-  time: clock.nullable(), // In the time of this computer
+  time: clock.nullable(), // In `zone`
+  // The time zone its day and time are said in, as "Europe/Amsterdam"; ""
+  // for one from before zones were kept, whose time is this computer's.
+  zone: planZone.default(""),
   minutes: planLength.default(60),
   people: z.array(z.object({personId: z.uuid(), role: planRole})).max(200),
+  // People invited by address alone, who have no Zulip account: they are
+  // of this meeting only and are not kept among the library's people.
+  guests: z.array(z.email().max(200)).max(100).default([]),
   items: z.array(planItem).max(50),
   held: z.boolean().default(false),
   thread: z.string().max(2000).default(""),
@@ -326,6 +349,17 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     date: day.nullable(),
     time: clock.nullable(),
     minutes: planLength,
+    zone: planZone.optional(), // Left out, it stays as it is
+  }),
+  // Invites someone to a meeting by address alone, or takes them off it.
+  z.object({
+    type: z.literal("plan-guest"),
+    id: z.uuid(),
+    email: z
+      .email()
+      .max(200)
+      .transform((address) => address.toLowerCase()),
+    on: z.boolean(),
   }),
   z.object({
     type: z.literal("plan-question"),
@@ -552,24 +586,85 @@ export function planPeople(
 export function planInvited(
   library: SriLibrary,
   plan: SriPlan,
-): {invited: SriPerson[]; unlinked: SriPerson[]} {
+): {invited: SriPerson[]; unlinked: SriPerson[]; addresses: string[]} {
   const inIt = planPeople(library, plan).map((one) => one.person);
+  const invited = inIt.filter((one) => one.google !== "");
   return {
-    invited: inIt.filter((one) => one.google !== ""),
+    invited,
     unlinked: inIt.filter((one) => one.google === ""),
+    // Every address an invitation goes to: theirs, and the guests'.
+    addresses: [
+      ...new Set([...invited.map((one) => one.google), ...plan.guests]),
+    ],
   };
 }
 
-// When a planned meeting starts and ends, in the time of this computer;
-// undefined until it has a day and a time.
+// The time zone of this computer.
+export function localZone(): string {
+  return new Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+// A time zone as a place: "America/Los_Angeles" is "Los Angeles".
+export function zonePlace(zone: string): string {
+  return (zone.split("/").at(-1) ?? zone).replaceAll("_", " ");
+}
+
+// The moment a day and a time of day are in a time zone; in this computer's
+// own time where the zone is "" or not known here.
+export function zonedMoment(day: string, clock: string, zone: string): Date {
+  const [year, month, date] = day.split("-").map(Number);
+  const [hour, minute] = clock.split(":").map(Number);
+  if (!isZone(zone)) {
+    return new Date(year!, month! - 1, date, hour, minute);
+  }
+
+  // As if the wall clock were UTC, then moved by what the zone is ahead of
+  // UTC at that moment; twice, for the hours around a change of clocks.
+  const wall = Date.UTC(year!, month! - 1, date, hour, minute);
+  const ahead = (at: number): number => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).formatToParts(new Date(at));
+    const part = (type: string): number =>
+      Number(parts.find((one) => one.type === type)?.value);
+    return (
+      Date.UTC(
+        part("year"),
+        part("month") - 1,
+        part("day"),
+        part("hour"),
+        part("minute"),
+      ) - at
+    );
+  };
+
+  return new Date(wall - ahead(wall - ahead(wall)));
+}
+
+// The time of day a moment is in a time zone, as "15:30".
+export function clockIn(moment: Date, zone: string): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    ...(isZone(zone) && {timeZone: zone}),
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(moment);
+}
+
+// The moments a planned meeting starts and ends, its day and time being
+// said in its time zone; undefined until it has a day and a time.
 export function planTimes(plan: SriPlan): {start: Date; end: Date} | undefined {
   if (plan.date === null || plan.time === null) {
     return undefined;
   }
 
-  const [year, month, date] = plan.date.split("-").map(Number);
-  const [hour, minute] = plan.time.split(":").map(Number);
-  const start = new Date(year!, month! - 1, date, hour, minute);
+  const start = zonedMoment(plan.date, plan.time, plan.zone);
   return {start, end: new Date(start.getTime() + plan.minutes * 60_000)};
 }
 
@@ -608,23 +703,33 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
   const when =
     plan.date === null
       ? "No day yet"
-      : `${plan.date}${plan.time === null ? "" : ` ${plan.time}`}`;
+      : `${plan.date}${plan.time === null ? "" : ` ${plan.time}`}${
+          plan.time === null || plan.zone === ""
+            ? ""
+            : ` ${zonePlace(plan.zone)} time`
+        }`;
   return [
     `**${plan.held ? "Held" : "Planned"}:** ${when}${
       plan.date !== null && plan.time !== null
         ? `, ${plan.minutes} minutes`
         : ""
     }`,
-    ...(people.length === 0
+    ...(people.length === 0 && plan.guests.length === 0
       ? []
       : [
-          `**People:** ${people
-            .map((one) =>
+          `**People:** ${[
+            ...people.map((one) =>
               one.role === ""
                 ? one.person.name
                 : `${one.person.name} (${one.role})`,
-            )
-            .join(", ")}`,
+            ),
+            // Their addresses are not for a channel to read.
+            ...(plan.guests.length === 0
+              ? []
+              : [
+                  `${plan.guests.length} ${plan.guests.length === 1 ? "guest" : "guests"} by email`,
+                ]),
+          ].join(", ")}`,
         ]),
     ...plan.items.flatMap((item, index) => {
       const question = library.questions.find(
@@ -711,6 +816,15 @@ export function zulipChannel(
     id: Number(match.groups.id),
     slug: match.groups.slug ?? "",
   };
+}
+
+// A link to a channel, as Zulip writes one: its number and its name.
+export function zulipChannelLink(
+  origin: string,
+  id: number,
+  name: string,
+): string {
+  return `${origin}/#narrow/channel/${id}-${topicInLink(name.replaceAll(" ", "-"))}`;
 }
 
 // A link to a topic of that channel, at one of its messages if one is

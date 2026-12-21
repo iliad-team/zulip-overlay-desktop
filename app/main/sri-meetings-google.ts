@@ -147,6 +147,9 @@ export class Google {
   private readonly clientFile: string;
   private readonly builtIn: string | undefined;
   private readonly endpoints: GoogleEndpoints;
+  // A sign-in that is under way: Google's page for it, and the way to
+  // give it up.
+  private pending: {url: string; cancel: () => void} | undefined;
 
   // `builtIn` is where a release keeps the client description it was built
   // with, if it was built with one. The person's own description, in
@@ -446,6 +449,9 @@ export class Google {
       );
     }
 
+    // One sign-in at a time: a new one takes the place of one still waiting.
+    this.pending?.cancel();
+    let cancel = (): void => undefined;
     const verifier = crypto.randomBytes(48).toString("base64url");
     const state = crypto.randomBytes(24).toString("base64url");
     const server = http.createServer();
@@ -460,6 +466,9 @@ export class Google {
         timer = setTimeout(() => {
           reject(new MeetingError("The Google sign-in was not completed."));
         }, 300_000);
+        cancel = () => {
+          reject(new MeetingError("The Google sign-in was given up."));
+        };
         server.on("request", (request, response) => {
           const asked = new URL(request.url ?? "/", redirect);
           const given = asked.searchParams.get("code");
@@ -504,6 +513,7 @@ export class Google {
         prompt: "consent",
         hd: domain,
       }).toString();
+      this.pending = {url: consent.href, cancel};
       await open(consent.href);
       const grant = await this.exchange({
         grant_type: "authorization_code",
@@ -543,10 +553,25 @@ export class Google {
 
       return address;
     } finally {
+      if (this.pending?.cancel === cancel) {
+        this.pending = undefined;
+      }
+
       clearTimeout(timer);
       server.close();
       server.closeAllConnections();
     }
+  }
+
+  // Google's page of the sign-in that is under way, for opening it again
+  // or in another browser; undefined if none is.
+  signInPage(): string | undefined {
+    return this.pending?.url;
+  }
+
+  // Gives up the sign-in that is under way.
+  cancelSignIn(): void {
+    this.pending?.cancel();
   }
 
   // Takes the sign-in back at Google and forgets it here. Meetings already

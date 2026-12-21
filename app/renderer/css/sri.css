@@ -1307,6 +1307,19 @@ body {
   margin-top: 6px;
 }
 
+/* A box to tick in a dialog, with what it means beside it. */
+.sri-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 13px;
+}
+
+.sri-field[hidden] {
+  display: none;
+}
+
 /* That a project is shared with the people in it. */
 .sri-share-mark {
   padding: 0 8px;

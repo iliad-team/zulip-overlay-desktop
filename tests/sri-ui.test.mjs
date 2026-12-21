@@ -10,7 +10,13 @@ import {setImmediate, setTimeout as wait} from "node:timers/promises";
 
 import {JSDOM} from "jsdom";
 
-import {addDays, toDay} from "../app/common/sri.ts";
+import {
+  addDays,
+  localZone,
+  toDay,
+  zonePlace,
+  zonedMoment,
+} from "../app/common/sri.ts";
 import {cancelPlanEvent, sendPlanEvent} from "../app/main/sri-plan-events.ts";
 import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
@@ -40,8 +46,13 @@ registerHooks({
 const {mountSri} = await import("../app/renderer/js/pages/sri.ts");
 const {foldSections, foldedAtFirst} =
   await import("../app/renderer/js/pages/sri-views.ts");
-const {zulipPeople, zulipPost, zulipScript} =
-  await import("../app/renderer/js/pages/sri-zulip.ts");
+const {
+  zulipChannelMembers,
+  zulipCreateChannel,
+  zulipPeople,
+  zulipPost,
+  zulipScript,
+} = await import("../app/renderer/js/pages/sri-zulip.ts");
 
 // One page, one library; each test below carries on from the one before.
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sri-ui-test-"));
@@ -123,6 +134,7 @@ let serviceSays = () => undefined;
 // Google Calendar as the main process would reach it: what it was asked,
 // and why it refuses, if it does.
 const calendarAsked = [];
+const calendarEvents = []; // When each was, and in which zone
 let calendarRefuses = "";
 const calendar = {
   account: async () => "ada@iliad.ac",
@@ -132,6 +144,7 @@ const calendar = {
     }
 
     calendarAsked.push(["save", event.id, event.title, event.attendees]);
+    calendarEvents.push({start: event.start.toISOString(), zone: event.zone});
     return {
       id: "event1",
       url: "https://calendar.google.com/event?eid=event1",
@@ -3737,7 +3750,7 @@ test("a meeting is planned from a question, in its project, and posted as a thre
       channel: 77,
       topic: "2027-01-12 Widths",
       content: [
-        "**Planned:** 2027-01-12 15:30, 45 minutes",
+        `**Planned:** 2027-01-12 15:30 ${zonePlace(localZone())} time, 45 minutes`,
         "**People:** Noor Haddad (Lead), Ada Park",
         "",
         "**1. Every width?**",
@@ -3956,6 +3969,308 @@ test("Google is signed in to from a planned meeting's page, where the calendar n
     false,
   );
   t.assert.notStrictEqual($(".sri-plan-calendar"), null);
+});
+
+test("a meeting has a time zone, guests by email and the channel's people; a project gets a channel", async (t) => {
+  const library = () => store.read();
+  const project = () =>
+    library().projects.find((one) => one.title === "Probe study");
+  const plan = () => library().plans.at(-1);
+  const typed = async (box, value) => {
+    box.value = value;
+    box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+    await flush();
+  };
+
+  // What is run in the Zulip page for a channel: who is in it, and making
+  // one, private, with people in it.
+  const asked = [];
+  const fetched = t.mock.method(
+    globalThis,
+    "fetch",
+    async (address, options) => {
+      asked.push([
+        address,
+        options?.method ?? "GET",
+        [...(options?.body ?? [])],
+      ]);
+      const answers = {
+        "/json/streams/77/members": {subscribers: [11, 12, 13]},
+        "/json/users/me/subscriptions": {subscribed: {11: ["Fresh"]}},
+        "/json/get_stream_id?stream=Fresh%20channel": {stream_id: 88},
+      };
+      return {ok: true, status: 200, json: async () => answers[address]};
+    },
+  );
+  // The page's own address, which the script reads.
+  globalThis.location = dom.window.location;
+  t.after(() => {
+    delete globalThis.location;
+  });
+  t.assert.deepStrictEqual(await zulipChannelMembers(77), {
+    members: [11, 12, 13],
+  });
+  const token = document.createElement("input");
+  token.name = "csrfmiddlewaretoken";
+  token.value = "tok";
+  document.body.append(token);
+  t.assert.deepStrictEqual(
+    await zulipCreateChannel({
+      name: "Fresh channel",
+      description: "About it",
+      members: [11, 12],
+    }),
+    {ok: true, id: 88, origin: "https://local.invalid", existed: false},
+  );
+  t.assert.deepStrictEqual(asked.at(-2), [
+    "/json/users/me/subscriptions",
+    "POST",
+    [
+      ["subscriptions", '[{"name":"Fresh channel","description":"About it"}]'],
+      ["invite_only", "true"],
+      ["announce", "false"],
+      ["principals", "[11,12]"],
+    ],
+  ]);
+  fetched.mock.mockImplementation(async () => ({
+    ok: false,
+    status: 400,
+    json: async () => ({msg: "Insufficient permission"}),
+  }));
+  t.assert.deepStrictEqual(
+    await zulipCreateChannel({name: "x", description: "", members: []}),
+    {
+      ok: false,
+      error: "Insufficient permission",
+    },
+  );
+  t.assert.strictEqual(await zulipChannelMembers(77), null);
+  token.remove();
+  fetched.mock.restore();
+
+  // The Zulip page as SRI finds it: Ada, Noor and Lena are in the
+  // project's channel, and a channel can be made.
+  zulipSays = (script) => {
+    if (script.startsWith("(async function zulipChannelMembers")) {
+      return {members: [11, 12, 13]};
+    }
+
+    if (script.startsWith("(async function zulipCreateChannel")) {
+      return {
+        ok: true,
+        id: 88,
+        origin: "https://alignment-theory.zulipchat.com",
+        existed: false,
+      };
+    }
+
+    return undefined;
+  };
+
+  t.after(() => {
+    zulipSays = () => undefined;
+  });
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [{zulipId: 13, name: "Lena Brandt", email: ""}],
+  });
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+
+  // "New meeting" can make the project it is to live in.
+  await click('.sri-nav-item[data-go="meetings"]');
+  await click('[data-act="new-plan"]');
+  t.assert.strictEqual($("dialog [data-new-project]").hidden, true);
+  await typed($('dialog [name="projectId"]'), "");
+  t.assert.strictEqual($("dialog [data-new-project]").hidden, false);
+  await submit("dialog form");
+  t.assert.match(text(".sri-dialog-error"), /Name the project/v);
+  fill('dialog [name="project"]', "Made for a meeting");
+  fill('dialog [name="title"]', "Kick-off");
+  await submit("dialog form");
+  t.assert.strictEqual(text(".sri-title"), "Kick-off");
+  const made = library().projects.at(-1);
+  t.assert.deepStrictEqual(
+    [made.title, plan().projectId],
+    ["Made for a meeting", made.id],
+  );
+  await click('[data-act="delete-plan"]');
+  await click('[data-act="delete-plan"]');
+
+  // A project without a channel offers to make one: private, named after
+  // it, with its people; the project is then linked to it.
+  await click('.sri-nav-item[data-go="projects"]');
+  await click(`[data-act="show-project"][data-id="${made.id}"]`);
+  t.assert.match(
+    text(".sri-project-channel"),
+    /No Zulip channel yet\. Create one for it/v,
+  );
+  await click('[data-act="create-channel"]');
+  await flush();
+  const [, script] = zulipAsked.at(-1);
+  t.assert.match(
+    script,
+    /"name":"Made for a meeting","description":"","members":\[11\]\}\)$/v,
+  );
+  t.assert.strictEqual(
+    library().projects.at(-1).channel,
+    "https://alignment-theory.zulipchat.com/#narrow/channel/88-Made-for-a-meeting",
+  );
+  t.assert.match(
+    text(".sri-status"),
+    /Made the private channel Made for a meeting, with 1 person in it/v,
+  );
+  t.assert.match(
+    text(".sri-project-channel"),
+    /Discussed in Made for a meeting/v,
+  );
+  await click('[data-act="delete-project"]');
+  await click('[data-act="delete-project"]');
+  // A new project can have its channel made along with it.
+  await click('[data-act="new-project"]');
+  fill('dialog [name="title"]', "With a channel");
+  $('dialog [name="makeChannel"]').checked = true;
+  await submit("dialog form");
+  await wait(20);
+  await flush();
+  t.assert.match(
+    library().projects.at(-1).channel,
+    /channel\/88-With-a-channel$/v,
+  );
+  await click('[data-act="delete-project"]');
+  await click('[data-act="delete-project"]');
+
+  // A meeting in a project with a channel: whoever is in the channel and
+  // not in the meeting yet is suggested, one at a time or all at once.
+  await click(`[data-act="show-project"][data-id="${project().id}"]`);
+  await click('.sri-section [data-act="plan-meeting"]');
+  await flush();
+  const suggested = () =>
+    $$(".sri-plan-suggested .sri-chip").map((chip) => chip.textContent.trim());
+  t.assert.match(text(".sri-plan-suggested"), /^ ?In probe study/v);
+  t.assert.deepStrictEqual(suggested(), [
+    "+ Ada Park",
+    "+ Noor Haddad",
+    "+ Lena Brandt",
+  ]);
+  await click(".sri-plan-suggested .sri-chip");
+  t.assert.deepStrictEqual(suggested(), ["+ Noor Haddad", "+ Lena Brandt"]);
+  await click('[data-act="plan-add-all"]');
+  t.assert.strictEqual($(".sri-plan-suggested"), null);
+  t.assert.strictEqual(plan().people.length, 3);
+  t.assert.strictEqual(text(".sri-status"), "2 people added.");
+
+  // Someone without a Zulip account is invited by address, to this
+  // meeting alone: no person is made of them.
+  const people = library().people.length;
+  fill(".sri-plan-person-input", "Guest@Elsewhere.org");
+  await submit('[data-form="plan-person"]');
+  t.assert.deepStrictEqual(plan().guests, ["guest@elsewhere.org"]);
+  t.assert.strictEqual(library().people.length, people);
+  t.assert.match(
+    text(".sri-guests"),
+    /guest@elsewhere\.org invited by email, for this meeting only/v,
+  );
+  t.assert.match(
+    text(".sri-plan-calendar"),
+    /Also invited, by email: guest@elsewhere\.org\./v,
+  );
+
+  // Its time is said in a time zone: this computer's unless another is
+  // chosen, with those used in the project and a few others offered.
+  await click('[data-act="edit-plan"]');
+  t.assert.strictEqual($('dialog [name="zone"]').value, localZone());
+  t.assert.ok(
+    $$("#sri-zones option").some(
+      (option) =>
+        option.value === "America/Los_Angeles" &&
+        /Bay Area/v.test(option.textContent),
+    ),
+  );
+  fill('dialog [name="date"]', "2027-01-12");
+  fill('dialog [name="time"]', "15:30");
+  fill('dialog [name="zone"]', "Mars/Olympus");
+  await submit("dialog form");
+  t.assert.match(text(".sri-dialog-error"), /not a time zone/v);
+  fill('dialog [name="zone"]', "America/Los_Angeles");
+  await submit("dialog form");
+  t.assert.deepStrictEqual(
+    [plan().time, plan().zone],
+    ["15:30", "America/Los_Angeles"],
+  );
+  if (localZone() !== "America/Los_Angeles") {
+    t.assert.match(
+      text(".sri-lede"),
+      /15:30 Los Angeles time \(\d\d:\d\d(?: on \w+ \d+)? your time\)/v,
+    );
+  }
+
+  // The calendar gets the moment that is, in that zone, and the guest
+  // among those invited.
+  await click('[data-act="plan-event"]');
+  t.assert.deepStrictEqual(calendarAsked.at(-1)[3].toSorted(), [
+    "ada@iliad.ac",
+    "guest@elsewhere.org",
+    "noor@iliad.ac",
+  ]);
+  t.assert.deepStrictEqual(calendarEvents.at(-1), {
+    start: zonedMoment(
+      "2027-01-12",
+      "15:30",
+      "America/Los_Angeles",
+    ).toISOString(),
+    zone: "America/Los_Angeles",
+  });
+  t.assert.strictEqual(calendarEvents.at(-1).start, "2027-01-12T23:30:00.000Z");
+  await click('[data-act="plan-drop-guest"]');
+  t.assert.deepStrictEqual(plan().guests, []);
+  // The zone a project's meetings use is offered for its next one.
+  await click('[data-act="edit-plan"]');
+  t.assert.match(
+    $$("#sri-zones option").find(
+      (option) => option.value === "America/Los_Angeles",
+    ).textContent,
+    /used in this project/v,
+  );
+  await click("dialog [data-cancel]");
+  await click('[data-act="delete-plan"]');
+  await click('[data-act="delete-plan"]');
+
+  // A question made from a message in the project's channel is filed
+  // under that project, unless the person chooses otherwise.
+  heard["sri-draft-question"](
+    {},
+    {
+      draft: "300-1",
+      text: "Asked in the project's channel",
+      detail: "",
+      thread:
+        "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study/topic/plans/near/300",
+      askedBy: "Bob",
+      muse: "none",
+      askedOn: null,
+    },
+  );
+  await flush();
+  t.assert.strictEqual($('dialog [name="projectId"]').value, project().id);
+  await click("dialog [data-cancel]");
+  heard["sri-draft-question"](
+    {},
+    {
+      draft: "301-1",
+      text: "Asked elsewhere",
+      detail: "",
+      thread:
+        "https://alignment-theory.zulipchat.com/#narrow/channel/30-plans/topic/plans/near/301",
+      askedBy: "Bob",
+      muse: "none",
+      askedOn: null,
+    },
+  );
+  await flush();
+  t.assert.strictEqual($('dialog [name="projectId"]').value, "");
+  await click("dialog [data-cancel]");
 });
 
 test("a project is shared with the people in it, and what one changes the others see", async (t) => {

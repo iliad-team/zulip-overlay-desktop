@@ -13,8 +13,14 @@ import {
   knownPeople,
   linksIn,
   parseThreads,
+  clockIn,
+  isZone,
   personNamed,
+  planInvited,
   planMarkdown,
+  zonePlace,
+  zonedMoment,
+  zulipChannelLink,
   planPeople,
   planTimes,
   questionPlans,
@@ -1381,4 +1387,95 @@ test("a link to a Zulip channel is taken apart and made into links to its topics
   );
   t.assert.strictEqual(zulipChannel("not a link"), undefined);
   t.assert.strictEqual(zulipTopic(""), undefined);
+});
+
+test("a meeting's time is said in a time zone, and guests are invited by address", async (t) => {
+  const {store} = await fixture(t);
+  const [project] = store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const plan = store
+    .act({type: "plan-meeting", projectId: project.id, questionId: null})
+    .plans.at(-1);
+  t.assert.deepStrictEqual([plan.zone, plan.guests], ["", []]);
+  const saved = {
+    type: "save-plan",
+    id: plan.id,
+    title: "Widths",
+    date: "2027-01-12",
+    time: "15:30",
+    minutes: 45,
+  };
+  // Without a zone its time is this computer's, as it was before zones.
+  const here = planTimes(store.act(saved).plans[0]).start;
+  t.assert.strictEqual(here.getHours() * 60 + here.getMinutes(), 930);
+  // In a zone, it is that moment wherever it is read; summer time counts.
+  const there = store.act({...saved, zone: "America/Los_Angeles"}).plans[0];
+  t.assert.strictEqual(
+    planTimes(there).start.toISOString(),
+    "2027-01-12T23:30:00.000Z",
+  );
+  t.assert.strictEqual(
+    planTimes(
+      store.act({...saved, date: "2027-07-12", zone: "Europe/Amsterdam"})
+        .plans[0],
+    ).start.toISOString(),
+    "2027-07-12T13:30:00.000Z",
+  );
+  // A change that names no zone leaves it; one that is none is refused.
+  t.assert.strictEqual(store.act(saved).plans[0].zone, "Europe/Amsterdam");
+  t.assert.throws(() => store.act({...saved, zone: "Mars/Olympus"}), Error);
+  t.assert.strictEqual(
+    clockIn(
+      zonedMoment("2027-01-12", "15:30", "America/Los_Angeles"),
+      "Europe/Amsterdam",
+    ),
+    "00:30",
+  );
+  t.assert.deepStrictEqual(
+    [zonePlace("America/Los_Angeles"), isZone("Europe/Berlin"), isZone("")],
+    ["Los Angeles", true, false],
+  );
+
+  // Guests are addresses on this meeting alone: each once, in lower case,
+  // and no person of the library.
+  const guest = {type: "plan-guest", id: plan.id, on: true};
+  store.act({...guest, email: "Guest@Elsewhere.org"});
+  store.act({...guest, email: "guest@elsewhere.org"});
+  store.act({...guest, email: "second@elsewhere.org"});
+  t.assert.throws(() => store.act({...guest, email: "not an address"}), Error);
+  const now = () => store.read().plans[0];
+  t.assert.deepStrictEqual(now().guests, [
+    "guest@elsewhere.org",
+    "second@elsewhere.org",
+  ]);
+  t.assert.deepStrictEqual(store.read().people, []);
+  // They are invited along with everyone in it who has a Google account
+  // linked, and counted, not named, in what is posted to Zulip.
+  store.act({type: "plan-person", id: plan.id, name: "Ada Park"});
+  store.act({type: "plan-person", id: plan.id, name: "Noor Haddad"});
+  const [ada] = store.read().people;
+  store.act({type: "link-google", personId: ada.id, google: "ada@iliad.ac"});
+  const invited = planInvited(store.read(), now());
+  t.assert.deepStrictEqual(invited.addresses, [
+    "ada@iliad.ac",
+    "guest@elsewhere.org",
+    "second@elsewhere.org",
+  ]);
+  t.assert.deepStrictEqual(
+    invited.unlinked.map((one) => one.name),
+    ["Noor Haddad"],
+  );
+  t.assert.match(
+    planMarkdown(store.read(), now()),
+    /^\*\*Planned:\*\* 2027-01-12 15:30 Amsterdam time, 45 minutes\n\*\*People:\*\* Ada Park, Noor Haddad, 2 guests by email$/v,
+  );
+  store.act({...guest, email: "second@elsewhere.org", on: false});
+  t.assert.deepStrictEqual(now().guests, ["guest@elsewhere.org"]);
+  t.assert.strictEqual(
+    zulipChannelLink("https://z.example", 88, "Made for a meeting (v2.1)"),
+    "https://z.example/#narrow/channel/88-Made-for-a-meeting-(v2.2E1)",
+  );
 });

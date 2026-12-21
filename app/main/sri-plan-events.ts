@@ -44,7 +44,7 @@ export async function sendPlanEvent(
     );
   }
 
-  const invited = planInvited(library, plan).invited.map((one) => one.google);
+  const invited = planInvited(library, plan).addresses;
   const saved = await google.saveEvent({
     id: plan.event?.id ?? null,
     title: plan.title,
@@ -54,7 +54,8 @@ export async function sendPlanEvent(
     ].join("\n"),
     start: times.start,
     end: times.end,
-    zone,
+    // The zone its time was said in, so that the calendar shows it so.
+    zone: plan.zone === "" ? zone : plan.zone,
     attendees: invited,
   });
   return store.setPlanEvent(id, {

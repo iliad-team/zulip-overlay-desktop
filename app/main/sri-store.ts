@@ -585,8 +585,10 @@ export class SriStore {
               : "Meeting"),
           date: null,
           time: null,
+          zone: "",
           minutes: 60,
           people: [],
+          guests: [],
           items: question
             ? [
                 {
@@ -614,7 +616,18 @@ export class SriStore {
           date: action.date,
           time: action.time,
           minutes: action.minutes,
+          ...(action.zone !== undefined && {zone: action.zone}),
         });
+        break;
+      }
+
+      case "plan-guest": {
+        const plan = find(library.plans, action.id, "Meeting");
+        plan.guests = plan.guests.filter((one) => one !== action.email);
+        if (action.on) {
+          plan.guests.push(action.email);
+        }
+
         break;
       }
 

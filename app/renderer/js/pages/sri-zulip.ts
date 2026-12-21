@@ -71,6 +71,70 @@ export async function zulipPost(message: {
     : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
 }
 
+// Who is in a channel, by Zulip number; null if Zulip does not say.
+export async function zulipChannelMembers(channel: number): Promise<unknown> {
+  const response = await fetch(`/json/streams/${channel}/members`);
+  if (!response.ok) {
+    return null;
+  }
+
+  const said: {subscribers?: unknown} = await response.json();
+  return {members: said.subscribers ?? []};
+}
+
+// Makes a private channel with these people in it (the one signed in must
+// be among them), or joins them to the channel of that name if there is
+// one already. Says its number and where the organization is.
+export async function zulipCreateChannel(channel: {
+  name: string;
+  description: string;
+  members: number[];
+}): Promise<unknown> {
+  const token = document.querySelector<HTMLInputElement>(
+    'input[name="csrfmiddlewaretoken"]',
+  )?.value;
+  if (token === undefined) {
+    return {ok: false, error: "Nobody is signed in to Zulip there."};
+  }
+
+  const response = await fetch("/json/users/me/subscriptions", {
+    method: "POST",
+    headers: {"X-CSRFToken": token},
+    body: new URLSearchParams({
+      subscriptions: JSON.stringify([
+        {name: channel.name, description: channel.description},
+      ]),
+      invite_only: "true",
+      announce: "false",
+      ...(channel.members.length > 0 && {
+        principals: JSON.stringify(channel.members),
+      }),
+    }),
+  });
+  const said: {msg?: string; subscribed?: Record<string, unknown>} =
+    await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return {
+      ok: false,
+      error: said.msg ?? `Zulip refused it (${response.status}).`,
+    };
+  }
+
+  const found = await fetch(
+    `/json/get_stream_id?stream=${encodeURIComponent(channel.name)}`,
+  );
+  const which: {stream_id?: number} = await found.json().catch(() => ({}));
+  return typeof which.stream_id === "number"
+    ? {
+        ok: true,
+        id: which.stream_id,
+        origin: location.origin,
+        // Nobody was newly put in it: it was there, with them in it.
+        existed: Object.keys(said.subscribed ?? {}).length === 0,
+      }
+    : {ok: false, error: "The channel was made, but Zulip did not say which."};
+}
+
 // Asks the overlay service something, with the sign-in to it that the
 // overlay's script holds in this page, through the same relay the overlay
 // uses. Hands back {status, body} as the relay does; a status of -1 says the
