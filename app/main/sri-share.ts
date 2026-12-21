@@ -59,11 +59,14 @@ export type ShareStep = {
 
 export class SriShare {
   private readonly store: SriStore;
-  private readonly file: string;
 
-  constructor(store: SriStore, directory: string) {
+  constructor(store: SriStore) {
     this.store = store;
-    this.file = path.join(directory, "share.json");
+  }
+
+  // Beside the library, wherever that is now: each account has its own.
+  private get file(): string {
+    return path.join(this.store.where(), "share.json");
   }
 
   private read(): State {

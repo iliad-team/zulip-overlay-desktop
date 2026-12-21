@@ -170,12 +170,30 @@ To see a test build's behaviour from source, name a mark file in
 ## SRI workspace
 
 The bar across the top of the window switches between **Zulip** and **SRI**.
-SRI is a research workspace kept on this computer: it needs no Zulip account
-and sends nothing to the overlay service. Its code is in
+SRI is a research workspace kept on this computer, for whoever is signed in
+to Zulip (see "Whose library" below). It sends nothing to the overlay
+service but the projects a person shares. Its code is in
 `app/renderer/js/pages/sri.ts` (what the page does), `sri-views.ts` (what it
 looks like), `app/renderer/css/sri.css`, and `app/main/sri-store.ts` (where
 it is kept).
 
+- **Whose library.** SRI shows the library of whoever is signed in to
+  Zulip. When the SRI side is opened, and every quarter of a minute while
+  it is looked at, the window asks the Zulip page who is signed in
+  (`whoIsSignedIn` in `sri.ts`, `zulipMe`); when that is someone else than
+  before, or nobody, it tells the main process (`sri-account`), which
+  points the store at that account's folder (`SriAccounts` in
+  `app/main/sri-accounts.ts`: `sri/accounts/<Zulip user id>` under the
+  app's data folder, each with its own `library.json`, `share.json` and
+  `papers`). Signed out, there is no library: the store reads as empty
+  and refuses every change, and the page says that nobody is signed in.
+  With no Zulip page to ask, things stay as they were; who was signed in
+  last is kept in `sri/account.json`, so the app opens on their library.
+  The library from before accounts were told apart is moved to the
+  account it says it is of (its `me`), or else to the first account that
+  signs in. Meetings with a transcript and the Google sign-in are not
+  part of this: they are kept under the home folder and are this
+  computer's.
 - **Overview** is the start page, kept to three short lists: what waits
   for the person (meetings to look at, artifacts not yet marked, questions
   not sent, next steps open; a kind with nothing waiting is left out), what
@@ -645,8 +663,8 @@ To do:
   both PDF and LaTeX.
 
 Paper copies and `library.json` live in the `sri` directory under Electron's
-user-data directory. Keep this directory when backing up or migrating the
-library. There is no cloud synchronization.
+user-data directory, in `accounts/<Zulip user id>` for each account. Keep
+this directory when backing up or migrating the library. There is no cloud synchronization.
 
 Run the SRI storage and page tests with `node --run test-sri`. They use
 temporary libraries and a stand-in page, independently of your signed-in

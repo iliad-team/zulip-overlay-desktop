@@ -24,7 +24,7 @@ async function computer(t, me) {
   t.after(async () => fs.rm(directory, {recursive: true, force: true}));
   const store = new SriStore(directory);
   store.act({type: "sync-people", me, people: zulip});
-  return {me, store, share: new SriShare(store, directory)};
+  return {me, store, share: new SriShare(store)};
 }
 
 // What the window does for a shared project: asks what changed, hands the

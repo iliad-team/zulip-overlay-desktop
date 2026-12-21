@@ -20,6 +20,7 @@ import {isOverlayUrl} from "../common/overlay-config.ts";
 import {shareStepSchema} from "../common/sri-share.ts";
 import {
   type SriMeetingsSetup,
+  emptyLibrary,
   sriBriefSchema,
   sriMeetingDownloads,
   sriMeetingsSteps,
@@ -31,14 +32,19 @@ import {Google, googleEndpoints} from "./sri-meetings-google.ts";
 import {codexModel, codexStatus, stopModels} from "./sri-meetings-prepare.ts";
 import {Meetings} from "./sri-meetings.ts";
 import {cancelPlanEvent, sendPlanEvent} from "./sri-plan-events.ts";
+import {SriAccounts} from "./sri-accounts.ts";
 import {SriShare} from "./sri-share.ts";
 import {SriStore, sriExtensions} from "./sri-store.ts";
 import {ipcMain, send} from "./typed-ipc-main.ts";
 
 export function registerSri(window: BrowserWindow): void {
+  // The library is that of whoever is signed in to Zulip, as last told by
+  // the window (sri-accounts.ts).
   const directory = path.join(app.getPath("userData"), "sri");
+  const accounts = new SriAccounts(directory);
   const store = new SriStore(directory);
-  const share = new SriShare(store, directory);
+  store.use(accounts.directory());
+  const share = new SriShare(store);
   const authorize = (event: IpcMainInvokeEvent): void => {
     if (
       event.sender !== window.webContents ||
@@ -48,8 +54,23 @@ export function registerSri(window: BrowserWindow): void {
     }
   };
 
+  // Who is signed in to Zulip now, by their Zulip number, or null: nobody.
+  // The library is theirs from here on. True if somebody is.
+  ipcMain.handle("sri-account", (event, id) => {
+    authorize(event);
+    const who = z.number().int().positive().nullable().parse(id);
+    if (who !== accounts.last()) {
+      store.use(accounts.use(who));
+    }
+
+    return who !== null;
+  });
   ipcMain.handle("sri-read", (event) => {
     authorize(event);
+    if (store.signedOut()) {
+      return emptyLibrary();
+    }
+
     store.seedSchedule();
     store.adoptAnswerFiles();
     return store.seedSamples();

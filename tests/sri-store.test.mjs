@@ -33,6 +33,8 @@ import {
   zulipTopic,
   zulipTopicLink,
 } from "../app/common/sri.ts";
+import {SriAccounts} from "../app/main/sri-accounts.ts";
+import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 
 async function fixture(t) {
@@ -1477,5 +1479,84 @@ test("a meeting's time is said in a time zone, and guests are invited by address
   t.assert.strictEqual(
     zulipChannelLink("https://z.example", 88, "Made for a meeting (v2.1)"),
     "https://z.example/#narrow/channel/88-Made-for-a-meeting-(v2.2E1)",
+  );
+});
+
+test("each Zulip account has a library of its own; the one from before goes to its owner", async (t) => {
+  const {library: base, paper, store} = await fixture(t);
+  const accounts = new SriAccounts(base);
+  // Before any account was told, the library is where it always was.
+  t.assert.strictEqual(accounts.last(), undefined);
+  t.assert.strictEqual(accounts.directory(), base);
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [{zulipId: 11, name: "Ada Park", email: ""}],
+  });
+  store.act({type: "create-project", title: "Ada's", description: ""});
+  await store.importFiles([paper], null);
+  const share = new SriShare(store);
+  share.begin(store.read().projects[0].id);
+
+  // Someone else signs in first: the library from before says it is Ada's
+  // and goes to her, not to them. Theirs starts empty.
+  const noors = accounts.use(12);
+  t.assert.strictEqual(noors, path.join(base, "accounts", "12"));
+  t.assert.strictEqual(accounts.last(), 12);
+  store.use(noors);
+  t.assert.deepStrictEqual(store.read().projects, []);
+  t.assert.deepStrictEqual(share.revs(), {});
+  store.act({type: "create-project", title: "Noor's", description: ""});
+  const entries = async (directory) => (await fs.readdir(directory)).toSorted();
+  t.assert.deepStrictEqual(await entries(base), ["account.json", "accounts"]);
+  t.assert.deepStrictEqual(await entries(path.join(base, "accounts", "11")), [
+    "library.json",
+    "papers",
+    "share.json",
+  ]);
+
+  // Signed out, there is no library: it reads as empty and takes nothing.
+  t.assert.strictEqual(accounts.use(null), undefined);
+  t.assert.strictEqual(accounts.directory(), undefined);
+  store.use(accounts.directory());
+  t.assert.strictEqual(store.signedOut(), true);
+  t.assert.deepStrictEqual(store.read().projects, []);
+  t.assert.throws(
+    () =>
+      store.act({type: "create-project", title: "Nobody's", description: ""}),
+    /Nobody is signed in/v,
+  );
+  await t.assert.rejects(
+    store.importFiles([paper], null),
+    /Nobody is signed in/v,
+  );
+
+  // Ada signs in: everything of hers is there, files and what was shared.
+  store.use(accounts.use(11));
+  const hers = store.read();
+  t.assert.deepStrictEqual(
+    hers.projects.map((project) => project.title),
+    ["Ada's"],
+  );
+  t.assert.strictEqual(artifactsOf(hers).length, 1);
+  await fs.access(store.paperPath(hers.papers[0].id));
+  t.assert.deepStrictEqual(Object.keys(share.revs()), [hers.projects[0].id]);
+  // And Noor's is hers alone. It is remembered who was signed in last.
+  store.use(accounts.use(12));
+  t.assert.deepStrictEqual(
+    store.read().projects.map((project) => project.title),
+    ["Noor's"],
+  );
+  t.assert.strictEqual(new SriAccounts(base).directory(), noors);
+
+  // A library that says nothing of whose it is goes to whoever signs in
+  // first.
+  const {library: other, store: plain} = await fixture(t);
+  plain.act({type: "create-project", title: "Unnamed owner", description: ""});
+  const taken = new SriAccounts(other).use(31);
+  plain.use(taken);
+  t.assert.deepStrictEqual(
+    plain.read().projects.map((project) => project.title),
+    ["Unnamed owner"],
   );
 });

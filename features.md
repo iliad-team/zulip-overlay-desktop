@@ -65,9 +65,9 @@ that use them, and add it to the line.
 | The browser's storage for the Zulip site            | F0, F1, F3                                         | `zo-settings`, `zo-token-<user id>`, `zo-sort`, `zo-folded`. Kept on this computer only, apart for each browser and for the app.                                                                                                                                                                                                                                                                                                                                                                  |
 | The bar across the top of the app's window          | A1, A4, S6                                         | The Zulip / SRI switch, a test build's label, an event's countdown, the sprint.                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | The passage between the Zulip side and the SRI side | F8, F9, S2, S9, S10, A1                            | F8 hands a message to SRI, F9 a channel. A link to a Zulip conversation in SRI loads that conversation in the organization's tab, leaving whatever was open there. S9 and S10 go the other way without showing it: SRI runs a short script in the organization's Zulip page (next line).                                                                                                                                                                                                          |
-| The Zulip page's own session, used from SRI         | S9, S10, S11                                       | SRI's scripts (`sri-zulip.ts`) are run in the Zulip page of the overlay's organization by the window, with the session of whoever is signed in there; the app holds no Zulip key. They read who is in the organization and in a channel, post a meeting's thread, make a project's channel, and ask the overlay service. They are not part of the overlay's script and do not look at its switches. With no such tab open, or nobody signed in, they do nothing and SRI says so where it matters. |
+| The Zulip page's own session, used from SRI         | S9, S10, S11, S12                                  | SRI's scripts (`sri-zulip.ts`) are run in the Zulip page of the overlay's organization by the window, with the session of whoever is signed in there; the app holds no Zulip key. They read who is in the organization and in a channel, post a meeting's thread, make a project's channel, and ask the overlay service. They are not part of the overlay's script and do not look at its switches. With no such tab open, or nobody signed in, they do nothing and SRI says so where it matters. |
 | The Google sign-in under `~/.config/sri`            | S3, S10                                            | One sign-in for both. It asks for Meet and Drive (S3) and for the calendar's events (S10). A sign-in made before the calendar was asked for still serves S3; S10 then says that Google has to be connected again.                                                                                                                                                                                                                                                                                 |
-| The SRI library on this computer                    | S1 to S6, S9, S10, S11                             | One file, `library.json`, and the copies of the files, under the app's own data folder. Meetings are kept apart (S3). Beside it `share.json`, what was last seen of each shared project on the service (S11).                                                                                                                                                                                                                                                                                     |
+| The SRI library on this computer                    | S1 to S6, S9 to S12                                | One file, `library.json`, and the copies of the files, in a folder for each Zulip account under the app's own data folder (S12). Meetings are kept apart (S3). Beside it `share.json`, what was last seen of each shared project on the service (S11).                                                                                                                                                                                                                                            |
 
 ## The overlay on Zulip's page
 
@@ -477,7 +477,7 @@ code. Everything it adds to the page carries the attribute `data-zo`.
 ## The SRI workspace
 
 The second side of the desktop app's window: a research workspace kept on
-this computer. It needs no Zulip account and sends nothing to the overlay
+this computer, for whoever is signed in to Zulip (S12). It sends nothing to the overlay
 service, except for projects a person shares (S11); what it reads from
 Zulip and sends to Zulip and to Google is said under S3, S9 and S10. `development.md`, "SRI workspace", describes each part at length;
 the entries here say what each is, what it keeps and sends, and what it
@@ -840,6 +840,44 @@ meets. None of them has a switch.
   copies of the app against a copy of the service with project storage.
 - **Since:** Not released. Needs a version of the overlay service that
   keeps projects.
+
+### S12 · The library of whoever is signed in to Zulip
+
+- **Does:** SRI shows the questions, projects, artifacts, events and
+  planned meetings of whoever is signed in to Zulip in the app. Signed
+  out of Zulip, SRI shows nothing and says so; when someone else signs
+  in, they get a library of their own, and the first one's is there
+  again when they are back.
+- **Where:** Desktop app, SRI side.
+- **Switch:** None.
+- **Data:** Asks the Zulip page of the overlay's organization who is
+  signed in, with that page's own session: when the SRI side is opened
+  and every quarter of a minute while it is looked at. Each account's
+  library is kept in a folder of its own on this computer
+  (`sri/accounts/<Zulip user id>` under the app's data folder), and who
+  was signed in last is kept beside them, so that the app opens on their
+  library before Zulip has answered. Nothing is sent.
+- **Meets:** A1 and the Zulip page (the same passage as S9): with no tab
+  of the organization open, or Zulip not answering, SRI stays with whoever
+  was signed in last. S1 to S6, S9, S10 and S11, all of which keep what
+  they keep in the library, so all of it changes hands together,
+  including what was last seen of shared projects. A library from before
+  accounts were told apart goes to the account it says it is of, or else
+  to whoever signs in first; it is moved, not copied. S3 is the
+  exception: meetings with a transcript and the Google sign-in are this
+  computer's, whoever is signed in to Zulip, because they are kept under
+  the home folder and are shared with the command-line SRI tool. The
+  overlay's own settings and sign-in to its service are Zulip's page's
+  (F0), apart for each account already.
+- **Code:** `app/main/sri-accounts.ts`; `app/main/sri-store.ts` (`use`,
+  `signedOut`); `app/main/sri.ts`, `sri-account`;
+  `app/renderer/js/pages/sri.ts` (`whoIsSignedIn`);
+  `app/renderer/js/pages/sri-zulip.ts` (`zulipMe`).
+- **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
+  run by the pull-request checks, with a stand-in Zulip. Tried by hand
+  that a library from before goes to the signed-in account; signing out
+  and in as another was not tried by hand.
+- **Since:** Not released.
 
 ## The browser extension
 

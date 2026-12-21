@@ -87,6 +87,7 @@ import {
 import {
   zulipChannelMembers,
   zulipCreateChannel,
+  zulipMe,
   zulipPeople,
   zulipPost,
   zulipScript,
@@ -229,6 +230,9 @@ export class SriWorkspace {
   // afresh for many reasons, and none of them may empty a box.
   private readonly drafts = new Map<string, string>();
   private peopleAsked = 0; // When Zulip was last asked who there is
+  // Who is signed in to Zulip, as far as Zulip has said: their number;
+  // null, nobody, and then SRI shows nothing; undefined before it said.
+  private account: number | null | undefined;
   // Shared projects. Whether the overlay service keeps them, once it has
   // said; how the last bringing up to date went, in words; and that one is
   // under way, is asked for again meanwhile, or has changed the library
@@ -813,11 +817,17 @@ export class SriWorkspace {
     const timer = setInterval(() => {
       ticks += 1;
       const shared = this.library.projects.some((one) => one.shared);
-      if (
-        !this.root.hidden &&
-        this.shareable !== false &&
-        (shared || ticks % 4 === 0)
-      ) {
+      if (this.root.hidden) {
+        return;
+      }
+
+      // Signed out of Zulip, or in as someone else: SRI follows.
+      void this.whoIsSignedIn().then((changed) => {
+        if (changed) {
+          void this.load();
+        }
+      });
+      if (this.shareable !== false && (shared || ticks % 4 === 0)) {
         void this.syncShared();
       }
     }, 15_000);
@@ -3052,6 +3062,22 @@ export class SriWorkspace {
   }
 
   private render(): void {
+    // Nobody is signed in to Zulip: nothing of anyone's library is shown.
+    this.root.toggleAttribute("data-signed-out", this.account === null);
+    if (this.account === null) {
+      this.nav.innerHTML = "";
+      this.main.innerHTML = html`<div class="sri-head">
+          <h1 class="sri-title">Signed out</h1>
+        </div>
+        <p class="sri-empty sri-signed-out">
+          Nobody is signed in to Zulip. SRI shows the questions, projects and
+          meetings of whoever is signed in there: sign in on the Zulip side, and
+          yours are here again.
+        </p>`.html;
+      this.root.dataset.page = "signed-out";
+      return;
+    }
+
     if (this.page === "project" && !this.project()) {
       this.page = "projects";
     }
@@ -4606,7 +4632,61 @@ export class SriWorkspace {
     return {schedule: this.library.schedule, events: this.library.events};
   }
 
+  // SRI is the library of whoever is signed in to Zulip. Zulip is asked
+  // who that is; when it is someone else than before, or nobody, the main
+  // process is told, the library is theirs from then on, and nothing of
+  // the page as it was looked at before stays. True if that changed.
+  private async whoIsSignedIn(): Promise<boolean> {
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(undefined, zulipScript(zulipMe));
+    } catch {
+      return false;
+    }
+
+    const read = z
+      .union([
+        z.object({id: z.number().int().positive()}),
+        z.object({signedOut: z.literal(true)}),
+      ])
+      .safeParse(said);
+    if (!read.success) {
+      // No Zulip page, or it could not say: as it was.
+      return false;
+    }
+
+    const who = "id" in read.data ? read.data.id : null;
+    if (who === this.account) {
+      return false;
+    }
+
+    const first = this.account === undefined;
+    await this.enqueue(async () => ipcRenderer.invoke("sri-account", who));
+    this.account = who;
+    if (!first) {
+      // Another person's library, or none: nothing of the last one's.
+      await this.flush().catch(() => undefined);
+      this.page = "home";
+      this.trail.length = 0;
+      this.projectId = undefined;
+      this.questionId = undefined;
+      this.planId = undefined;
+      this.eventId = undefined;
+      this.reader = undefined;
+      this.expanded.clear();
+      this.inProjects.clear();
+      this.ofPeople.clear();
+      this.drafts.clear();
+      this.peopleAsked = 0;
+      this.shareState = "";
+      this.root.querySelector("dialog")?.remove();
+    }
+
+    return true;
+  }
+
   async load(): Promise<void> {
+    await this.whoIsSignedIn();
     await this.run(async () => {
       this.library = await ipcRenderer.invoke("sri-read");
       this.changed();

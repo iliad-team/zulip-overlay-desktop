@@ -71,6 +71,22 @@ export async function zulipPost(message: {
     : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
 }
 
+// Who is signed in to Zulip in this page, by Zulip number; that nobody is;
+// or null if Zulip could not be asked just now.
+export async function zulipMe(): Promise<unknown> {
+  const response = await fetch("/json/users/me");
+  if (response.status === 401 || response.status === 403) {
+    return {signedOut: true};
+  }
+
+  if (!response.ok) {
+    return null;
+  }
+
+  const me: {user_id?: number} = await response.json();
+  return {id: me.user_id};
+}
+
 // Who is in a channel, by Zulip number; null if Zulip does not say.
 export async function zulipChannelMembers(channel: number): Promise<unknown> {
   const response = await fetch(`/json/streams/${channel}/members`);

@@ -12,12 +12,14 @@ import {JSDOM} from "jsdom";
 
 import {
   addDays,
+  emptyLibrary,
   localZone,
   toDay,
   zonePlace,
   zonedMoment,
 } from "../app/common/sri.ts";
 import {cancelPlanEvent, sendPlanEvent} from "../app/main/sri-plan-events.ts";
+import {SriAccounts} from "../app/main/sri-accounts.ts";
 import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 
@@ -102,7 +104,10 @@ dom.window.Highlight = class {
 dom.window.CSS = {highlights: new Map()};
 
 const store = new SriStore(path.join(directory, "library"));
-const share = new SriShare(store, path.join(directory, "library"));
+const share = new SriShare(store);
+// Whose library it is, as the main process keeps it; and what it was told.
+const accounts = new SriAccounts(path.join(directory, "library"));
+const accountsTold = [];
 // A sprint and an event of the person's own, for the bar to count down to:
 // a new library has neither.
 store.act({
@@ -131,6 +136,9 @@ let zulipSays = () => undefined;
 // What the overlay service answers when SRI asks it something through the
 // Zulip page: nothing, as with no Zulip page open, until a test says.
 let serviceSays = () => undefined;
+// Who Zulip says is signed in: nothing, as with no Zulip page open, until a
+// test says.
+let meSays = () => undefined;
 // Google Calendar as the main process would reach it: what it was asked,
 // and why it refuses, if it does.
 const calendarAsked = [];
@@ -305,7 +313,7 @@ Object.defineProperties(globalThis, {
       const [projectId] = rest;
       switch (channel) {
         case "sri-read": {
-          return store.seedSchedule();
+          return store.signedOut() ? emptyLibrary() : store.seedSchedule();
         }
 
         case "sri-action": {
@@ -576,6 +584,12 @@ Object.defineProperties(globalThis, {
           return structuredClone(meetingList);
         }
 
+        case "sri-account": {
+          accountsTold.push(argument);
+          store.use(accounts.use(argument));
+          return argument !== null;
+        }
+
         case "sri-share": {
           const done = {
             revs: () => ({revs: share.revs()}),
@@ -687,6 +701,11 @@ test("the bar counts down to the event and the sprint, over Zulip too", async (t
         return serviceSays(
           JSON.parse(script.slice(script.lastIndexOf(")(") + 2, -1)),
         );
+      }
+
+      // Who is signed in to Zulip is asked at every look.
+      if (script.startsWith("(async function zulipMe")) {
+        return meSays();
       }
 
       zulipAsked.push([origin, script]);
@@ -4587,6 +4606,85 @@ test("a project is shared with the people in it, and what one changes the others
   );
   await sync().catch(() => undefined);
   t.assert.ok(!library().projects.some((one) => one.id === theirs));
+});
+
+test("SRI is the library of whoever is signed in to Zulip, and nobody's when signed out", async (t) => {
+  const look = async () => {
+    await click('[data-workspace="zulip"]');
+    await click('[data-workspace="sri"]');
+    await flush();
+    await flush();
+  };
+
+  t.after(() => {
+    meSays = () => undefined;
+  });
+  const hers = store.read().projects.map((project) => project.title);
+  t.assert.ok(hers.length > 0);
+
+  // Zulip says who is signed in: Ada, whose library this has been all
+  // along. It is hers from now on, with everything in it.
+  meSays = () => ({id: 11});
+  await look();
+  t.assert.deepStrictEqual(accountsTold, [11]);
+  t.assert.match(store.where(), /accounts[\/\\]11$/v);
+  t.assert.deepStrictEqual(
+    store.read().projects.map((project) => project.title),
+    hers,
+  );
+  await click('.sri-nav-item[data-go="projects"]');
+  t.assert.strictEqual($$(".sri-main .sri-row").length, hers.length);
+  // Asked again at the next look, nothing is told twice.
+  await look();
+  t.assert.deepStrictEqual(accountsTold, [11]);
+
+  // Signed out of Zulip, SRI shows nothing of anyone's, and nothing can be
+  // added to it.
+  meSays = () => ({signedOut: true});
+  await look();
+  t.assert.deepStrictEqual(accountsTold, [11, null]);
+  t.assert.strictEqual(text(".sri-title"), "Signed out");
+  t.assert.match(text(".sri-signed-out"), /Nobody is signed in to Zulip/v);
+  t.assert.strictEqual($$(".sri-nav-item").length, 0);
+  t.assert.doesNotMatch(text(".sri-main"), new RegExp(hers[0], "v"));
+  t.assert.deepStrictEqual(store.read().projects, []);
+  t.assert.throws(
+    () =>
+      store.act({type: "create-project", title: "Nobody's", description: ""}),
+    /Nobody is signed in to Zulip/v,
+  );
+  // With no Zulip page to ask, it stays as it was: signed out.
+  meSays = () => undefined;
+  await look();
+  t.assert.strictEqual(text(".sri-title"), "Signed out");
+
+  // Someone else signs in: a library of their own, which starts with the
+  // overview and none of Ada's things.
+  meSays = () => ({id: 12});
+  await look();
+  t.assert.deepStrictEqual(accountsTold, [11, null, 12]);
+  t.assert.strictEqual(text(".sri-title"), "Overview");
+  t.assert.deepStrictEqual(store.read().projects, []);
+  await click('.sri-nav-item[data-go="projects"]');
+  await click('[data-act="new-project"]');
+  fill('dialog [name="title"]', "Noor's own");
+  await submit("dialog form");
+  t.assert.deepStrictEqual(
+    store.read().projects.map((project) => project.title),
+    ["Noor's own"],
+  );
+
+  // Ada back, her things are as she left them, and Noor's are not among
+  // them.
+  meSays = () => ({id: 11});
+  await look();
+  t.assert.strictEqual(text(".sri-title"), "Overview");
+  t.assert.deepStrictEqual(
+    store.read().projects.map((project) => project.title),
+    hers,
+  );
+  await click('.sri-nav-item[data-go="projects"]');
+  t.assert.doesNotMatch(text(".sri-main"), /Noor's own/v);
 });
 
 test("Zulip comes back as it was", async (t) => {

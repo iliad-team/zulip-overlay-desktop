@@ -42,6 +42,7 @@ export type MainMessage = {
 
 export type MainCall = {
   "sri-read": () => SriLibrary;
+  "sri-account": (id: number | null) => boolean;
   "sri-action": (action: SriAction) => SriLibrary;
   // Copies files into the library; with no paths, asks which. With
   // `forAnswer` it is one file, to be an answer's and no artifact.

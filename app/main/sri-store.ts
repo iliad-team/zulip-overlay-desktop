@@ -108,7 +108,10 @@ function removePaper(library: SriLibrary, id: string): void {
 // Metadata is replaced atomically. Imported files are copies, so moving the
 // original never breaks the library. Nothing in this store uses the network.
 export class SriStore {
-  private readonly directory: string;
+  private directory: string;
+  // Nobody is signed in to Zulip: there is no library to show or to change
+  // (see sri-accounts.ts).
+  private nobody = false;
   // Files just attached for answers that are still being written.
   private readonly attached = new Set<string>();
 
@@ -116,7 +119,34 @@ export class SriStore {
     this.directory = directory;
   }
 
+  // From now on the library is the one in `directory`: another account's.
+  // Undefined when nobody is signed in: then it reads as empty and nothing
+  // can be written.
+  use(directory: string | undefined): void {
+    this.nobody = directory === undefined;
+    this.directory = directory ?? this.directory;
+    this.attached.clear();
+  }
+
+  // Where the library is kept.
+  where(): string {
+    return this.directory;
+  }
+
+  signedOut(): boolean {
+    return this.nobody;
+  }
+
+  private open(): void {
+    if (this.nobody) {
+      throw new Error(
+        "Nobody is signed in to Zulip. Sign in on the Zulip side: SRI is the library of whoever is signed in there.",
+      );
+    }
+  }
+
   private write(library: SriLibrary): SriLibrary {
+    this.open();
     const validated = sriLibrarySchema.parse(library);
     fs.mkdirSync(this.directory, {recursive: true});
     const temporary = path.join(this.directory, "library.json.tmp");
@@ -141,7 +171,7 @@ export class SriStore {
 
   read(): SriLibrary {
     const file = path.join(this.directory, "library.json");
-    return fs.existsSync(file)
+    return !this.nobody && fs.existsSync(file)
       ? sriLibrarySchema.parse(JSON.parse(fs.readFileSync(file, "utf8")))
       : emptyLibrary();
   }
@@ -265,6 +295,7 @@ export class SriStore {
     projectId: string | null,
     ofAnswer = false,
   ): Promise<SriLibrary> {
+    this.open();
     const initial = this.read();
     if (
       projectId !== null &&
@@ -355,6 +386,7 @@ export class SriStore {
   // Adds a Markdown document written here, rather than copied from a file,
   // and says which artifact it became.
   addDocument(title: string, markdown: string, tag: string): string {
+    this.open();
     const id = crypto.randomUUID();
     const fileName = `${id}.md`;
     const file = path.join(this.directory, "papers", fileName);
