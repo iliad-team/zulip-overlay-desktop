@@ -74,6 +74,7 @@ export type View = {
   // whether the overlay service keeps projects at all, once it has said.
   shareState: string;
   shareable: boolean | undefined;
+  agents: AgentsView;
   // The artifact whose page is open; and, while it is shown inside the
   // app, where its copy is.
   reader: {id: string; url: string | null} | undefined;
@@ -553,6 +554,164 @@ function eventRow(event: SriEvent, today: string): Html {
       >
     </button>
   </li>`;
+}
+
+// What the Agents page shows besides the library: the agents signed in as
+// the person, as the overlay service lists them (undefined until it was
+// asked; `problem` if it could not be), and what agents asked this app to
+// do since it was opened, newest first.
+export type AgentsView = {
+  list:
+    | Array<{id: number; agent: string; created: number; last_used: number}>
+    | undefined;
+  problem: string;
+  log: Array<{
+    at: string;
+    via: string;
+    what: string;
+    state: string;
+    result: string;
+  }>;
+};
+
+function agentsPanel(view: View): Html {
+  const {see, act} = view.library.agents;
+  const {list, problem, log} = view.agents;
+  const me = view.library.me;
+  // A project with other people in it reaches an agent once it is shared
+  // with them, which is the person's to do.
+  const withOthers = view.library.projects.filter(
+    (project) =>
+      !project.shared &&
+      project.members.some((member) => member.personId !== me),
+  );
+  const since = (seconds: number): string =>
+    ago(new Date(seconds * 1000).toISOString());
+  return html`
+    <div class="sri-head">
+      <h1 class="sri-title">Agents</h1>
+    </div>
+    <section class="sri-section sri-section-first">
+      <p class="sri-row-meta sri-agents-about">
+        An agent is an AI assistant, such as a Claude, that works in your SRI
+        for you from somewhere else, with the tool in <code>sri-cli</code> of
+        the app's repository. It signs in by a sentence that you send to the
+        overlay's bot in Zulip, and from then on reads and changes the projects
+        you share, as you.
+      </p>
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Signed in as you</h2>
+        <span class="sri-count">${list?.length ?? ""}</span>
+      </div>
+      ${
+        list === undefined
+          ? html`<p class="sri-empty">
+              ${problem === "" ? "Asking the overlay service…" : problem}
+            </p>`
+          : list.length === 0
+            ? html`<p class="sri-empty">No agent is signed in as you.</p>`
+            : html`<ul class="sri-rows">
+                ${join(
+                  list.map(
+                    (one) =>
+                      html`<li class="sri-row sri-agent">
+                        <span class="sri-row-title">${one.agent}</span>
+                        <span class="sri-row-meta"
+                          >signed in ${since(one.created)} · last active
+                          ${since(one.last_used)}</span
+                        >
+                        <button
+                          class="sri-link sri-danger"
+                          data-act="agent-revoke"
+                          data-id="${one.id}"
+                          data-confirm="Really sign out?"
+                        >
+                          Sign out
+                        </button>
+                      </li>`,
+                  ),
+                )}
+              </ul>`
+      }
+    </section>
+    <section class="sri-section">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">What they may see and do</h2>
+      </div>
+      <label class="sri-check">
+        <input
+          type="checkbox"
+          data-change="agents-see"
+          ${see ? html`checked` : none}
+        />
+        Everything in my SRI, not only the projects I share
+      </label>
+      <p class="sri-row-meta sri-agents-about">
+        Your whole SRI is then kept on Iliad's server (the overlay service) for
+        you and your agents, and for nobody else: every project (one that only
+        you are in is kept there without being shared with anyone), the
+        questions that are in no project, events and the sprint, what is said
+        about each artifact (not its file), and the meetings kept on this
+        computer with their notes and what was said in them. The server's
+        administrators can read what is kept there. Switched off, all of it is
+        taken off the server again.
+      </p>
+      ${
+        see && withOthers.length > 0
+          ? html`<p class="sri-row-meta sri-agents-about">
+              Not kept there:
+              ${withOthers.map((project) => project.title).join(", ")}.
+              ${withOthers.length === 1 ? "It has" : "They have"} other people
+              in ${withOthers.length === 1 ? "it" : "them"}, who would get the
+              project too: share ${withOthers.length === 1 ? "it" : "them"} from
+              ${withOthers.length === 1 ? "its" : "their"} own page.
+            </p>`
+          : none
+      }
+      <label class="sri-check">
+        <input
+          type="checkbox"
+          data-change="agents-act"
+          ${act ? html`checked` : none}
+          ${see ? none : html`disabled`}
+        />
+        Let them act through this app
+      </label>
+      <p class="sri-row-meta sri-agents-about">
+        An agent can then ask this app to do what only it can: put a planned
+        meeting in Google Calendar, update or cancel its invitation (Google
+        mails the people invited), post a meeting as a thread in Zulip as you,
+        delete a project, and mark a meeting that was held as research or
+        private, as done or skipped, or change its notes. The app does it while
+        it is open and lists it below. Approving a research meeting's shared
+        notes and saving them elsewhere stay yours.
+      </p>
+    </section>
+    <section class="sri-section">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">What they asked this app to do</h2>
+        <span class="sri-count">${log.length}</span>
+      </div>
+      ${
+        log.length === 0
+          ? html`<p class="sri-empty">Nothing since the app was opened.</p>`
+          : html`<ul class="sri-rows">
+              ${join(
+                log.map(
+                  (one) =>
+                    html`<li class="sri-row sri-agent">
+                      <span class="sri-row-title">${one.what}</span>
+                      <span class="sri-row-meta"
+                        >${one.via === "" ? "" : `${one.via} · `}${ago(one.at)}
+                        · ${one.state}: ${one.result}</span
+                      >
+                    </li>`,
+                ),
+              )}
+            </ul>`
+      }
+    </section>
+  `;
 }
 
 function eventsPanel(view: View): Html {
@@ -4407,6 +4566,7 @@ export const panels = {
   artifact: artifactPanel,
   reading: readingPanel,
   events: eventsPanel,
+  agents: agentsPanel,
   event: eventPanel,
 } satisfies Record<string, (view: View) => Html>;
 

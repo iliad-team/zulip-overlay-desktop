@@ -441,3 +441,296 @@ test("a shared project is the same on every computer, whoever changed what", asy
     ["Ada's step", "Noor's step"],
   );
 });
+
+test("the whole library is kept on the service for the person's agents, and what they change comes back", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const {store, share} = ada;
+  const library = () => store.read();
+  // Nothing of it is anyone's but the person's until they say so.
+  t.assert.deepStrictEqual(library().agents, {
+    see: false,
+    act: false,
+    space: null,
+  });
+  store.act({type: "agents", see: true, act: false});
+  const {space} = library().agents;
+  t.assert.match(space, /^[\da-f\-]{36}$/v);
+  store.act({
+    type: "save-event",
+    id: null,
+    label: "Retreat",
+    date: "2027-02-01",
+    end: "2027-02-05",
+    place: "Lisbon",
+    detail: "",
+  });
+  store.act({
+    type: "save-sprint",
+    sprint: {label: "Sprint 3", start: "2027-01-04", end: "2027-01-29"},
+  });
+  store.act({
+    type: "ask",
+    text: "In no project?",
+    detail: "Loose.",
+    projectId: null,
+  });
+  const question = library().questions.find(
+    (one) => one.text === "In no project?",
+  );
+  store.act({
+    type: "answer",
+    questionId: question.id,
+    text: "Yes.",
+    paperId: null,
+    title: "",
+    from: "self",
+    verdict: null,
+    summary: "",
+  });
+  store.act({type: "create-project", title: "In a project", description: ""});
+  const [project] = library().projects;
+  store.act({
+    type: "ask",
+    text: "In a project?",
+    detail: "",
+    projectId: project.id,
+  });
+  share.held = () => [
+    {
+      id: "meet abc/2026-12-20",
+      title: "Weekly",
+      start: "2026-12-20T15:00:00Z",
+      status: "prepared",
+      participants: ["Ada Park", "Noor Haddad"],
+      research: true,
+      problem: "",
+      notes: "## Decisions\n- Ship it.",
+      notesShared: true,
+      approved: false,
+      brief: {
+        inShort: "Ship it.",
+        decisions: [],
+        actions: [],
+        questions: [],
+        discussion: [],
+      },
+      driveUrl: null,
+      transcript: `Ada: ${"word ".repeat(40_000)}`,
+      transcriptShared: "Ada: ship it.",
+    },
+  ];
+
+  service.request(11, "POST", "/projects", {id: space});
+  share.begin(space);
+  t.assert.strictEqual(sync(service, ada, space), 0);
+  const docs = () =>
+    new Map(
+      service
+        .request(11, "GET", `/projects/${space}`)
+        .body.docs.filter((doc) => doc.body !== null)
+        .map((doc) => [`${doc.kind}/${doc.id}`, doc]),
+    );
+  const kinds = () =>
+    [...new Set([...docs().values()].map((doc) => doc.kind))].toSorted();
+  t.assert.deepStrictEqual(kinds(), [
+    "answer",
+    "event",
+    "held",
+    "question",
+    "space",
+    "sprint",
+    "transcript",
+    "transcript-shared",
+  ]);
+  // What is in a project is the project's, not this place's.
+  t.assert.ok(
+    [...docs().values()].every((doc) => doc.body.text !== "In a project?"),
+  );
+  t.assert.deepStrictEqual(docs().get(`space/${space}`).body.of, 11);
+  t.assert.strictEqual(docs().get(`space/${space}`).body.act, false);
+  // A meeting that was held is there with its notes and, in parts, what
+  // was said; its id is one the service takes.
+  const held = docs().get("held/meet_abc_2026-12-20").body;
+  t.assert.deepStrictEqual(
+    [
+      held.meeting,
+      held.title,
+      held.notes,
+      held.transcriptParts,
+      held.transcriptSharedParts,
+    ],
+    ["meet abc/2026-12-20", "Weekly", "## Decisions\n- Ship it.", 2, 1],
+  );
+  t.assert.strictEqual(
+    docs().get("transcript/meet_abc_2026-12-20.1").body.text.length +
+      docs().get("transcript/meet_abc_2026-12-20.2").body.text.length,
+    200_005,
+  );
+
+  // An agent changes what goes both ways...
+  const agent = (kind, id, change) => {
+    const now = docs().get(`${kind}/${id}`);
+    return service.request(
+      11,
+      "POST",
+      `/projects/${space}/docs`,
+      {
+        changes: [
+          {
+            kind,
+            id,
+            base: now?.version ?? 0,
+            body: change(structuredClone(now?.body)),
+          },
+        ],
+      },
+      "Claude in a test",
+    );
+  };
+
+  const [event] = library().events;
+  agent("event", event.id, (body) => ({
+    ...body,
+    place: "Porto",
+    date: "2027-02-02",
+  }));
+  agent("event", "22222222-2222-4222-8222-222222222222", () => ({
+    label: "Deadline",
+    date: "2027-03-01",
+    end: null,
+    place: "",
+    detail: "From the agent.",
+    dismissed: false,
+  }));
+  agent("sprint", "sprint", (body) => ({
+    ...body,
+    label: "Sprint 3, extended",
+    end: "2027-02-05",
+  }));
+  agent("question", question.id, (body) => ({
+    ...body,
+    detail: "Loose, and changed by the agent.",
+  }));
+  agent("question", "33333333-3333-4333-8333-333333333333", () => ({
+    text: "The agent's, in no project?",
+    detail: "",
+    createdAt: new Date().toISOString(),
+  }));
+  // ...and what does not: a held meeting, and something not of a form.
+  agent("held", "meet_abc_2026-12-20", (body) => ({
+    ...body,
+    notes: "Rewritten by the agent.",
+  }));
+  agent("event", "44444444-4444-4444-8444-444444444444", () => ({
+    label: "",
+    date: "soon",
+  }));
+  // Meanwhile the person changes the same event's name here.
+  store.act({
+    type: "save-event",
+    id: event.id,
+    label: "Winter retreat",
+    date: "2027-02-01",
+    end: "2027-02-05",
+    place: "Lisbon",
+    detail: "",
+  });
+  t.assert.strictEqual(sync(service, ada, space), 0);
+  const after = library();
+  t.assert.deepStrictEqual(
+    after.events.map((one) => [one.label, one.date, one.place]).toSorted(),
+    [
+      ["Deadline", "2027-03-01", ""],
+      ["Winter retreat", "2027-02-02", "Porto"],
+    ],
+  );
+  t.assert.deepStrictEqual(after.schedule.sprint, {
+    label: "Sprint 3, extended",
+    start: "2027-01-04",
+    end: "2027-02-05",
+  });
+  t.assert.deepStrictEqual(
+    after.questions
+      .map((one) => [one.text, one.projectId === null, one.detail])
+      .toSorted(),
+    [
+      ["In a project?", false, ""],
+      ["In no project?", true, "Loose, and changed by the agent."],
+      ["The agent's, in no project?", true, ""],
+    ],
+  );
+  t.assert.strictEqual(after.answers.length, 1);
+  // The held meeting is as the app has it again, and the event that was
+  // no event is taken away again.
+  t.assert.strictEqual(
+    docs().get("held/meet_abc_2026-12-20").body.notes,
+    "## Decisions\n- Ship it.",
+  );
+  t.assert.ok(!docs().has("event/44444444-4444-4444-8444-444444444444"));
+  t.assert.strictEqual(
+    docs().get(`event/${event.id}`).body.label,
+    "Winter retreat",
+  );
+
+  // An agent asks the app to do something: the app sees it, with the
+  // agent's name, answers once, and the answer reaches the service.
+  t.assert.deepStrictEqual(share.requests(), []);
+  agent("request", "r1", () => ({
+    do: "calendar",
+    args: {meeting: "55555555-5555-4555-8555-555555555555", what: "send"},
+    state: "asked",
+    askedAt: "2026-12-22T20:00:00.000Z",
+  }));
+  sync(service, ada, space);
+  const [asked] = share.requests();
+  t.assert.deepStrictEqual(
+    [asked.id, asked.via, asked.request.do, asked.request.state],
+    ["r1", "Claude in a test", "calendar", "asked"],
+  );
+  // Not answered yet, it is neither taken away nor written over.
+  sync(service, ada, space);
+  t.assert.strictEqual(docs().get("request/r1").body.state, "asked");
+  share.answer("r1", {
+    ...asked.request,
+    state: "done",
+    result: "In Google Calendar.",
+    doneAt: new Date().toISOString(),
+  });
+  t.assert.deepStrictEqual(share.requests(), []);
+  sync(service, ada, space);
+  t.assert.deepStrictEqual(
+    [docs().get("request/r1").body.state, docs().get("request/r1").body.result],
+    ["done", "In Google Calendar."],
+  );
+  t.assert.deepStrictEqual(share.requests(), []);
+  // Asked again by the agent, it is a request again.
+  agent("request", "r1", (body) => ({
+    ...body,
+    state: "asked",
+    result: "",
+    doneAt: "",
+  }));
+  sync(service, ada, space);
+  t.assert.strictEqual(share.requests().length, 1);
+  // One answered long ago is taken off the service.
+  share.answer("r1", {
+    ...asked.request,
+    state: "done",
+    result: "x",
+    doneAt: "2026-11-01T00:00:00.000Z",
+  });
+  sync(service, ada, space);
+  sync(service, ada, space);
+  t.assert.ok(!docs().has("request/r1"));
+
+  // Seeing switched off, nothing of the library is said there any more.
+  store.act({type: "agents", see: false, act: true});
+  t.assert.deepStrictEqual(library().agents, {see: false, act: false, space});
+  const before = service.request(11, "GET", `/projects/${space}`).body.rev;
+  sync(service, ada, space);
+  t.assert.strictEqual(
+    service.request(11, "GET", `/projects/${space}`).body.rev,
+    before,
+  );
+});

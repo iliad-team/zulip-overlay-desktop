@@ -49,6 +49,7 @@ import {
   planMarkdown,
   sprintStatus,
   sriDestinations,
+  sriActionSchema,
   sriVerdicts,
   threadLabel,
   toDay,
@@ -58,6 +59,7 @@ import {
   zulipTopicLink,
 } from "../../../common/sri.ts";
 import {
+  type AgentRequest,
   type ShareStepAsked,
   type ShareStepDone,
   shareListSchema,
@@ -71,6 +73,7 @@ import {SriFind, findBar} from "./sri-find.ts";
 import {
   type Filter,
   type Page,
+  type AgentsView,
   type View,
   bundleText,
   choices,
@@ -106,6 +109,7 @@ const pages = [
   ["projects", "My projects"],
   ["papers", "My artifacts"],
   ["events", "Events"],
+  ["agents", "Agents"],
 ] as const;
 
 // What the page asks of the window around it.
@@ -268,6 +272,13 @@ export class SriWorkspace {
   // only once the box is left.
   private shareable: boolean | undefined;
   private shareState = "";
+  // The Agents page: who is signed in as the person, why that could not
+  // be asked, and what agents asked this app to do since it was opened.
+  private agentList: AgentsView["list"];
+  private agentProblem = "";
+  private readonly agentLog: AgentsView["log"] = [];
+  // The library's own place on the service was made, or found made.
+  private spaceMade: string | undefined;
   private syncing = false;
   private syncOwed = false;
   private syncTimer: ReturnType<typeof setTimeout> | undefined;
@@ -612,6 +623,9 @@ export class SriWorkspace {
     },
     "sync-shared": () => {
       void this.syncShared();
+    },
+    "agent-revoke": (id) => {
+      void this.revokeAgent(id);
     },
     "show-plan": (id) => {
       this.navigate("plan", id);
@@ -1034,6 +1048,7 @@ export class SriWorkspace {
       return "The overlay service does not keep projects yet, so none can be shared.";
     }
 
+    await this.keepForAgents();
     const listed = await this.service("GET", "/projects");
     const list = shareListSchema.safeParse(listed.body);
     if (listed.status !== 200 || !list.success) {
@@ -1087,12 +1102,355 @@ export class SriWorkspace {
       }
     }
 
+    await this.answerAgents();
     return problem === ""
       ? `Up to date at ${new Date().toLocaleTimeString(undefined, {
           hour: "2-digit",
           minute: "2-digit",
         })}.`
       : `Not up to date: ${problem}.`;
+  }
+
+  // ------------------------------------------------------------- agents
+
+  // Where the person lets their agents see all of their SRI, the library
+  // has a place of its own on the service (`spaceDocs` in sri-share.ts),
+  // and every project that only they are in is kept there too, shared with
+  // nobody. One with other people in it is left alone: sharing it would
+  // give it to them, which is the person's own to do, from its page.
+  private async keepForAgents(): Promise<void> {
+    const {see, space} = this.library.agents;
+    const me = this.library.people.find((one) => one.id === this.library.me);
+    if (!see || space === null || me?.zulipId === null || me === undefined) {
+      return;
+    }
+
+    if (this.spaceMade !== space) {
+      const made = await this.service("POST", "/projects", {id: space});
+      // 409: made already, at an earlier start of the app.
+      if (made.status !== 200 && made.status !== 409) {
+        return;
+      }
+
+      this.spaceMade = space;
+    }
+
+    for (const project of this.library.projects) {
+      if (
+        !project.shared &&
+        project.members.every((member) => member.personId === me.id)
+      ) {
+        // eslint-disable-next-line no-await-in-loop
+        const made = await this.service("POST", "/projects", {id: project.id});
+        if (made.status === 200 || made.status === 409) {
+          // eslint-disable-next-line no-await-in-loop
+          await this.shareStep({step: "begin", id: project.id});
+        }
+      }
+    }
+  }
+
+  // What agents asked this app to do is done, and each is told how it
+  // went: the answer goes with the next bringing up to date.
+  private async answerAgents(): Promise<void> {
+    if (!this.library.agents.see) {
+      return;
+    }
+
+    let asked = await ipcRenderer.invoke("sri-agent-requests");
+    for (const {id, request, via} of asked) {
+      // eslint-disable-next-line no-await-in-loop
+      const done = await this.carryOut(request);
+      const at = new Date().toISOString();
+      // eslint-disable-next-line no-await-in-loop
+      asked = await ipcRenderer.invoke("sri-agent-requests", {
+        id,
+        request: {...request, ...done, doneAt: at},
+      });
+      this.agentLog.unshift({
+        at,
+        via,
+        what: `${request.do} ${JSON.stringify(request.args).slice(0, 160)}`,
+        ...done,
+      });
+      this.syncOwed = true;
+    }
+  }
+
+  // Does one thing an agent asked for, with the same code as the button a
+  // person would press, and says how it went in the words the page says
+  // it in.
+  private async carryOut(
+    request: AgentRequest,
+  ): Promise<{state: "done" | "failed" | "refused"; result: string}> {
+    if (!this.library.agents.act) {
+      return {
+        state: "refused",
+        result:
+          'Acting through the app is switched off. The person switches it on in SRI, under Agents: "Let them act through this app".',
+      };
+    }
+
+    const refused = (result: string) => ({state: "refused" as const, result});
+    const went = (ok: boolean, otherwise?: string) => ({
+      state: ok ? ("done" as const) : ("failed" as const),
+      result:
+        (ok ? undefined : otherwise) ??
+        (this.status.textContent === "" || this.status.textContent === null
+          ? ok
+            ? "Done."
+            : "It did not go through."
+          : this.status.textContent),
+    });
+    const failed = (): boolean => this.status.classList.contains("sri-error");
+    switch (request.do) {
+      // Puts a planned meeting in Google Calendar or brings its event up
+      // to date ("send"), or cancels the event.
+      case "calendar": {
+        const args = z
+          .object({meeting: z.uuid(), what: z.enum(["send", "cancel"])})
+          .safeParse(request.args);
+        if (!args.success) {
+          return refused(
+            'It needs "meeting" (an id) and "what" (send, cancel).',
+          );
+        }
+
+        if (!this.library.plans.some((one) => one.id === args.data.meeting)) {
+          return went(false, "No such meeting in this library.");
+        }
+
+        return went(await this.planEvent(args.data.meeting, args.data.what));
+      }
+
+      // Posts a planned meeting as a thread in its project's Zulip channel.
+      case "post-meeting": {
+        const args = z.object({meeting: z.uuid()}).safeParse(request.args);
+        if (!args.success) {
+          return refused('It needs "meeting" (an id).');
+        }
+
+        if (!this.library.plans.some((one) => one.id === args.data.meeting)) {
+          return went(false, "No such meeting in this library.");
+        }
+
+        this.notify("");
+        await this.postPlan(args.data.meeting);
+        return went(!failed());
+      }
+
+      case "delete-project": {
+        const args = z.object({project: z.uuid()}).safeParse(request.args);
+        if (!args.success) {
+          return refused('It needs "project" (an id).');
+        }
+
+        const {project} = args.data;
+        if (!this.library.projects.some((one) => one.id === project)) {
+          return went(false, "No such project in this library.");
+        }
+
+        // The person's own page stays where it is, unless it was that
+        // project's.
+        const {page, projectId} = this;
+        await this.deleteProject(project);
+        const gone = !this.library.projects.some((one) => one.id === project);
+        if (projectId !== project && this.page !== page) {
+          this.page = page;
+          this.render();
+        }
+
+        return went(gone);
+      }
+
+      // A meeting that was held: what kind it is, where it stands, its
+      // notes. Approving what a research meeting shares, and saving it
+      // elsewhere, are the person's own.
+      case "held": {
+        const args = z
+          .object({
+            meeting: z.string().min(1).max(200),
+            what: z.enum([
+              "research",
+              "private",
+              "undecided",
+              "done",
+              "skipped",
+              "retry",
+              "notes",
+            ]),
+            notes: z.string().max(200_000).optional(),
+          })
+          .safeParse(request.args);
+        if (!args.success) {
+          return refused(
+            'It needs "meeting" (an id) and "what": research, private, undecided, done, skipped, retry, or notes with "notes" (the text).',
+          );
+        }
+
+        const {meeting, what, notes} = args.data;
+        try {
+          if (what === "done" || what === "skipped") {
+            await ipcRenderer.invoke("sri-meeting-status", meeting, what);
+          } else if (what === "retry") {
+            await ipcRenderer.invoke("sri-meeting-retry", meeting);
+          } else if (what === "notes") {
+            if (notes === undefined) {
+              return refused('Changing the notes needs "notes" (the text).');
+            }
+
+            const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
+            await ipcRenderer.invoke(
+              "sri-meeting-save",
+              meeting,
+              now.digest,
+              notes,
+            );
+          } else {
+            await ipcRenderer.invoke(
+              "sri-meeting-research",
+              meeting,
+              what === "undecided" ? null : what === "research",
+            );
+          }
+        } catch (error) {
+          return went(false, reason(error));
+        }
+
+        void this.countMeetings();
+        return went(true, undefined);
+      }
+
+      // Anything else a person does in the library, as the page itself
+      // would ask for it.
+      case "act": {
+        const action = sriActionSchema.safeParse(request.args.action);
+        if (!action.success) {
+          return refused(
+            `"action" is not something the library does: ${action.error.issues
+              .slice(0, 3)
+              .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+              .join("; ")}`,
+          );
+        }
+
+        if (action.data.type === "agents") {
+          return refused("What agents may do is the person's own to say.");
+        }
+
+        this.notify("");
+        return went(await this.send(action.data));
+      }
+
+      default: {
+        return refused(
+          `This app does not know the request "${request.do}". It knows: calendar, post-meeting, delete-project, held, act.`,
+        );
+      }
+    }
+  }
+
+  // The agents signed in as the person, for the Agents page.
+  private async loadAgents(): Promise<void> {
+    const asked = await this.service("GET", "/auth/agents");
+    const read = z
+      .object({
+        agents: z.array(
+          z.object({
+            id: z.number(),
+            agent: z.string(),
+            created: z.number(),
+            last_used: z.number(),
+          }),
+        ),
+      })
+      .safeParse(asked.body);
+    if (asked.status === 200 && read.success) {
+      this.agentList = read.data.agents;
+      this.agentProblem = "";
+    } else {
+      this.agentList = undefined;
+      this.agentProblem =
+        asked.status === 404
+          ? "This overlay service does not let agents sign in yet."
+          : `Not known: ${this.refusal(asked)}.`;
+    }
+
+    if (this.page === "agents") {
+      this.render();
+    }
+  }
+
+  private async revokeAgent(id: string): Promise<void> {
+    const done = await this.service("POST", `/auth/agents/${id}/revoke`);
+    this.notify(
+      done.status === 200
+        ? "Signed out: that agent can do nothing as you any more."
+        : `Not signed out: ${this.refusal(done)}.`,
+      done.status !== 200,
+    );
+    await this.loadAgents();
+  }
+
+  // The person says what their agents may see and have done. Seeing
+  // switched off, the library's place on the service is left, which
+  // deletes it there, and so is every project that was kept there for
+  // agents alone; what is here stays.
+  private async setAgents(
+    which: "agents-see" | "agents-act",
+    on: boolean,
+  ): Promise<void> {
+    const before = this.library.agents;
+    const see = which === "agents-see" ? on : before.see;
+    const act = see && (which === "agents-act" ? on : before.act);
+    const me = this.library.people.find((one) => one.id === this.library.me);
+    if (see && (me?.zulipId === null || me === undefined)) {
+      this.notify(
+        "Open the organization in the Zulip tab once, so that the app knows which account is yours.",
+        true,
+      );
+      this.render();
+      return;
+    }
+
+    if (before.see && !see && me?.zulipId) {
+      if (before.space !== null) {
+        await this.service(
+          "PUT",
+          `/projects/${before.space}/members/${me.zulipId}`,
+          {role: null},
+        );
+        await this.shareStep({step: "end", id: before.space});
+        this.spaceMade = undefined;
+      }
+
+      for (const project of this.library.projects) {
+        if (project.shared && project.members.length <= 1) {
+          // eslint-disable-next-line no-await-in-loop
+          const left = await this.service(
+            "PUT",
+            `/projects/${project.id}/members/${me.zulipId}`,
+            {role: null},
+          );
+          if (left.status === 200) {
+            // eslint-disable-next-line no-await-in-loop
+            await this.shareStep({step: "end", id: project.id});
+          }
+        }
+      }
+    }
+
+    await this.send(
+      {type: "agents", see, act},
+      see
+        ? before.see
+          ? act
+            ? "Your agents can now act through this app."
+            : "Your agents can no longer act through this app."
+          : "Your agents now see everything in your SRI."
+        : "Taken off the server again: your agents see only the projects you share.",
+    );
+    void this.syncShared();
   }
 
   // The page is drawn afresh for what the others changed, but not under
@@ -1410,6 +1768,11 @@ export class SriWorkspace {
       const {change, id} = target.dataset;
       if (change === "skin" && target instanceof HTMLInputElement) {
         this.setSkin(target.checked);
+      } else if (
+        (change === "agents-see" || change === "agents-act") &&
+        target instanceof HTMLInputElement
+      ) {
+        void this.setAgents(change, target.checked);
       } else if (change === "step" && target instanceof HTMLInputElement) {
         const done = target.checked;
         void this.saveProject(this.projectId, (project) => ({
@@ -2703,6 +3066,10 @@ export class SriWorkspace {
       this.opened = this.loadNotes(id);
     }
 
+    if (page === "agents") {
+      void this.loadAgents();
+    }
+
     if (page === "project" && id !== undefined) {
       this.projectId = id;
       void this.run(async () => this.apply({type: "visit-project", id}));
@@ -3273,6 +3640,7 @@ export class SriWorkspace {
       questions: questions.length,
       meetings: this.waiting ?? "",
       events: upcomingEvents(events, toDay(new Date())).length,
+      agents: this.agentList?.length ?? "",
     };
     const focused =
       document.activeElement instanceof HTMLElement &&
@@ -3330,6 +3698,11 @@ export class SriWorkspace {
       channelMembers: this.channelMembers,
       shareState: this.shareState,
       shareable: this.shareable,
+      agents: {
+        list: this.agentList,
+        problem: this.agentProblem,
+        log: this.agentLog,
+      },
       reader: this.reader,
       editingNotes: this.editingNotes,
       eventId: this.eventId,

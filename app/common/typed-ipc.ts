@@ -1,5 +1,5 @@
 import type {DndSettings} from "./dnd-util.ts";
-import type {ShareStepAsked, ShareStepDone} from "./sri-share.ts";
+import type {AgentRequest, ShareStepAsked, ShareStepDone} from "./sri-share.ts";
 import type {
   SriAction,
   SriBrief,
@@ -93,6 +93,13 @@ export type MainCall = {
   "sri-plan-event": (id: string, what: "send" | "cancel") => SriLibrary;
   "sri-google-sign-in": (what: "again" | "copy" | "cancel") => boolean;
   "sri-share": (step: ShareStepAsked) => ShareStepDone;
+  // What agents asked of the app through the library's own place on the
+  // service and it has not answered yet; and, with an answer, the answer
+  // to one of them, which the next bringing up to date sends.
+  "sri-agent-requests": (answer?: {
+    id: string;
+    request: AgentRequest;
+  }) => Array<{id: string; request: AgentRequest; via: string}>;
   // From a Zulip page of the overlay's organization: a message to make an
   // SRI question of. It is handed to the window as "sri-draft-question".
   "sri-question-from-post": (draft: SriQuestionDraft) => void;

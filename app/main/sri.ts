@@ -17,7 +17,11 @@ import process from "node:process";
 import {z} from "zod";
 
 import {isOverlayUrl} from "../common/overlay-config.ts";
-import {shareStepSchema} from "../common/sri-share.ts";
+import {
+  type HeldMeeting,
+  agentRequestSchema,
+  shareStepSchema,
+} from "../common/sri-share.ts";
 import {
   type SriMeetingsSetup,
   emptyLibrary,
@@ -116,6 +120,17 @@ export function registerSri(window: BrowserWindow): void {
         };
       }
     }
+  });
+  ipcMain.handle("sri-agent-requests", (event, answer) => {
+    authorize(event);
+    if (answer !== undefined) {
+      const said = z
+        .object({id: z.string().max(80), request: agentRequestSchema})
+        .parse(answer);
+      share.answer(said.id, said.request);
+    }
+
+    return share.requests();
   });
   ipcMain.handle("sri-action", (event, action) => {
     authorize(event);
@@ -336,6 +351,62 @@ export function registerSri(window: BrowserWindow): void {
       }).show();
     },
   });
+
+  // The meetings that were held, for the library's own place on the
+  // service (sri-share.ts): each with its notes and what was said. Read
+  // from the disk at most once a minute.
+  let heldRead = 0;
+  let held: HeldMeeting[] = [];
+  share.held = () => {
+    if (Date.now() - heldRead < 60_000) {
+      return held;
+    }
+
+    heldRead = Date.now();
+    try {
+      held = meetings.list().map((one) => {
+        const about = {
+          id: one.id,
+          title: one.title,
+          start: one.start,
+          status: one.status,
+          participants: one.participants,
+          research: one.research.value,
+          problem: one.problem,
+        };
+        try {
+          const notes = meetings.notes(one.id);
+          const said = meetings.transcript(one.id);
+          return {
+            ...about,
+            notes: notes.summary,
+            notesShared: notes.shared,
+            approved: notes.approved,
+            brief: notes.brief,
+            driveUrl: notes.driveUrl,
+            transcript: said.original,
+            transcriptShared: said.shared,
+          };
+        } catch {
+          // Not prepared yet, or its files cannot be read: what is known.
+          return {
+            ...about,
+            notes: "",
+            notesShared: false,
+            approved: false,
+            brief: null,
+            driveUrl: null,
+            transcript: "",
+            transcriptShared: null,
+          };
+        }
+      });
+    } catch {
+      held = [];
+    }
+
+    return held;
+  };
   // While the app is open it looks for new transcripts every two minutes.
   const look = (): void => {
     void meetings.check();

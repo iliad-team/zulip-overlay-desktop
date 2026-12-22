@@ -617,6 +617,14 @@ Object.defineProperties(globalThis, {
           };
         }
 
+        case "sri-agent-requests": {
+          if (argument !== undefined) {
+            share.answer(argument.id, argument.request);
+          }
+
+          return share.requests();
+        }
+
         case "sri-plan-event": {
           const [what] = rest;
           return what === "send"
@@ -750,6 +758,7 @@ test("SRI opens over Zulip on a short overview", async (t) => {
       "My projects",
       "My artifacts",
       "Events",
+      "Agents",
     ],
   );
   t.assert.strictEqual(text(".sri-rail-head"), "");
@@ -4686,6 +4695,259 @@ test("a project is shared with the people in it, and what one changes the others
   );
   await sync().catch(() => undefined);
   t.assert.ok(!library().projects.some((one) => one.id === theirs));
+});
+
+test("agents: who is signed in as you, what they see, and what the app does for them", async (t) => {
+  const service = new FakeShareService();
+  const signedIn = [
+    {
+      id: 7,
+      agent: "Claude Code on a laptop",
+      created: Date.now() / 1000 - 7200,
+      last_used: Date.now() / 1000 - 60,
+    },
+    {
+      id: 9,
+      agent: "Claude on a server",
+      created: Date.now() / 1000 - 90_000,
+      last_used: Date.now() / 1000 - 4000,
+    },
+  ];
+  serviceSays = (request) => {
+    if (request.path === "/auth/agents") {
+      return {status: 200, body: {agents: signedIn}};
+    }
+
+    const revoke = /^\/auth\/agents\/(?<id>\d+)\/revoke$/v.exec(request.path);
+    if (revoke) {
+      signedIn.splice(
+        signedIn.findIndex((one) => one.id === Number(revoke.groups.id)),
+        1,
+      );
+      return {status: 200, body: {agents: signedIn}};
+    }
+
+    return service.request(
+      11,
+      request.method,
+      request.path,
+      request.body ?? undefined,
+    );
+  };
+
+  t.after(() => {
+    serviceSays = () => undefined;
+  });
+  const library = () => store.read();
+  const settle = async () => {
+    await wait(1500);
+    await flush();
+    await flush();
+  };
+
+  // The page lists the agents signed in as the person; one is signed out.
+  await click('.sri-nav-item[data-go="agents"]');
+  await flush();
+  t.assert.deepStrictEqual(
+    $$(".sri-agent .sri-row-title").map((one) => one.textContent),
+    ["Claude Code on a laptop", "Claude on a server"],
+  );
+  t.assert.match(text(".sri-agent .sri-row-meta"), /signed in .* last active/v);
+  const out = $$('[data-act="agent-revoke"]')[1];
+  await click(out);
+  await click(out.isConnected ? out : $$('[data-act="agent-revoke"]')[1]);
+  await flush();
+  t.assert.deepStrictEqual(
+    $$(".sri-agent .sri-row-title").map((one) => one.textContent),
+    ["Claude Code on a laptop"],
+  );
+
+  // Nothing but shared projects is anyone's until the person says so.
+  t.assert.strictEqual($('[data-change="agents-see"]').checked, false);
+  t.assert.strictEqual($('[data-change="agents-act"]').disabled, true);
+  t.assert.deepStrictEqual(library().agents, {
+    see: false,
+    act: false,
+    space: null,
+  });
+  const alone = library().projects.filter(
+    (project) => !project.shared && project.members.length <= 1,
+  );
+  t.assert.ok(alone.length > 0);
+  const tick = async (name, on) => {
+    const box = $(`[data-change="${name}"]`);
+    box.checked = on;
+    box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+    await settle();
+    await settle();
+  };
+
+  await tick("agents-see", true);
+  const {space} = library().agents;
+  t.assert.strictEqual(library().agents.see, true);
+  t.assert.match(
+    text(".sri-status"),
+    /Your agents now see everything in your SRI/v,
+  );
+  // The library has its own place on the service, with what is in no
+  // project, and every project only the person is in is kept there too.
+  const kept = () =>
+    service
+      .request(11, "GET", `/projects/${space}`)
+      .body.docs.filter((doc) => doc.body !== null);
+  const kinds = new Set(kept().map((doc) => doc.kind));
+  t.assert.ok(
+    kinds.has("space") && kinds.has("question") && kinds.has("paper"),
+  );
+  for (const project of alone) {
+    t.assert.deepStrictEqual(
+      [...service.projects.get(project.id).members],
+      [[11, "owner"]],
+    );
+    t.assert.strictEqual(
+      library().projects.find((one) => one.id === project.id).shared,
+      true,
+    );
+  }
+
+  // An agent adds an event there; it is in the library at the next look.
+  service.request(
+    11,
+    "POST",
+    `/projects/${space}/docs`,
+    {
+      changes: [
+        {
+          kind: "event",
+          id: "66666666-6666-4666-8666-666666666666",
+          base: 0,
+          body: {
+            label: "From an agent",
+            date: "2027-04-01",
+            end: null,
+            place: "",
+            detail: "",
+            dismissed: false,
+          },
+        },
+      ],
+    },
+    "Claude Code on a laptop",
+  );
+
+  // And it asks the app for what only the app can do. While that is not
+  // allowed, it is refused in words.
+  const plan = library().plans.find(
+    (one) => one.event === null && one.date !== null && one.time !== null,
+  );
+  t.assert.ok(plan, "a planned meeting with a day and a time");
+  const ask = (id, what, args) =>
+    service.request(
+      11,
+      "POST",
+      `/projects/${space}/docs`,
+      {
+        changes: [
+          {
+            kind: "request",
+            id,
+            base: 0,
+            body: {
+              do: what,
+              args,
+              state: "asked",
+              askedAt: new Date().toISOString(),
+            },
+          },
+        ],
+      },
+      "Claude Code on a laptop",
+    );
+  const answered = (id) =>
+    kept().find((doc) => doc.kind === "request" && doc.id === id).body;
+  ask("r-refused", "calendar", {meeting: plan.id, what: "send"});
+  const asked = calendarAsked.length;
+  await tick("agents-see", true);
+  t.assert.ok(library().events.some((one) => one.label === "From an agent"));
+  t.assert.strictEqual(answered("r-refused").state, "refused");
+  t.assert.match(answered("r-refused").result, /switched off/v);
+  t.assert.strictEqual(calendarAsked.length, asked);
+
+  // Allowed, the same request puts the meeting in the calendar, as the
+  // button would, and the agent is told so.
+  await tick("agents-act", true);
+  t.assert.deepStrictEqual(
+    [library().agents.see, library().agents.act],
+    [true, true],
+  );
+  ask("r-calendar", "calendar", {meeting: plan.id, what: "send"});
+  ask("r-unknown", "fly", {});
+  ask("r-act", "act", {
+    action: {
+      type: "save-sprint",
+      sprint: {label: "Asked for", start: "2027-01-04", end: "2027-01-08"},
+    },
+  });
+  ask("r-own", "act", {action: {type: "agents", see: true, act: true}});
+  ask("r-nothing", "calendar", {
+    meeting: "77777777-7777-4777-8777-777777777777",
+    what: "send",
+  });
+  await tick("agents-act", true);
+  t.assert.deepStrictEqual(
+    [answered("r-calendar").state, answered("r-calendar").result],
+    ["done", "In Google Calendar. Google tells those invited."],
+  );
+  t.assert.strictEqual(calendarAsked.at(-1)[0], "save");
+  t.assert.strictEqual(
+    library().plans.find((one) => one.id === plan.id).event.id,
+    "event1",
+  );
+  t.assert.strictEqual(answered("r-unknown").state, "refused");
+  t.assert.match(
+    answered("r-unknown").result,
+    /does not know the request "fly"/v,
+  );
+  t.assert.strictEqual(answered("r-act").state, "done");
+  t.assert.strictEqual(library().schedule.sprint.label, "Asked for");
+  t.assert.strictEqual(answered("r-own").state, "refused");
+  t.assert.deepStrictEqual(
+    [answered("r-nothing").state, answered("r-nothing").result],
+    ["failed", "No such meeting in this library."],
+  );
+  // The page says what was asked and how it went, and by which agent.
+  await click('.sri-nav-item[data-go="agents"]');
+  t.assert.match(text(".sri-main"), /What they asked this app to do 6/v);
+  t.assert.match(
+    text(".sri-main"),
+    /calendar .*Claude Code on a laptop · .* · done: In Google Calendar/v,
+  );
+  // The calendar is undone, for the tests after this one.
+  ask("r-cancel", "calendar", {meeting: plan.id, what: "cancel"});
+  await tick("agents-act", true);
+  t.assert.strictEqual(answered("r-cancel").state, "done");
+  t.assert.strictEqual(
+    library().plans.find((one) => one.id === plan.id).event,
+    null,
+  );
+
+  // Seeing switched off: the library's place is gone from the service,
+  // and so is every project that was there for agents alone. What is here
+  // stays, as it was before.
+  await tick("agents-see", false);
+  t.assert.deepStrictEqual(
+    [library().agents.see, library().agents.act],
+    [false, false],
+  );
+  t.assert.ok(!service.projects.has(space));
+  for (const project of alone) {
+    t.assert.ok(!service.projects.has(project.id));
+    const here = library().projects.find((one) => one.id === project.id);
+    t.assert.strictEqual(here.shared, false);
+    t.assert.strictEqual(here.title, project.title);
+  }
+
+  t.assert.match(text(".sri-status"), /Taken off the server again/v);
 });
 
 test("SRI is the library of whoever is signed in to Zulip, and nobody's when signed out", async (t) => {

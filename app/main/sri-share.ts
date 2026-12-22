@@ -9,6 +9,12 @@
 // it was last read at and, for each of its documents, the version and the
 // body the service had then. That body is what both sides' changes are
 // measured against (`merge3` in app/common/sri-share.ts).
+//
+// The library's own place on the service, where the person lets agents see
+// all of it (`agents.space`), is kept up to date the same way, as if it
+// were a project: `spaceDocs` says what it holds. What agents ask of the
+// app arrives there as documents of kind "request"; `share.json` also
+// keeps the app's answers to them until the service has them.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -16,15 +22,21 @@ import path from "node:path";
 import {z} from "zod";
 
 import {
+  type AgentRequest,
+  type HeldMeeting,
   type ShareBody,
   type ShareChange,
+  type ShareDocs,
   type SharePulled,
   type SharePushed,
+  agentRequestSchema,
   applyDocs,
+  applySpaceDocs,
   merge3,
   same,
   shareKey,
   sharedDocs,
+  spaceDocs,
   splitKey,
 } from "../common/sri-share.ts";
 import type {SriLibrary} from "../common/sri.ts";
@@ -42,10 +54,15 @@ const stateSchema = z.object({
           version: z.number().int().nonnegative(),
           // Null for a document that is deleted on the service.
           body: z.record(z.string(), z.unknown()).nullable(),
+          // The agent that wrote it, where one did.
+          via: z.string().optional(),
         }),
       ),
     }),
   ),
+  // What the app answered to agents' requests, by "request/<id>", until
+  // the service has it.
+  answers: z.record(z.string(), z.record(z.string(), z.unknown())).default({}),
 });
 type State = z.infer<typeof stateSchema>;
 type Seen = State["projects"][string];
@@ -57,11 +74,54 @@ export type ShareStep = {
   changes: ShareChange[];
 };
 
+// A request stays on the service this long after it was answered.
+const requestDays = 14;
+
 export class SriShare {
+  // The meetings that were held, for the library's own place. Whoever has
+  // them (app/main/sri.ts) says so; without, there are none.
+  held: () => HeldMeeting[] = () => [];
+
   private readonly store: SriStore;
 
   constructor(store: SriStore) {
     this.store = store;
+  }
+
+  // What agents asked of the app and it has not answered yet.
+  requests(): Array<{id: string; request: AgentRequest; via: string}> {
+    const state = this.read();
+    const {space} = this.store.read().agents;
+    const seen = space === null ? undefined : state.projects[space];
+    return Object.entries(seen?.docs ?? {}).flatMap(([key, doc]) => {
+      const {kind, id} = splitKey(key);
+      const read = agentRequestSchema.safeParse(doc.body);
+      return kind === "request" &&
+        read.success &&
+        read.data.state === "asked" &&
+        !(key in state.answers)
+        ? [{id, request: read.data, via: doc.via ?? ""}]
+        : [];
+    });
+  }
+
+  // The app's answer to one of them: sent at the next bringing up to date.
+  answer(id: string, request: AgentRequest): void {
+    const state = this.read();
+    state.answers[shareKey("request", id)] = request;
+    this.write(state);
+  }
+
+  // A project as the documents that are kept of it on the service: the
+  // library's own place, or a shared project.
+  private docs(library: SriLibrary, projectId: string): ShareDocs {
+    return library.agents.space === projectId
+      ? spaceDocs(
+          library,
+          this.held(),
+          new Date(Math.floor(Date.now() / 900_000) * 900_000).toISOString(),
+        )
+      : sharedDocs(library, projectId);
   }
 
   // Beside the library, wherever that is now: each account has its own.
@@ -73,7 +133,7 @@ export class SriShare {
     try {
       return stateSchema.parse(JSON.parse(fs.readFileSync(this.file, "utf8")));
     } catch {
-      return {projects: {}};
+      return {projects: {}, answers: {}};
     }
   }
 
@@ -128,16 +188,36 @@ export class SriShare {
       return [];
     }
 
-    const here = sharedDocs(library, projectId);
+    const here = this.docs(library, projectId);
     if (here.size === 0) {
       // Not in the library (yet): nothing of it is this computer's to say.
       return [];
     }
 
+    const {answers} = this.read();
     const keys = new Set([...here.keys(), ...Object.keys(seen.docs)]);
     return [...keys].flatMap((key) => {
       const local = here.get(key);
       const base = seen.docs[key];
+      if (splitKey(key).kind === "request") {
+        // An agent's request is the agent's: the app writes only its
+        // answer into it, and takes it away some days after.
+        const answer = answers[key];
+        if (!base) {
+          return [];
+        }
+
+        if (answer && !same(answer, base.body ?? undefined)) {
+          return [{...splitKey(key), body: answer, base: base.version}];
+        }
+
+        const done = agentRequestSchema.safeParse(base.body);
+        return done.success &&
+          done.data.doneAt !== "" &&
+          Date.parse(done.data.doneAt) < Date.now() - requestDays * 86_400_000
+          ? [{...splitKey(key), body: null, base: base.version}]
+          : [];
+      }
       if (same(local, base?.body ?? undefined)) {
         return [];
       }
@@ -154,12 +234,17 @@ export class SriShare {
   private merge(
     projectId: string,
     seen: Seen,
-    arrived: Array<{key: string; version: number; body: ShareBody | null}>,
+    arrived: Array<{
+      key: string;
+      version: number;
+      body: ShareBody | null;
+      via?: string | undefined;
+    }>,
     members?: SharePulled["members"],
     refused = false,
   ): SriLibrary {
     return this.store.change((draft) => {
-      const here = sharedDocs(draft, projectId);
+      const here = this.docs(draft, projectId);
       const apply = new Map<string, ShareBody | undefined>();
       for (const doc of arrived) {
         const before = seen.docs[doc.key];
@@ -178,10 +263,16 @@ export class SriShare {
           doc.key,
           merged === undefined ? undefined : (merged as ShareBody),
         );
-        seen.docs[doc.key] = {version: doc.version, body: doc.body};
+        seen.docs[doc.key] = {
+          version: doc.version,
+          body: doc.body,
+          ...(doc.via && {via: doc.via}),
+        };
       }
 
-      if (apply.size > 0 || members) {
+      if (draft.agents.space === projectId) {
+        applySpaceDocs(draft, apply);
+      } else if (apply.size > 0 || members) {
         applyDocs(draft, projectId, apply, members);
       }
     });
@@ -198,6 +289,7 @@ export class SriShare {
         key: shareKey(doc.kind, doc.id),
         version: doc.version,
         body: doc.body,
+        via: doc.updated_via,
       })),
       answer.members,
     );
@@ -226,8 +318,14 @@ export class SriShare {
       );
       if (result.accepted && change) {
         if (result.version > 0) {
-          seen.docs[key] = {version: result.version, body: change.body};
+          seen.docs[key] = {
+            ...seen.docs[key],
+            version: result.version,
+            body: change.body,
+          };
         }
+
+        delete state.answers[key];
       } else if (!result.accepted) {
         refused.push({
           key,

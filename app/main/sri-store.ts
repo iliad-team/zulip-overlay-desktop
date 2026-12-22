@@ -769,6 +769,18 @@ export class SriStore {
         break;
       }
 
+      // Acting needs seeing; the library's place on the service keeps its
+      // id once it has one.
+      case "agents": {
+        library.agents = {
+          see: action.see,
+          act: action.see && action.act,
+          space:
+            library.agents.space ?? (action.see ? crypto.randomUUID() : null),
+        };
+        break;
+      }
+
       case "visit-project": {
         find(library.projects, action.id, "Project").openedAt = now;
         break;

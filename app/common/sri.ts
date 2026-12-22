@@ -263,6 +263,20 @@ export const sriPlanSchema = z.object({
   createdAt: z.string(),
 });
 
+// What the person lets their agents have beyond the projects they share
+// (sri-cli/, and "the library's own place" in sri-share.ts). `see`: the
+// whole library is kept on the overlay service for them, in a place of its
+// own whose id is `space`. `act`: this app does for them what only it can
+// (the calendar, a post in Zulip, deleting a project). Both are off until
+// the person says otherwise.
+const agents = z
+  .object({
+    see: z.boolean().default(false),
+    act: z.boolean().default(false),
+    space: z.uuid().nullable().default(null),
+  })
+  .default({see: false, act: false, space: null});
+
 // Questions, answers and the schedule were added after the first libraries
 // were written, so a file without them is still a valid library. A null
 // schedule means none was ever set; see SriStore.seedSchedule.
@@ -281,6 +295,7 @@ export const sriLibrarySchema = z.object({
   plans: z.array(sriPlanSchema).max(2000).default([]),
   sampled: z.boolean().default(false), // The sample questions were added.
   sampleRound: z.number().int().default(0), // Which edition of them.
+  agents,
 });
 
 export const sriActionSchema = z.discriminatedUnion("type", [
@@ -400,6 +415,8 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     thread: z.union([z.literal(""), z.url({protocol: /^https$/v}).max(2000)]),
   }),
   z.object({type: z.literal("delete-plan"), id: z.uuid()}),
+  // What the person's agents may see and have done (see `agents` above).
+  z.object({type: z.literal("agents"), see: z.boolean(), act: z.boolean()}),
   z.object({type: z.literal("visit-project"), id: z.uuid()}),
   z.object({type: z.literal("delete-project"), id: z.uuid()}),
   z.object({
@@ -798,6 +815,7 @@ export function emptyLibrary(): SriLibrary {
     plans: [],
     sampled: false,
     sampleRound: 0,
+    agents: {see: false, act: false, space: null},
   };
 }
 

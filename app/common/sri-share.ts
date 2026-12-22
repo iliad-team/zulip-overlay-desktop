@@ -18,9 +18,12 @@ import {
   type SriLibrary,
   type SriPerson,
   sriAnswerSchema,
+  sriEventSchema,
+  sriPaperSchema,
   sriPlanSchema,
   sriProjectSchema,
   sriQuestionSchema,
+  sriScheduleSchema,
 } from "./sri.ts";
 
 export type ShareBody = Record<string, unknown>;
@@ -616,6 +619,282 @@ export function applyDocs(
   }
 }
 
+// ---------------------------------------------- the library's own place
+//
+// Where the person says so (`agents.see`), everything of the library that
+// is in no project is kept on the service too, for the person's agents
+// alone: in a project of its own that only the person is in (`agents.space`
+// is its id). A document of kind "space" marks it. It is kept up to date
+// like any shared project, with these differences:
+//
+// - Events, the sprint, questions that are in no project, their answers and
+//   what is said about an artifact go both ways: an agent changes them
+//   there, and they are brought together with what is here.
+// - Meetings that were held, with their notes and what was said, go one
+//   way: they are written there as they are here, and what an agent writes
+//   over them is written over again.
+// - A "request" is an agent asking this app to do what only it can (see
+//   `agentRequestSchema`). The app answers by writing the outcome into it.
+//
+// Files are not there: an artifact is its name and what is said about it.
+
+// A meeting that was held, as an agent is given it.
+export type HeldMeeting = {
+  id: string;
+  title: string;
+  start: string;
+  status: string;
+  participants: string[];
+  research: boolean | null;
+  problem: string;
+  notes: string;
+  // The notes are the version that may be shared, not private ones.
+  notesShared: boolean;
+  approved: boolean;
+  brief: unknown;
+  driveUrl: string | null;
+  transcript: string;
+  // What was said as it is shared, for a research meeting.
+  transcriptShared: string | null;
+};
+
+// The service takes a document of at most 300 kB: a long text goes in parts.
+const partLength = 150_000;
+const parts = (text: string): string[] =>
+  Array.from({length: Math.ceil(text.length / partLength)}, (_, at) =>
+    text.slice(at * partLength, (at + 1) * partLength),
+  );
+
+// An id the service takes, for a thing whose own id may not be one.
+const docId = (id: string): string =>
+  id.replaceAll(/[^\w.:\-]/gv, "_").slice(0, 60);
+
+export function spaceDocs(
+  library: SriLibrary,
+  held: HeldMeeting[],
+  seenAt: string,
+): ShareDocs {
+  const docs: ShareDocs = new Map();
+  const {space, see, act} = library.agents;
+  if (space === null || !see) {
+    return docs;
+  }
+
+  const me = library.people.find((one) => one.id === library.me);
+  docs.set(shareKey("space", space), {
+    of: me?.zulipId ?? null,
+    name: me?.name ?? "",
+    act,
+    // When this app last brought it up to date, to the quarter of an hour:
+    // an agent tells from it whether the app is there to do what it asks.
+    seenAt,
+  });
+  for (const {id, ...event} of library.events) {
+    docs.set(shareKey("event", id), event);
+  }
+
+  if (library.schedule?.sprint) {
+    docs.set(shareKey("sprint", "sprint"), {...library.schedule.sprint});
+  }
+
+  const loose = new Set<string>();
+  for (const question of library.questions) {
+    if (question.projectId === null) {
+      const {id, projectId: _, ...body} = question;
+      loose.add(id);
+      docs.set(shareKey("question", id), body);
+    }
+  }
+
+  for (const answer of library.answers) {
+    if (loose.has(answer.questionId)) {
+      const {id, paperId: _, ...body} = answer;
+      docs.set(shareKey("answer", id), body);
+    }
+  }
+
+  for (const {id, openedAt: _, ...paper} of library.papers) {
+    docs.set(shareKey("paper", id), paper);
+  }
+
+  for (const meeting of held) {
+    const {id, transcript, transcriptShared, ...rest} = meeting;
+    const said = parts(transcript);
+    const shared = parts(transcriptShared ?? "");
+    docs.set(shareKey("held", docId(id)), {
+      ...rest,
+      meeting: id,
+      transcriptParts: said.length,
+      transcriptSharedParts: transcriptShared === null ? null : shared.length,
+    });
+    for (const [at, text] of said.entries()) {
+      docs.set(shareKey("transcript", `${docId(id)}.${at + 1}`), {
+        meeting: id,
+        part: at + 1,
+        of: said.length,
+        text,
+      });
+    }
+
+    for (const [at, text] of shared.entries()) {
+      docs.set(shareKey("transcript-shared", `${docId(id)}.${at + 1}`), {
+        meeting: id,
+        part: at + 1,
+        of: shared.length,
+        text,
+      });
+    }
+  }
+
+  return docs;
+}
+
+// Writes into the library what an agent changed in its own place: each
+// document as it now is, or `undefined` for one that is gone. Only the
+// kinds that go both ways are taken; one that has not its form is left out.
+export function applySpaceDocs(
+  library: SriLibrary,
+  docs: Map<string, ShareBody | undefined>,
+): void {
+  const ordered = [...docs].toSorted(([a], [b]) => {
+    const rank = ["event", "sprint", "paper", "question", "answer"];
+    return rank.indexOf(splitKey(a).kind) - rank.indexOf(splitKey(b).kind);
+  });
+  for (const [key, body] of ordered) {
+    const {kind, id} = splitKey(key);
+    switch (kind) {
+      case "event": {
+        if (body === undefined) {
+          library.events = library.events.filter((one) => one.id !== id);
+          break;
+        }
+
+        const read = sriEventSchema.safeParse({...body, id});
+        if (read.success) {
+          put(library.events, read.data);
+        }
+
+        break;
+      }
+
+      case "sprint": {
+        const read = sriScheduleSchema.safeParse({
+          event: null,
+          sprint: body ?? null,
+          dismissed: library.schedule?.dismissed ?? false,
+        });
+        if (read.success) {
+          library.schedule = read.data;
+        }
+
+        break;
+      }
+
+      // What is said about an artifact that is here; its file is not the
+      // service's to give or to take away.
+      case "paper": {
+        const known = library.papers.find((one) => one.id === id);
+        if (!known || body === undefined) {
+          break;
+        }
+
+        const read = sriPaperSchema.safeParse({
+          ...known,
+          title: body.title,
+          tags: body.tags,
+          kind: body.kind,
+          description: body.description,
+          projectId: library.projects.some((one) => one.id === body.projectId)
+            ? body.projectId
+            : null,
+        });
+        if (read.success) {
+          put(library.papers, read.data);
+        }
+
+        break;
+      }
+
+      case "question": {
+        const known = library.questions.find((one) => one.id === id);
+        if (known && known.projectId !== null) {
+          break; // A project's question: not this place's to change.
+        }
+
+        if (body === undefined) {
+          library.questions = library.questions.filter((one) => one.id !== id);
+          break;
+        }
+
+        const read = sriQuestionSchema.safeParse({
+          ...body,
+          id,
+          projectId: null,
+        });
+        if (read.success) {
+          put(library.questions, read.data);
+        }
+
+        break;
+      }
+
+      case "answer": {
+        const known = library.answers.find((one) => one.id === id);
+        if (body === undefined) {
+          const question = library.questions.find(
+            (one) => one.id === known?.questionId,
+          );
+          if (question?.projectId === null) {
+            library.answers = library.answers.filter((one) => one.id !== id);
+          }
+
+          break;
+        }
+
+        const read = sriAnswerSchema.safeParse({
+          ...body,
+          id,
+          paperId: known?.paperId ?? null,
+        });
+        if (
+          read.success &&
+          library.questions.some(
+            (one) => one.id === read.data.questionId && one.projectId === null,
+          )
+        ) {
+          put(library.answers, read.data);
+        }
+
+        break;
+      }
+
+      default: {
+        break;
+      }
+    }
+  }
+
+  const questions = new Set(library.questions.map((one) => one.id));
+  library.answers = library.answers.filter((one) =>
+    questions.has(one.questionId),
+  );
+}
+
+// An agent asking this app to do what only the app can: `do` says what
+// ("calendar", "post-meeting", "delete-project", "act", "held"), `args`
+// about what. The app answers in the same document: `state` becomes
+// "done", "failed" (it tried) or "refused" (it may not, or cannot tell
+// what is meant), and `result` says in words how it went.
+export const agentRequestSchema = z.object({
+  do: z.string().max(40),
+  args: z.record(z.string(), z.unknown()).default({}),
+  state: z.enum(["asked", "done", "failed", "refused"]).default("asked"),
+  askedAt: z.string().max(40).default(""),
+  result: z.string().max(20_000).default(""),
+  doneAt: z.string().max(40).default(""),
+});
+export type AgentRequest = z.infer<typeof agentRequestSchema>;
+
 // ------------------------------------------------------- what the service says
 
 const role = z.enum(["owner", "member"]);
@@ -639,6 +918,10 @@ export const sharePulledSchema = z.object({
       id: z.string(),
       version: z.number().int().positive(),
       body: body.nullable(),
+      // Who changed it last, and through which agent if through one. A
+      // service from before agents says neither.
+      updated_by: z.number().int().optional(),
+      updated_via: z.string().optional(),
     }),
   ),
 });
