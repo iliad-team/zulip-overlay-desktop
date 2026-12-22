@@ -1840,7 +1840,7 @@ test("everything else in the person's SRI, and the app acting for the agent", as
     waiting,
     /asked of the app \(request \w{8}\), and not done yet/v,
   );
-  assert.match(await later.ok("requests"), /calendar .* asked/v);
+  assert.match(await later.ok("requests"), /Putting "Sync" in Google Calendar and inviting {2}asked/v);
   // The app opens and does it; asked again, the agent learns how it went.
   const carryOut = () => {
     app();

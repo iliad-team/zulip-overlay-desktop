@@ -887,6 +887,8 @@ export function applySpaceDocs(
 // what is meant), and `result` says in words how it went.
 export const agentRequestSchema = z.object({
   do: z.string().max(40),
+  // What is asked, in the agent's words, for the person to read.
+  about: z.string().max(300).default(""),
   args: z.record(z.string(), z.unknown()).default({}),
   state: z.enum(["asked", "done", "failed", "refused"]).default("asked"),
   askedAt: z.string().max(40).default(""),

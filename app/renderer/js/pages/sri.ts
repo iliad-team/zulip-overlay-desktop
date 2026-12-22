@@ -1176,7 +1176,10 @@ export class SriWorkspace {
       this.agentLog.unshift({
         at,
         via,
-        what: `${request.do} ${JSON.stringify(request.args).slice(0, 160)}`,
+        what:
+          request.about === ""
+            ? `${request.do} ${JSON.stringify(request.args).slice(0, 160)}`
+            : request.about,
         ...done,
       });
       this.syncOwed = true;

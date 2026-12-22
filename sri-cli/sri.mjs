@@ -2370,6 +2370,7 @@ export async function run(argv, world = {}) {
         id,
         body: {
           do: what,
+          about: doing,
           args,
           state: "asked",
           askedAt: now().toISOString(),
@@ -3640,7 +3641,7 @@ export async function run(argv, world = {}) {
         .sort((a, b) => String(a.askedAt).localeCompare(String(b.askedAt)));
       for (const request of requests) {
         say(
-          `${short(request.id)}  ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC  ${request.do} ${JSON.stringify(request.args).slice(0, 120)}  ${request.state}${request.result ? `: ${request.result}` : ""}`,
+          `${short(request.id)}  ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC  ${request.about || `${request.do} ${JSON.stringify(request.args).slice(0, 120)}`}  ${request.state}${request.result ? `: ${request.result}` : ""}`,
         );
       }
 
@@ -3654,10 +3655,10 @@ export async function run(argv, world = {}) {
     },
 
     async "request show"(args) {
-      const found = await outside("request", args[0], "request", "do");
+      const found = await outside("request", args[0], "request", "about");
       const request = found.item;
       say(
-        `Request ${short(request.id)}, asked ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC: ${request.do} ${JSON.stringify(request.args)}`,
+        `Request ${short(request.id)}, asked ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC: ${request.about || `${request.do} ${JSON.stringify(request.args)}`}`,
       );
       say(
         request.state === "asked"
