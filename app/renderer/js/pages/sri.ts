@@ -1178,11 +1178,8 @@ export class SriWorkspace {
   // The files of the library go to its place on the service, a few at each
   // bringing up to date, for the agents that see everything.
   private async sendFiles(): Promise<void> {
-    if (
-      !this.library.agents.see ||
-      this.fileLimit === undefined ||
-      this.library.papers.length === 0
-    ) {
+    // Also with no file left here: those still there are then taken away.
+    if (!this.library.agents.see || this.fileLimit === undefined) {
       return;
     }
 

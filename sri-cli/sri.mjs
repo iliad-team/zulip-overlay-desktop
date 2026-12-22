@@ -2423,12 +2423,16 @@ export async function run(argv, world = {}) {
 
     const one = await library();
     const found = pick(
-      one.of(kind).map((item) => ({
-        id: kind === "held" ? item.meeting : item.id,
-        key: item.id,
-        label: String(item[label] ?? ""),
-        item,
-      })),
+      one
+        .of(kind)
+        // An answer's own file is the answer's, and no artifact.
+        .filter((item) => kind !== "paper" || !item.ofAnswer)
+        .map((item) => ({
+          id: kind === "held" ? item.meeting : item.id,
+          key: item.id,
+          label: String(item[label] ?? ""),
+          item,
+        })),
       ref,
       what,
     );
