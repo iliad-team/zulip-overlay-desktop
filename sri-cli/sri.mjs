@@ -1358,8 +1358,11 @@ at a time while it is open, so one added a moment ago may not be there yet.
 one: both are done by the person's app (sri help everything), so they wait
 for it like a calendar request. "rm" saves the file here first and says
 where. A file can be 50 MB at most.
-An answer's own file is "sri answer file ANSWER [--out FILE]", and a file is
-attached to an answer with "sri answer attach ANSWER FILE".
+An answer's own file is "sri answer file ANSWER [--out FILE]". A file is
+attached to an answer with "sri answer attach ANSWER FILE", or with
+"--artifact ARTIFACT" in place of FILE for a copy of one of the person's
+artifacts; it takes the place of a file the answer had, and is the answer's
+own copy from then on.
 (sri help everything)`,
   held: `sri held list
 sri held show MEETING [--transcript] [--shared]
@@ -1517,7 +1520,7 @@ const specs = {
   },
   "artifact rm": {yes: "flag", wait: "value"},
   "answer file": {out: "value", force: "flag"},
-  "answer attach": {wait: "value"},
+  "answer attach": {artifact: "value", wait: "value"},
   "meeting calendar": {cancel: "flag", wait: "value"},
   "meeting post": {wait: "value"},
   "project delete": {yes: "flag", wait: "value"},
@@ -2322,6 +2325,14 @@ export async function run(argv, world = {}) {
     }
 
     say(answer.text);
+    const file = place
+      ?.of("paper")
+      .find((paper) => paper.answerId === answer.id);
+    if (file) {
+      say(
+        `Its file: ${file.title}${path.extname(file.fileName)}, ${file.size} bytes (sri answer file ${short(answer.id)} [--out FILE])`,
+      );
+    }
   }
 
   function writeQuestion(question, one, {heading = "#"} = {}) {
@@ -2832,7 +2843,7 @@ export async function run(argv, world = {}) {
       const about = place?.body("space", place.id);
       say(
         about
-          ? `You see everything in their SRI, not only shared projects. ${about.act ? "The app acts for you when asked (calendar, Zulip posts, deleting)" : 'The app does not act for you: that is "Let them act through this app", under Agents in SRI'}. It last brought things up to date around ${String(about.seenAt).slice(11, 16)} UTC on ${String(about.seenAt).slice(0, 10)}.`
+          ? `You see everything in their SRI, not only shared projects. ${about.act ? "The app acts for you when asked (calendar, Zulip posts, adding and removing files, deleting, the review of held meetings)" : 'The app does not act for you: that is "Let them act through this app", under Agents in SRI'}. It last brought things up to date around ${String(about.seenAt).slice(11, 16)} UTC on ${String(about.seenAt).slice(0, 10)}.`
           : 'You see the projects they share, and nothing else of their SRI: that is "Everything in my SRI", under Agents in the app.',
       );
       result = {
@@ -3680,7 +3691,7 @@ export async function run(argv, world = {}) {
 
       say("");
       say(
-        `Its file (${found.item.fileName}, ${Math.max(1, Math.round(found.item.size / 1024))} kB): sri artifact get ${short(found.id)} [--out FILE]`,
+        `Its file: ${found.item.size} bytes, added ${stamp(found.item.createdAt)} (sri artifact get ${short(found.id)} [--out FILE])`,
       );
       result = found.item;
     },
@@ -3839,9 +3850,7 @@ export async function run(argv, world = {}) {
       const one = await library();
       const paper = one.of("paper").find((each) => each.answerId === found.id);
       if (!paper) {
-        throw new Fail(
-          "This answer has no file (or the person's app has not sent it yet).",
-        );
+        throw new Fail("This answer has no file.");
       }
 
       const bytes = await fileBytes(one, paper.id, "this answer");
@@ -3853,11 +3862,31 @@ export async function run(argv, world = {}) {
     async "answer attach"(args, opts) {
       const found = await thing("answer", args[0], opts);
       const one = await library();
-      if (args[1] === undefined) {
-        throw new Fail("Say which file: sri answer attach ANSWER FILE");
+      if ((args[1] === undefined) === (opts.artifact === undefined)) {
+        throw new Fail(
+          "Say which file: sri answer attach ANSWER FILE, or --artifact ARTIFACT for a copy of one of the person's artifacts.",
+        );
       }
 
-      const put = await putFile(one, args[1]);
+      let file = args[1];
+      if (opts.artifact !== undefined) {
+        // A copy of the artifact's file, as the app keeps an answer's file:
+        // the answer does not follow the artifact afterwards.
+        const from = await outside("paper", opts.artifact, "artifact", "title");
+        const bytes = await fileBytes(
+          one,
+          from.id,
+          `the artifact ${quote(from.item.title)}`,
+        );
+        const folder = fs.mkdtempSync(path.join(os.tmpdir(), "sri-attach-"));
+        file = path.join(
+          folder,
+          `${from.item.title.replaceAll(/[^\w.\- ]/g, "_").slice(0, 80)}${path.extname(from.item.fileName)}`,
+        );
+        fs.writeFileSync(file, bytes);
+      }
+
+      const put = await putFile(one, file);
       await askApp(
         "add-artifact",
         {upload: put.upload, fileName: put.fileName, answer: found.id},
@@ -3876,8 +3905,15 @@ export async function run(argv, world = {}) {
       }
 
       if (meetings.length === 0) {
+        say("No meetings with notes are kept on the person's computer.");
+      }
+
+      const marked = (await projects()).flatMap((each) =>
+        each.meetings.filter((plan) => plan.held),
+      );
+      if (marked.length > 0) {
         say(
-          "No meetings with notes are kept on the person's computer (or the app has not sent them yet).",
+          `(${plural(marked.length, "planned meeting is", "planned meetings are")} marked held in their projects. Those are plans with outcomes, under sri meeting list; the meetings here are the ones recorded on the person's computer, with notes and what was said.)`,
         );
       }
 

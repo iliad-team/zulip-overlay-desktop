@@ -1779,7 +1779,7 @@ test("everything else in the person's SRI, and the app acting for the agent", as
   );
   assert.match(
     await fresh.ok("artifact", "show", "toy"),
-    /Its file \(toy\.pdf, 1 kB\): sri artifact get 88888888/v,
+    /Its file: 1000 bytes, added \d{4}-\d\d-\d\d \(sri artifact get 88888888/v,
   );
   // Its file: not there until the app has sent it; then saved here, and
   // not over a file that is there.
@@ -2060,6 +2060,24 @@ test("everything else in the person's SRI, and the app acting for the agent", as
     /Saved the answer's file/v,
   );
   assert.equal((await fs.readFile(answerFile, "utf8")).length, 35);
+  // An answer says that it has a file; and a copy of an artifact can be one.
+  assert.match(
+    await open.ok("question", "show", "in no project"),
+    /Its file: .*, 35 bytes \(sri answer file \w{8}/v,
+  );
+  await open.ok("artifact", "add", notes, "--title", "Kept notes");
+  assert.match(
+    await open.ok(
+      "answer",
+      "attach",
+      "in no project",
+      "--artifact",
+      "kept notes",
+    ),
+    /Attaching Kept notes\.md \(35 bytes\) to the answer/v,
+  );
+  const neither = await open.sri("answer", "attach", "in no project");
+  assert.match(neither.stderr, /Say which file/v);
 
   // The review of a research meeting's shared notes: what is marked, and
   // each step of it asked of the app in the agent's name.
