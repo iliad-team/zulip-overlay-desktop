@@ -33,8 +33,15 @@ days.
   cannot delete a project, it cannot put a meeting in Google Calendar or
   change its event there (the app does that, from your computer), and it has
   no way to anything else of yours on the service (votes, reactions).
+- You can work in the app while it works: neither writes over the other.
+  It can tell you what you changed meanwhile (`sri changes PROJECT`) and
+  what it changed itself (`sri log`), and put back what it removed
+  (`sri restore`).
+- On the machine it runs on, the tool keeps its sign-in and a copy of your
+  shared projects (to tell what changed and to undo), in `~/.config/sri-cli`.
 - `sri agents` lists the agents signed in as you; `sri agents revoke ID` ends
-  one's sign-in at once. Any agent of yours can run them for you.
+  one's sign-in at once. Any agent of yours can run them for you. The app
+  has no page for this yet.
 
 ## For the agent
 
@@ -47,11 +54,16 @@ is the manual: what there is, how to sign in, every command. In short:
     node sri.mjs login --finish
     node sri.mjs projects
     node sri.mjs show PROJECT
+    node sri.mjs changes PROJECT     # what the others did since you last asked
+    node sri.mjs log                 # what you did
 
 The sign-in is kept in `~/.config/sri-cli` (`SRI_HOME` names another place).
-`HTTPS_PROXY` is honoured. `SRI_SERVICE` names another overlay service than
-the one signed in to; while shared projects are only on the test copy of the
-service, sign in with `--service https://mcp.iliad.ac/overlay-test`.
+`HTTPS_PROXY` is honoured. `sri login` signs in to the overlay service at
+`https://mcp.iliad.ac/overlay`. Until that one keeps shared projects and lets
+agents in, it says so, and the sign-in is with
+`sri login --service https://mcp.iliad.ac/overlay-test`, the test copy, which
+is where shared projects are for now. The address is remembered with the
+sign-in.
 
 ## For whoever changes it
 

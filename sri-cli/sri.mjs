@@ -929,6 +929,8 @@ CHANGE
   sri meeting add PROJECT TITLE [--date DAY [--weekday thu] --time HH:MM
                    --zone ZONE] [--minutes N] [--question QUESTION]…
                    [--person NAME[=ROLE]]… [--guest EMAIL]…
+                   [--goal T] [--owner NAME] [--success T] [--to-try T]
+                   [--tried T]        (these five with exactly one --question)
   sri meeting set MEETING [--title T] [--date DAY|none] [--weekday thu]
                    [--time HH:MM|none] [--zone ZONE] [--minutes N]
                    [--held yes|no] [--thread URL|none]
@@ -1025,8 +1027,11 @@ The notes of a project are one text, up to 200,000 characters. The app shows
 links in them as links, and a link to a Zulip conversation by its channel and
 topic; otherwise it is plain text, line by line.
 The notes are plain text: the app shows no Markdown, so write headings and
-lists the way the notes already there do, and set a section apart with an
-empty line (begin or end the text you add with one).
+lists the way the notes already there do. Where they set sections apart
+with an empty line, do the same: begin or end the text you add with one
+(in a file, that is an empty line besides the line break the file ends
+with). "insert" and "append" put the text on lines of its own by
+themselves; do not begin it with a line break for that.
 "append" adds at the end, on a new line. "insert" puts the text on lines of
 its own directly after (or before) the line that --after (or --before) is
 in; that text has to be in the notes exactly once. "replace" puts --new
@@ -1077,13 +1082,15 @@ sri answer rm ANSWER
 anything long. --summary is its key points, one to a line, each
 "Label: what it says" (the app's list uses Covered, Missing, Method, Sizes).
 --from says who gave it: "self" (written by the person or by you for them;
-the default), "anthropic" or "swarm". --verdict says how far it gets:
+the default), "anthropic" or "swarm". There is no field for which person
+found it: say so in the title or the text if it matters. --verdict says how far it gets:
 "solved" (according to the spirit), "letter" (according to the letter, spirit
 unclear), "partial" (not or partially solved). --on is the day it was given,
 where that is not today.`,
   meeting: `sri meeting add PROJECT TITLE [--date DAY [--weekday thu] --time HH:MM --zone ZONE]
                [--minutes N] [--question QUESTION]… [--person NAME[=ROLE]]…
-               [--guest EMAIL]…
+               [--guest EMAIL]… [--goal T] [--owner NAME] [--success T]
+               [--to-try T] [--tried T]
 sri meeting list [PROJECT] [--coming]
 sri meeting show MEETING
 sri meeting set MEETING [--title T] [--date DAY|none] [--weekday thu]
@@ -1102,8 +1109,10 @@ after "=" (the app offers Moderator, Lead, Audit; any short text will do).
 "meeting question" puts a question of the same project on the meeting, or
 changes what the meeting is to reach on it: the goal, who owns it, what
 would count as success, what is going to be tried and what has been; and
-after the meeting, with --outcome, what was agreed. --held yes marks the
-meeting as held.
+after the meeting, with --outcome, what was agreed. A meeting about one
+question takes --goal, --owner, --success, --to-try and --tried on "meeting
+add" itself. The owner of a question on a meeting is the only owner there
+is: a meeting has none of its own. --held yes marks the meeting as held.
 A time is in the meeting's time zone: say --zone (a place, such as
 Europe/Amsterdam; Pacific time is America/Los_Angeles) when you first give a
 time. Every meeting is shown with its day of the week and its time in UTC
@@ -1159,10 +1168,12 @@ It works only from the machine and sign-in folder that removed the thing,
 and only while the person is still in the project.`,
   log: `sri log [PROJECT] [--last N]
 
-What you changed yourself, newest last: each change as the tool said it
-when you made it, with the time. It is kept on this machine, beside the
-sign-in, and covers only what was done from here. Use it for the report to
-the person. What the others changed is "sri changes".`,
+What you changed yourself, newest last, with the time: what each command
+did, and under it what changed, old and new (a reworded step, the lines
+that came into the notes and went, the fields of a question or a meeting,
+what a new answer says). It is kept on this machine, beside the sign-in,
+and covers only what was done from here. Use it for the report to the
+person. What the others changed is "sri changes".`,
   changes: `sri changes PROJECT [--since STATE]
 
 Without --since: what the others changed in a project since you last ran
@@ -1170,8 +1181,11 @@ Without --since: what the others changed in a project since you last ran
 each thing with what changed in it: next steps added, ticked or reworded,
 lines of the notes that came and went, questions, answers and meetings new,
 changed (field by field) or removed, people put in or taken out; and who
-changed it, in the app or through which agent. Your own changes are left
-out: the tool knows what it changed itself. Where you and someone else
+changed it, in the app or through which agent, and from which state and
+time to which. Someone who is typing in the app saves every moment, so a
+line may be listed half-written; the tool says when the last change is
+seconds old. Your own changes are left out: the tool knows what it
+changed itself. Where you and someone else
 changed the same thing, the service only keeps who was last, so theirs is
 listed as "by someone else". Asking moves the starting point to now.
 With --since STATE: every thing that changed after that state of the
@@ -1249,6 +1263,11 @@ const specs = {
     question: "list",
     person: "list",
     guest: "list",
+    goal: "text",
+    owner: "value",
+    success: "text",
+    "to-try": "text",
+    tried: "text",
   },
   "meeting set": {
     title: "text",
@@ -1600,6 +1619,7 @@ export async function run(argv, world = {}) {
   function know(one) {
     home.write(knownFile(one.id), {
       rev: one.rev,
+      at: now().toISOString(),
       members: one.members,
       docs: Object.fromEntries(
         [...one.docs]
@@ -1674,7 +1694,27 @@ export async function run(argv, world = {}) {
     }
 
     const what = kind === "step" ? "next step" : kind;
-    return pick(items, ref, what);
+    try {
+      return pick(items, ref, what);
+    } catch (error) {
+      // Looked for in every project: a list of all there is helps nobody.
+      if (
+        error instanceof Fail &&
+        opts.project === undefined &&
+        error.message.startsWith("No ") &&
+        (await projects()).length > 1
+      ) {
+        throw new Fail(
+          `${error.message.slice(0, -1)} in any of your projects.`,
+          [
+            `See what there is with: sri ${kind} list [PROJECT]`,
+            "If it was removed from here: sri restore",
+          ],
+        );
+      }
+
+      throw error;
+    }
   }
 
   // Sends changes to a project's documents, each from the version it was
@@ -1732,7 +1772,33 @@ export async function run(argv, world = {}) {
         }
 
         home.write(knownFile(current.id), mind);
+        // For its own record: what this changed, thing by thing.
+        const labelOf = (kind, id) =>
+          current.body(kind, id)?.text ??
+          before.body(kind, id)?.text ??
+          "a question since removed";
         touched = current;
+        touched.record = wanted.flatMap((one) => {
+          const was = before.body(one.kind, one.id);
+          const is = one.body ?? undefined;
+          if (was && is) {
+            return describe(one.kind, was, is, labelOf);
+          }
+
+          // New or removed: what it holds, in short.
+          const held = is ?? was;
+          const what =
+            one.kind === "question"
+              ? `question ${brief(held.text)}${held.detail ? `, statement ${brief(held.detail, 200)}` : ""}`
+              : one.kind === "answer"
+                ? `answer${held.title ? ` ${brief(held.title)}` : ""} to ${brief(labelOf("question", held.questionId), 60)}: ${brief(held.text, 300)}${held.summary ? `; key points ${brief(held.summary, 200)}` : ""}${held.verdict ? `; verdict ${verdicts[held.verdict]}` : ""}`
+                : one.kind === "plan"
+                  ? `meeting ${brief(held.title)}, ${meetingWhen(held)}, with ${(held.people ?? []).map((each) => whoSaid(each.who) + (each.role ? ` (${each.role})` : "")).join(", ") || "nobody"}${(held.guests ?? []).length > 0 ? `, guests ${held.guests.join(", ")}` : ""}${(held.items ?? []).map((item) => `; on ${brief(labelOf("question", item.questionId), 50)}${item.goal ? `, goal ${brief(item.goal)}` : ""}${item.owner ? `, owner ${whoSaid(item.owner)}` : ""}`).join("")}`
+                  : one.kind === "project"
+                    ? `project ${brief(held.title)}`
+                    : `${one.kind} ${one.id}`;
+          return [`${is ? "new" : "removed"}: ${what}`];
+        });
         return {project: current, before, changed: true, raced};
       }
 
@@ -1813,14 +1879,21 @@ export async function run(argv, world = {}) {
 
   async function writeMeeting(plan, one, {heading = "#"} = {}) {
     say(
-      `${heading} Meeting ${short(plan.id)}: ${plan.title}${plan.held ? "  (held)" : ""}`,
+      `${heading} Meeting ${short(plan.id)}: ${plan.title}${plan.held ? `  (${heldWord(plan)})` : ""}`,
     );
     say(`When: ${meetingWhen(plan)}`);
     const names = [];
     for (const each of plan.people ?? []) {
       // eslint-disable-next-line no-await-in-loop
       const name = await whoName(each.who, one);
-      names.push(each.role ? `${name} (${each.role})` : name);
+      names.push(
+        `${each.role ? `${name} (${each.role})` : name}${
+          each.who?.z &&
+          one.members.every((member) => member.user_id !== each.who.z)
+            ? " [not in the project: does not see this meeting]"
+            : ""
+        }`,
+      );
     }
 
     say(`People: ${names.length === 0 ? "nobody yet" : names.join(", ")}`);
@@ -1950,9 +2023,14 @@ export async function run(argv, world = {}) {
     ].join("; ")})`;
   }
 
+  // "held", and that its day is still to come where that is so.
+  const heldWord = (plan) =>
+    plan.date && plan.date > now().toISOString().slice(0, 10)
+      ? "marked held, though its day is still to come"
+      : "held";
   const meetingLine = (plan) =>
     `${short(plan.id)}  ${meetingWhen(plan)}  ${plan.title}  (${[
-      plan.held ? "held" : "to come",
+      plan.held ? heldWord(plan) : "to come",
       plural((plan.items ?? []).length, "question"),
       ...(plan.event ? ["in Google Calendar"] : ["not in Google Calendar"]),
     ].join(", ")})`;
@@ -2031,13 +2109,15 @@ export async function run(argv, world = {}) {
       return;
     }
 
+    // The line that said what was done, then what changed, old and new.
+    // The advice a command adds for the agent is no part of the record.
     const kept = home.read("log.json") ?? [];
     kept.push({
       at: now().toISOString(),
       project: touched.id,
       title: touched.title,
       command: name,
-      lines,
+      lines: [lines[0], ...(touched.record ?? [])],
     });
     home.write("log.json", kept.slice(-1000));
   }
@@ -2591,15 +2671,23 @@ export async function run(argv, world = {}) {
         listed.push({kind: "member", id, what: line, lines: []});
       }
 
+      const window = `from state ${mind.rev}${mind.at ? ` (${mind.at.slice(11, 16)} UTC)` : ""}, when you last asked or first saw it, to state ${one.rev} (${now().toISOString().slice(11, 16)} UTC, now)`;
       if (listed.length === 0) {
-        say(
-          `Nobody else changed anything in ${quote(one.title)} since you last asked (or, if you never asked, since you first saw it).`,
-        );
+        say(`Nobody else changed anything in ${quote(one.title)} ${window}.`);
       } else {
         say("");
         say(
-          `That is what others changed in ${quote(one.title)} since you last asked (or first saw it). Asking again starts from now.`,
+          `That is what others changed in ${quote(one.title)} ${window}. Asking again starts from now.`,
         );
+        const fresh = [...one.docs.values()]
+          .filter((doc) => doc.updated_via === "")
+          .map((doc) => now().getTime() / 1000 - doc.updated)
+          .sort((a, b) => a - b)[0];
+        if (fresh !== undefined && fresh < 30) {
+          say(
+            `Someone changed it in the app ${Math.max(0, Math.round(fresh))} seconds ago and may still be typing: a line listed above may be half of what it will be. Ask again in a little while for the rest.`,
+          );
+        }
       }
 
       say(
@@ -2955,7 +3043,7 @@ export async function run(argv, world = {}) {
       });
       say(
         done.changed
-          ? `The next step ${short(found.id)} now reads ${quote(wanted)}.${raceNote(done)}`
+          ? `The next step ${short(found.id)} now reads ${quote(wanted)} (it read ${quote(found.label)}).${raceNote(done)}`
           : "It read so already; nothing changed.",
       );
       result = {id: found.id, changed: done.changed};
@@ -3333,6 +3421,30 @@ export async function run(argv, world = {}) {
         }
       }
 
+      // What the meeting is to reach, said with it, when it is about one
+      // question; about several, each is said with "meeting question".
+      const reach = ["goal", "owner", "success", "to-try", "tried"].filter(
+        (option) => opts[option] !== undefined,
+      );
+      if (reach.length > 0 && items.length !== 1) {
+        throw new Fail(
+          `--${reach[0]} says what the meeting is to reach on its question, so it needs exactly one --question; this has ${items.length}.`,
+          "With several questions, plan the meeting first and then: sri meeting question MEETING QUESTION --goal … for each.",
+        );
+      }
+
+      if (reach.length > 0) {
+        const [item] = items;
+        item.goal = text(opts.goal ?? "", "--goal", {max: 2000});
+        item.success = text(opts.success ?? "", "--success", {max: 2000});
+        item.toTry = text(opts["to-try"] ?? "", "--to-try", {max: 2000});
+        item.tried = text(opts.tried ?? "", "--tried", {max: 2000});
+        item.owner =
+          opts.owner === undefined || opts.owner === "none"
+            ? null
+            : await person(opts.owner, one);
+      }
+
       const body = {
         title: titleOf(args[1] ?? "", "A meeting's name"),
         ...when,
@@ -3351,7 +3463,22 @@ export async function run(argv, world = {}) {
       say(
         `It is not in Google Calendar, so nobody has been invited or told${body.guests.length > 0 ? ", the guest neither" : ""}: someone in it presses "Put in Google Calendar and invite" on its page in the app, which sends the invitations.`,
       );
-      if (items.length > 0) {
+      for (const item of items) {
+        const set = [
+          ["goal", item.goal],
+          ["owner", item.owner ? whoSaid(item.owner) : ""],
+          ["success", item.success],
+          ["to try", item.toTry],
+          ["tried already", item.tried],
+        ].filter(([, value]) => value);
+        if (set.length > 0) {
+          say(
+            `  on ${brief(one.body("question", item.questionId)?.text, 60)}: ${set.map(([label, value]) => `${label} ${brief(value)}`).join("; ")}`,
+          );
+        }
+      }
+
+      if (items.length > 0 && reach.length === 0) {
         say(
           "What it is to reach on each question (goal, owner, success): sri meeting question MEETING QUESTION --goal … --owner …",
         );

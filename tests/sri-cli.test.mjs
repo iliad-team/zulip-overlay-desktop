@@ -745,6 +745,8 @@ test("what the others changed since the agent last asked, thing by thing", async
     '    on "Mine?", owner: nobody → Noor Haddad',
     "- Noor Haddad was put in the project, as member",
     "Your own changes are never listed here.",
+    "when you last asked or first saw it, to state",
+    "seconds ago and may still be typing",
   ]) {
     assert.ok(changed.includes(words), `${words}\n---\n${changed}`);
   }
@@ -1097,6 +1099,64 @@ test("lists, a check of the day of the week, and the agent's own record", async 
     /description: "About lists\." → "About lists\. Meets Thursdays\."/v,
   );
 
+  // A meeting about one question takes what it is to reach on it at once;
+  // about two, that is said for each afterwards.
+  const direct = await ok(
+    "meeting",
+    "add",
+    "listed",
+    "Direct",
+    "--question",
+    "open",
+    "--goal",
+    "Agree the outline",
+    "--owner",
+    "Noor Haddad",
+    "--tried",
+    "Reading it twice",
+  );
+  assert.match(
+    direct,
+    /on "Open\?": goal "Agree the outline"; owner "Noor Haddad"; tried already "Reading it twice"/v,
+  );
+  assert.doesNotMatch(direct, /sri meeting question MEETING QUESTION/v);
+  const shown = await ok("meeting", "show", "direct");
+  assert.match(shown, /Goal: Agree the outline\n {3}Owner: Noor Haddad/v);
+  const two = await sri(
+    "meeting",
+    "add",
+    "listed",
+    "Two",
+    "--question",
+    "open",
+    "--question",
+    "answered",
+    "--goal",
+    "x",
+  );
+  assert.match(two.stderr, /needs exactly one --question; this has 2/v);
+  // Who in a meeting does not see it, and a meeting held before its day.
+  assert.match(
+    await ok("meeting", "show", "session"),
+    /Noor Haddad \(Lead\) \[not in the project: does not see this meeting\]/v,
+  );
+  await ok("meeting", "set", "session", "--held", "yes");
+  assert.match(
+    await ok("meeting", "list", "listed"),
+    /Session {2}\(marked held, though its day is still to come, 2 questions/v,
+  );
+  assert.match(
+    await ok("step", "edit", "two", "Two, reworded"),
+    /now reads "Two, reworded" \(it read "Two"\)/v,
+  );
+  // Something that is nowhere is not answered with a list of everything.
+  await json("project", "new", "Another");
+  const nowhere = await sri("step", "done", "no such step");
+  assert.match(
+    nowhere.stderr,
+    /No next step matches "no such step" in any of your projects\.\nSee what there is with: sri step list/v,
+  );
+
   // The agent's own record: what it changed, as it was told at the time,
   // and nothing of what it only read.
   const log = await ok("log", "listed");
@@ -1105,14 +1165,25 @@ test("lists, a check of the day of the week, and the agent's own record", async 
   assert.match(log, /UTC {2}\[x\] \w{8} {2}One/v);
   assert.match(
     log,
-    /UTC {2}Changed the question \w{8} "Open\?":\n {4} {2}sent to: our swarm → Anthropic/v,
+    /UTC {2}Changed the question \w{8} "Open\?":\n {4}sent to: our swarm → Anthropic\n/v,
   );
+  // New things are written down with what they say, and none of the
+  // advice a command gives the agent is.
+  assert.match(
+    log,
+    /new: answer to "Answered\?": "Yes\."; key points "Covered: all of it"; verdict solved according to the letter/v,
+  );
+  assert.match(
+    log,
+    /new: meeting "Session", Thu 2027-01-07 17:00 Europe\/Berlin \(16:00 UTC\), 60 min, with Ada Park, Noor Haddad \(Lead\); on "Open\?"/v,
+  );
+  assert.doesNotMatch(log, /Note:|Google Calendar|sri member add/v);
   assert.doesNotMatch(log, /without an answer|Key points/v);
   assert.equal((await json("log", "--last", "2")).changes.length, 2);
   // Every command that takes something away has a page that says what
   // comes back.
   assert.match(await ok("help", "restore"), /What does not: a file/v);
-  assert.match(await ok("help", "log"), /for the report to\nthe person/v);
+  assert.match(await ok("help", "log"), /for the report to the\nperson/v);
 });
 
 test("signing in goes through the person, in two steps", async (t) => {
