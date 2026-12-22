@@ -7,7 +7,8 @@ export class FakeShareService {
   projects = new Map(); // Id -> {rev, members: Map(user -> role), docs: Map}
   asked = []; // Every request: [user, method, path]
 
-  request(user, method, address, body) {
+  // `via` is what the agent calls itself, when an agent asks for `user`.
+  request(user, method, address, body, via = "") {
     this.asked.push([user, method, address]);
     const url = new URL(address, "https://service.invalid");
     const parts = url.pathname.split("/").filter(Boolean);
@@ -93,6 +94,9 @@ export class FakeShareService {
           version: version + 1,
           body: structuredClone(change.body),
           rev: project.rev,
+          updated: Date.now() / 1000,
+          updated_by: user,
+          updated_via: via,
         });
         return {...result, accepted: true, version: version + 1};
       });
@@ -119,6 +123,13 @@ export class FakeShareService {
           return answer(409, {
             detail:
               "the project's only owner: make someone else an owner first",
+          });
+        }
+
+        if (via !== "") {
+          return answer(403, {
+            detail:
+              "this would delete the project for good, which an agent cannot do: the person does it in the app",
           });
         }
 

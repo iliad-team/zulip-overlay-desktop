@@ -1,0 +1,2882 @@
+#!/usr/bin/env node
+// sri: the shared projects of the Iliad app's SRI side, from a command line.
+//
+// It is made for an agent (a Claude) that works for a person without being at
+// that person's computer: it reads and changes what the app shows on its SRI
+// side (projects with their notes and next steps, questions, answers, planned
+// meetings), and the app of everyone in the project shows the change within
+// a quarter of a minute.
+//
+// How it fits together:
+// - A project that is shared is kept by the overlay service as documents
+//   (`project`, `question`, `answer`, `plan`, `person`), each JSON with a
+//   version. What a kind holds is said in `app/common/sri-share.ts` and
+//   `app/common/sri.ts`; this file writes the same forms and checks them
+//   before it sends anything, because the app leaves out a document it
+//   cannot read. `tests/sri-cli.test.mjs` holds this file to the app's own
+//   schemas.
+// - A change is made on the document as the service has it at that moment
+//   and sent with the version it was made from. If someone else was first
+//   the service refuses, and the change is made again on what they wrote
+//   (`commit`). So nothing is written over, here or in the app.
+// - The agent signs in as the person: the service gives a sentence that the
+//   person sends to the overlay's bot in Zulip, which proves who they are.
+//   The token is the person's for shared projects only, and what it writes
+//   is marked with the agent's name (the service's `updated_via`).
+//
+// One file, no dependencies, Node 18 or later. `sri help` is the manual.
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import tls from "node:tls";
+import {pathToFileURL} from "node:url";
+
+export const defaultService = "https://mcp.iliad.ac/overlay";
+
+// Something the person at the command line can act on: said without a stack.
+export class Fail extends Error {
+  constructor(message, hints = []) {
+    super(message);
+    this.hints = Array.isArray(hints) ? hints : [hints];
+  }
+}
+
+// ------------------------------------------------------------- the service
+
+function proxyFor(url, environ) {
+  const proxy =
+    environ.HTTPS_PROXY ??
+    environ.https_proxy ??
+    environ.ALL_PROXY ??
+    environ.all_proxy;
+  if (!proxy) {
+    return undefined;
+  }
+
+  const none = (environ.NO_PROXY ?? environ.no_proxy ?? "")
+    .split(",")
+    .map((one) => one.trim().toLowerCase())
+    .filter(Boolean);
+  const host = url.hostname.toLowerCase();
+  if (
+    none.some(
+      (one) =>
+        one === "*" ||
+        host === one.replace(/^\./, "") ||
+        host.endsWith(one.startsWith(".") ? one : `.${one}`),
+    )
+  ) {
+    return undefined;
+  }
+
+  return URL.canParse(proxy) ? new URL(proxy) : undefined;
+}
+
+// A connection to `url`'s host through an HTTP proxy (CONNECT), which is how
+// a sandboxed agent usually reaches anything.
+function tunnel(proxy, url) {
+  return new Promise((resolve, reject) => {
+    const target = `${url.hostname}:${url.port || 443}`;
+    const headers = {Host: target};
+    if (proxy.username !== "") {
+      headers["Proxy-Authorization"] = `Basic ${Buffer.from(
+        `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
+      ).toString("base64")}`;
+    }
+
+    const lib = proxy.protocol === "https:" ? https : http;
+    const asked = lib.request({
+      host: proxy.hostname,
+      port: proxy.port || (proxy.protocol === "https:" ? 443 : 80),
+      method: "CONNECT",
+      path: target,
+      headers,
+      timeout: 30_000,
+    });
+    asked.on("connect", (answer, socket) => {
+      if (answer.statusCode === 200) {
+        resolve(socket);
+      } else {
+        socket.destroy();
+        reject(
+          new Fail(
+            `the proxy (${proxy.host}) refused the way to ${url.hostname}: ${answer.statusCode} ${answer.statusMessage ?? ""}`.trim(),
+            "This environment may not be allowed to reach that host: ask whoever set it up to allow it.",
+          ),
+        );
+      }
+    });
+    asked.on("timeout", () => {
+      asked.destroy(new Error("the proxy did not answer"));
+    });
+    asked.on("error", reject);
+    asked.end();
+  });
+}
+
+// How the service is asked: (method, path, body, token) -> {status, body}.
+// `service` is its address: https://…, http://… or unix:/path/to/socket.
+export function transport(service, environ = process.env) {
+  return async (method, address, body, token) => {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const headers = {
+      Accept: "application/json",
+      "User-Agent": "sri-cli",
+      ...(payload !== undefined && {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(payload),
+      }),
+      ...(token && {Authorization: `Bearer ${token}`}),
+    };
+    let lib = http;
+    let options;
+    if (service.startsWith("unix:")) {
+      options = {socketPath: service.slice(5), path: address};
+    } else {
+      const url = new URL(service.replace(/\/+$/, "") + address);
+      options = {
+        host: url.hostname,
+        port: url.port || (url.protocol === "https:" ? 443 : 80),
+        path: url.pathname + url.search,
+      };
+      if (url.protocol === "https:") {
+        lib = https;
+        const proxy = proxyFor(url, environ);
+        if (proxy) {
+          const socket = await tunnel(proxy, url);
+          options.createConnection = () =>
+            tls.connect({socket, servername: url.hostname});
+          options.agent = false;
+        }
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      const asked = lib.request(
+        {...options, method, headers, timeout: 30_000},
+        (answer) => {
+          const parts = [];
+          answer.on("data", (part) => parts.push(part));
+          answer.on("end", () => {
+            const text = Buffer.concat(parts).toString("utf8");
+            let read;
+            try {
+              read = JSON.parse(text);
+            } catch {
+              read = undefined;
+            }
+
+            resolve({status: answer.statusCode ?? 0, body: read, text});
+          });
+        },
+      );
+      asked.on("timeout", () => {
+        asked.destroy(new Error("no answer within 30 seconds"));
+      });
+      asked.on("error", reject);
+      asked.end(payload);
+    });
+  };
+}
+
+// ------------------------------------------------------- what is kept here
+//
+// In SRI_HOME (~/.config/sri-cli unless said): `session.json`, the sign-in
+// (the service's address, the token, who it is) and what of each project
+// was last read; `login.json`, a sign-in that is under way.
+
+class Home {
+  constructor(directory) {
+    this.directory = directory;
+  }
+
+  read(name) {
+    try {
+      return JSON.parse(
+        fs.readFileSync(path.join(this.directory, name), "utf8"),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  write(name, value) {
+    fs.mkdirSync(this.directory, {recursive: true, mode: 0o700});
+    const file = path.join(this.directory, name);
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2), {
+      mode: 0o600,
+    });
+    fs.renameSync(`${file}.tmp`, file);
+  }
+
+  remove(name) {
+    fs.rmSync(path.join(this.directory, name), {force: true});
+  }
+}
+
+// --------------------------------------------------------- forms and checks
+//
+// The same limits as the app's schemas (app/common/sri.ts). Each takes what
+// was typed and gives what is kept, or says what is wrong with it.
+
+const count = (text) => [...text].length;
+
+function text(value, what, {min = 0, max, trim = false}) {
+  const kept = trim ? value.trim() : value;
+  if (count(kept) < min) {
+    throw new Fail(`${what} cannot be empty.`);
+  }
+
+  if (kept.length > max) {
+    throw new Fail(
+      `${what} can be at most ${max} characters; this is ${kept.length}.`,
+    );
+  }
+
+  return kept;
+}
+
+const titleOf = (value, what = "A title") =>
+  text(value, what, {min: 1, max: 240, trim: true});
+
+function dayOf(value, what) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const date = match && new Date(Date.UTC(+match[1], +match[2] - 1, +match[3]));
+  if (!date || date.toISOString().slice(0, 10) !== value) {
+    throw new Fail(
+      `${what} is a day written as YYYY-MM-DD, such as 2026-12-24; "${value}" is not.`,
+    );
+  }
+
+  return value;
+}
+
+// A day, or nothing where "none" is said.
+const dayOrNone = (value, what) =>
+  value === "none" || value === "" ? null : dayOf(value, what);
+
+function clockOf(value) {
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+    throw new Fail(
+      `A time is written as HH:MM on a 24-hour clock, such as 15:30; "${value}" is not.`,
+    );
+  }
+
+  return value;
+}
+
+function zoneOf(value) {
+  try {
+    new Intl.DateTimeFormat("en-US", {timeZone: value}).format(0);
+  } catch {
+    throw new Fail(
+      `"${value}" is not a time zone. Name one as a place, such as Europe/Amsterdam or America/Los_Angeles.`,
+    );
+  }
+
+  if (value === "" || value.length > 60) {
+    throw new Fail("Name a time zone, such as Europe/Amsterdam.");
+  }
+
+  return value;
+}
+
+function linkOf(value, what) {
+  if (
+    !URL.canParse(value) ||
+    new URL(value).protocol !== "https:" ||
+    value.length > 2000 ||
+    /\s/.test(value)
+  ) {
+    throw new Fail(
+      `${what} is a link that begins https://; "${value}" is not.`,
+    );
+  }
+
+  return value;
+}
+
+function emailOf(value) {
+  const address = value.trim().toLowerCase();
+  if (
+    !/^[a-z0-9_'+-]+(?:\.[a-z0-9_'+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(
+      address,
+    ) ||
+    address.length > 200
+  ) {
+    throw new Fail(`"${value}" is not an email address.`);
+  }
+
+  return address;
+}
+
+function oneOf(value, allowed, what) {
+  if (!allowed.includes(value)) {
+    throw new Fail(
+      `${what} is one of: ${allowed.join(", ")}. "${value}" is not.`,
+    );
+  }
+
+  return value;
+}
+
+const destinations = {anthropic: "Anthropic", swarm: "our swarm"};
+const verdicts = {
+  solved: "solved according to the spirit",
+  letter: "solved according to the letter, spirit unclear",
+  partial: "not solved / partially solved",
+};
+const sources = {
+  self: "their own",
+  anthropic: "from Anthropic",
+  swarm: "from our swarm",
+};
+
+function same(a, b) {
+  if (a === b) {
+    return true;
+  }
+
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, at) => same(item, b[at]));
+  }
+
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    return [...keys].every((key) => same(a[key], b[key]));
+  }
+
+  return false;
+}
+
+const short = (id) => id.slice(0, 8);
+const quote = (value) => JSON.stringify(value);
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const digest = (value) =>
+  crypto.createHash("sha256").update(value).digest("hex").slice(0, 16);
+
+// One of `items` ({id, label}) by what was typed for it: the beginning of
+// its id, or its name, or a part of its name that only it has.
+function pick(items, ref, what) {
+  const wanted = ref.trim().toLowerCase();
+  if (wanted === "") {
+    throw new Fail(`Say which ${what}.`);
+  }
+
+  const listed = (list) =>
+    list
+      .slice(0, 12)
+      .map((one) => `  ${short(one.id)}  ${one.label}`)
+      .concat(list.length > 12 ? [`  … and ${list.length - 12} more`] : []);
+  let found = /^[\da-f-]{4,36}$/.test(wanted)
+    ? items.filter((one) => one.id.startsWith(wanted))
+    : [];
+  if (found.length === 0) {
+    found = items.filter((one) => one.label.toLowerCase() === wanted);
+  }
+
+  if (found.length === 0) {
+    found = items.filter((one) => one.label.toLowerCase().includes(wanted));
+  }
+
+  if (found.length === 1) {
+    return found[0];
+  }
+
+  if (found.length === 0) {
+    throw new Fail(
+      `No ${what} matches ${quote(ref)}.`,
+      items.length === 0
+        ? [`There is no ${what} here yet.`]
+        : [`The ${what}s there are:`, ...listed(items)],
+    );
+  }
+
+  throw new Fail(
+    `${quote(ref)} matches ${found.length} ${what}s; say it by its id:`,
+    listed(found),
+  );
+}
+
+// ------------------------------------------------------------ a project read
+
+class Project {
+  constructor(read) {
+    this.id = read.id;
+    this.role = read.role;
+    this.rev = read.rev;
+    this.members = read.members;
+    // "kind/id" -> {kind, id, version, body, updated, updated_by, updated_via}
+    this.docs = new Map(read.docs.map((doc) => [`${doc.kind}/${doc.id}`, doc]));
+  }
+
+  body(kind, id) {
+    return this.docs.get(`${kind}/${id}`)?.body ?? undefined;
+  }
+
+  version(kind, id) {
+    return this.docs.get(`${kind}/${id}`)?.version ?? 0;
+  }
+
+  of(kind) {
+    return [...this.docs.values()]
+      .filter((doc) => doc.kind === kind && doc.body !== null)
+      .map((doc) => ({id: doc.id, ...doc.body}));
+  }
+
+  get self() {
+    return this.body("project", this.id);
+  }
+
+  get title() {
+    return this.self?.title ?? "(a project without a name)";
+  }
+
+  get steps() {
+    return Array.isArray(this.self?.tasks) ? this.self.tasks : [];
+  }
+
+  get questions() {
+    return this.of("question").sort((a, b) =>
+      String(a.createdAt).localeCompare(String(b.createdAt)),
+    );
+  }
+
+  answers(questionId) {
+    return this.of("answer")
+      .filter(
+        (one) => questionId === undefined || one.questionId === questionId,
+      )
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  }
+
+  get meetings() {
+    return this.of("plan").sort(
+      (a, b) =>
+        (a.date ?? "9999").localeCompare(b.date ?? "9999") ||
+        (a.time ?? "").localeCompare(b.time ?? ""),
+    );
+  }
+}
+
+// ------------------------------------------------------------- the commands
+
+const guide = `sri: read and change the shared projects of the Iliad app's SRI side, as the
+person you work for. What you change shows in their app, and in the app of
+everyone else in the project, within a quarter of a minute; what they change
+you see at your next command.
+
+WHAT IS THERE
+  A project has a name, a description, notes (one long text), next steps (a
+  checklist), questions, and planned meetings. A question has a short text,
+  a detail and answers. A meeting has a time, people, and the questions it is
+  about, each with a goal, an owner and, once held, an outcome.
+  Only projects that are shared reach this tool. One that the person keeps
+  on their own computer becomes shared with "Share with the people in it"
+  under its name in the app.
+
+SIGN IN (once; it lasts 90 days)
+  sri login [--name "Claude Code on <machine>"] [--service URL]
+      prints a sentence. The person you work for sends it, as it is, as a
+      direct message to the overlay's bot in Zulip. That is their consent
+      and the proof of who they are; you cannot send it for them.
+  sri login --finish      once they say it is sent
+  sri whoami | sri logout | sri agents [revoke ID]
+
+READ
+  sri projects                     every project you are in
+  sri show PROJECT [--all]         one project: people, next steps, questions,
+                                   meetings, notes. --all adds every question's
+                                   detail and answers and every meeting in full
+  sri question show QUESTION       a question with its answers and meetings
+  sri meeting show MEETING         a meeting in full
+  sri notes show PROJECT           the notes alone, exactly as they are
+  sri changes PROJECT              what changed since you last looked, by whom
+  sri people [PART OF A NAME]      people of the organization
+
+CHANGE
+  sri project new TITLE [--description T] [--channel URL]
+  sri project set PROJECT [--title T] [--description T] [--channel URL]
+  sri notes append PROJECT --text T
+  sri notes replace PROJECT --old T --new T [--all]
+  sri notes set PROJECT --text T        (read them first: see below)
+  sri step add PROJECT TEXT [TEXT …]
+  sri step done STEP [STEP …]      also: undone, rm
+  sri step edit STEP TEXT
+  sri question add PROJECT TEXT [--detail T] [--asked-by NAME] [--asked-on DAY]
+                   [--thread URL]… [--person NAME]…
+  sri question set QUESTION [--text T] [--detail T] [--asked-by NAME]
+                   [--asked-on DAY|none] [--thread URL]… [--remove-thread URL]…
+                   [--person NAME]… [--remove-person NAME]…
+                   [--sent-to anthropic|swarm|none]
+  sri question rm QUESTION              (its answers go with it)
+  sri answer add QUESTION --text T [--title T] [--summary T] [--on DAY]
+                   [--from self|anthropic|swarm] [--verdict solved|letter|partial]
+  sri answer set ANSWER [the same options, and --verdict none]
+  sri answer rm ANSWER
+  sri meeting add PROJECT TITLE [--date DAY --time HH:MM --zone ZONE]
+                   [--minutes N] [--question QUESTION]… [--person NAME[=ROLE]]…
+                   [--guest EMAIL]…
+  sri meeting set MEETING [--title T] [--date DAY|none] [--time HH:MM|none]
+                   [--zone ZONE] [--minutes N] [--held yes|no] [--thread URL|none]
+  sri meeting person MEETING NAME [--role ROLE] [--remove]
+  sri meeting guest MEETING EMAIL [--remove]
+  sri meeting question MEETING QUESTION [--goal T] [--owner NAME|none]
+                   [--success T] [--to-try T] [--tried T] [--outcome T] [--remove]
+  sri meeting rm MEETING
+  sri member add PROJECT NAME [--role owner|member]     also: member rm
+  sri project leave PROJECT
+
+HOW TO SAY THINGS
+  PROJECT, QUESTION, ANSWER, MEETING, STEP: the id that is shown (its first
+      characters are enough), or the name, or a part of the name that nothing
+      else has. Add --project PROJECT to look in one project only.
+  T (a text): --detail "…" as it is, or --detail-file FILE to take it from a
+      file, or --detail-file - to take it from standard input. The same for
+      every option that takes a text: use a file for anything with line
+      breaks or quotation marks.
+  DAY is YYYY-MM-DD. A time is HH:MM, in the meeting's time zone, which is
+      a place such as Europe/Amsterdam: say --zone with the first --time.
+  NAME is a person of the organization as Zulip names them, or a part of
+      the name that only one has, or "me" (the person you work for).
+  --json on any command gives the same as JSON, with whole ids.
+
+GOOD TO KNOW
+  - You act as the person. In the app your changes look like theirs; the
+    service records that this agent made them, and "sri changes" shows it.
+  - Someone may be editing the same project in the app while you work. Every
+    change you make is made on the newest state, so you write over nothing
+    by adding, ticking, or editing one thing. Only "notes set" replaces a
+    whole text, so it refuses if the notes changed since you last read them
+    (sri show, or sri notes show): prefer "notes append" and "notes replace".
+  - A meeting reaches Google Calendar only from the app, by someone in it
+    pressing "Put in Google Calendar and invite". If it is there already and
+    you change it, the calendar and the invitations stay as they were until
+    that person presses "Update the invitation". The tool tells you when.
+  - Not reachable from here: files (artifacts, an answer's file), the
+    transcripts and notes of held meetings, events and the sprint. They are
+    kept on the person's computer only.
+  - Nothing is deleted without saying what it was; "rm" prints what it took
+    away, so it can be put back.
+  sri help COMMAND (for example: sri help meeting) says more about one.`;
+
+const details = {
+  login: `sri login [--name NAME] [--service URL]
+sri login --finish [--wait SECONDS]
+
+Signing in takes two steps, with the person in between.
+1. "sri login" asks the service for a sentence and prints it, with the name of
+   the bot to send it to. Give both to the person you work for, word for
+   word. The sentence says that they let an agent of this name read and
+   change their SRI projects. It is good for 10 minutes.
+2. When they have sent it as a direct message to the bot in Zulip, run
+   "sri login --finish". It waits up to a minute and a half for the message
+   to arrive (--wait SECONDS for longer) and then you are signed in as them.
+
+--name is what you are called in the person's list of agents and beside the
+changes you make: say what you are and where you run, such as "Claude Code
+on vox". Letters, digits, spaces and . _ ( ) @ / + - ; at most 60.
+--service is the overlay service's address; without it the one you were last
+signed in to, or ${defaultService}.
+The sign-in is kept in ~/.config/sri-cli (SRI_HOME names another place).`,
+  agents: `sri agents
+sri agents revoke ID
+
+The agents that are signed in as the same person as you: what each is called,
+since when, and when it last did anything. "revoke" ends one's sign-in at
+once. "sri logout" ends your own.`,
+  notes: `sri notes show PROJECT
+sri notes append PROJECT --text T
+sri notes replace PROJECT --old T --new T [--all]
+sri notes set PROJECT --text T
+
+The notes of a project are one text, up to 200,000 characters. The app shows
+links in them as links, and a link to a Zulip conversation by its channel and
+topic; otherwise it is plain text, line by line.
+"append" adds at the end, on a new line. "replace" puts --new where --old
+stands; --old has to be in the notes exactly once (or say --all). "set"
+replaces all of them and is refused if they changed since you last read them
+with "sri notes show" or "sri show", so that you never write over what the
+person typed meanwhile.
+Each text option also comes as --text-file FILE, --old-file, --new-file
+("-" is standard input).`,
+  step: `sri step add PROJECT TEXT [TEXT …]
+sri step done STEP [STEP …]
+sri step undone STEP [STEP …]
+sri step edit STEP TEXT
+sri step rm STEP [STEP …]
+
+The next steps of a project: a checklist. A STEP is its id, its text, or a
+part of its text that no other step has; add --project PROJECT to look in one
+project only.`,
+  question: `sri question add PROJECT TEXT [--detail T] [--asked-by NAME] [--asked-on DAY]
+                 [--thread URL]… [--person NAME]…
+sri question show QUESTION
+sri question set QUESTION [--text T] [--detail T] [--asked-by NAME]
+                 [--asked-on DAY|none] [--thread URL]… [--remove-thread URL]…
+                 [--person NAME]… [--remove-person NAME]…
+                 [--sent-to anthropic|swarm|none]
+sri question rm QUESTION
+
+TEXT is the question in a line (at most 500 characters); --detail is its
+full statement (at most 5000). --thread is a link to the Zulip conversation
+it came out of. --person names someone working on it; names here are plain
+text and need not be accounts. --sent-to records that it was sent to
+Anthropic or to the swarm to be answered ("none": not sent).
+Removing a question removes its answers and takes it off its meetings.`,
+  answer: `sri answer add QUESTION --text T [--title T] [--summary T] [--on DAY]
+               [--from self|anthropic|swarm] [--verdict solved|letter|partial]
+sri answer set ANSWER [--text T] [--title T] [--summary T] [--on DAY|none]
+               [--from …] [--verdict …|none]
+sri answer rm ANSWER
+
+--text is the answer itself (at most 20,000 characters): use --text-file for
+anything long. --summary is its key points, one to a line, each
+"Label: what it says" (the app's list uses Covered, Missing, Method, Sizes).
+--from says who gave it: "self" (written by the person or by you for them;
+the default), "anthropic" or "swarm". --verdict says how far it gets:
+"solved" (according to the spirit), "letter" (according to the letter, spirit
+unclear), "partial" (not or partially solved). --on is the day it was given,
+where that is not today.`,
+  meeting: `sri meeting add PROJECT TITLE [--date DAY --time HH:MM --zone ZONE] [--minutes N]
+               [--question QUESTION]… [--person NAME[=ROLE]]… [--guest EMAIL]…
+sri meeting show MEETING
+sri meeting set MEETING [--title T] [--date DAY|none] [--time HH:MM|none]
+               [--zone ZONE] [--minutes N] [--held yes|no] [--thread URL|none]
+sri meeting person MEETING NAME [--role ROLE] [--remove]
+sri meeting guest MEETING EMAIL [--remove]
+sri meeting question MEETING QUESTION [--goal T] [--owner NAME|none]
+               [--success T] [--to-try T] [--tried T] [--outcome T] [--remove]
+sri meeting rm MEETING
+
+A planned meeting of a project. The person you work for is in a meeting you
+add. --person adds someone of the organization, with what they are there as
+after "=" (the app offers Moderator, Lead, Audit; any short text will do).
+--guest invites someone by address who has no Zulip account.
+"meeting question" puts a question of the same project on the meeting, or
+changes what the meeting is to reach on it: the goal, who owns it, what
+would count as success, what is going to be tried and what has been; and
+after the meeting, with --outcome, what was agreed. --held yes marks the
+meeting as held.
+A time is in the meeting's time zone: say --zone (a place, such as
+Europe/Amsterdam) when you first give a time.
+Google Calendar: only the app puts a meeting in the calendar and sends
+invitations, from the computer of someone signed in to Google there. When
+you change a meeting that is in the calendar, the calendar keeps the old
+day, time and people until that person presses "Update the invitation" on
+the meeting's page; tell the person you work for. A meeting that is in the
+calendar cannot be removed here: its event is cancelled in the app first.`,
+  member: `sri member add PROJECT NAME [--role owner|member]
+sri member rm PROJECT NAME
+
+Who is in a project. Everyone in it reads and changes all of it; owners say
+who is in it. Putting someone in shows them the whole project, so do it only
+when the person you work for asked for exactly that.`,
+  project: `sri project new TITLE [--description T] [--channel URL]
+sri project set PROJECT [--title T] [--description T] [--channel URL|none]
+sri project leave PROJECT
+
+"new" makes a shared project with the person you work for as its owner; it
+appears in their app by itself. --channel is a link to the Zulip channel the
+project is discussed in. "leave" takes the person out of a project that
+others stay in. A project's last person cannot leave from here, because the
+project would be deleted for good: that is done in the app.`,
+  changes: `sri changes PROJECT [--since REV]
+
+What was changed in a project after the state you last looked at with "sri
+show" or "sri changes" (or after --since REV; every state of a project has
+a number, shown by "sri show"): which things, by whom, and whether an agent
+did it for them. The first time, everything counts as changed.`,
+  show: `sri show PROJECT [--all] [--json]
+
+One project: who is in it, its next steps, its questions (each with how many
+answers), its meetings and its notes. --all adds every question's detail and
+answers and every meeting's questions with their goals and outcomes.`,
+};
+
+const usageOf = (name) => details[name]?.split("\n\n")[0] ?? "";
+
+// What each command takes besides what it is about. "text" options also come
+// as --name-file; "list" options may be said several times.
+const specs = {
+  login: {name: "value", service: "value", finish: "flag", wait: "value"},
+  "project new": {description: "text", channel: "value"},
+  "project set": {title: "text", description: "text", channel: "value"},
+  show: {all: "flag"},
+  changes: {since: "value"},
+  "notes append": {text: "text"},
+  "notes replace": {old: "text", new: "text", all: "flag"},
+  "notes set": {text: "text"},
+  "question add": {
+    detail: "text",
+    "asked-by": "value",
+    "asked-on": "value",
+    thread: "list",
+    person: "list",
+  },
+  "question set": {
+    text: "text",
+    detail: "text",
+    "asked-by": "value",
+    "asked-on": "value",
+    thread: "list",
+    "remove-thread": "list",
+    person: "list",
+    "remove-person": "list",
+    "sent-to": "value",
+  },
+  "answer add": {
+    text: "text",
+    title: "text",
+    summary: "text",
+    on: "value",
+    from: "value",
+    verdict: "value",
+  },
+  "answer set": {
+    text: "text",
+    title: "text",
+    summary: "text",
+    on: "value",
+    from: "value",
+    verdict: "value",
+  },
+  "meeting add": {
+    date: "value",
+    time: "value",
+    zone: "value",
+    minutes: "value",
+    question: "list",
+    person: "list",
+    guest: "list",
+  },
+  "meeting set": {
+    title: "text",
+    date: "value",
+    time: "value",
+    zone: "value",
+    minutes: "value",
+    held: "value",
+    thread: "value",
+  },
+  "meeting person": {role: "value", remove: "flag"},
+  "meeting guest": {remove: "flag"},
+  "meeting question": {
+    goal: "text",
+    owner: "value",
+    success: "text",
+    "to-try": "text",
+    tried: "text",
+    outcome: "text",
+    remove: "flag",
+  },
+  "member add": {role: "value"},
+};
+const everywhere = {json: "flag", project: "value", help: "flag"};
+const groups = [
+  "project",
+  "notes",
+  "step",
+  "question",
+  "answer",
+  "meeting",
+  "member",
+  "agents",
+];
+
+function nearest(word, words) {
+  const distance = (a, b) => {
+    const row = Array.from({length: b.length + 1}, (_, at) => at);
+    for (let i = 1; i <= a.length; i++) {
+      let before = row[0];
+      row[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const kept = row[j];
+        row[j] = Math.min(
+          row[j] + 1,
+          row[j - 1] + 1,
+          before + (a[i - 1] === b[j - 1] ? 0 : 1),
+        );
+        before = kept;
+      }
+    }
+
+    return row[b.length];
+  };
+
+  const best = words
+    .map((one) => ({one, far: distance(word, one)}))
+    .sort((a, b) => a.far - b.far)[0];
+  return best && best.far <= Math.max(2, Math.floor(word.length / 3))
+    ? best.one
+    : undefined;
+}
+
+function parse(command, argv, readFile) {
+  const spec = {...specs[command], ...everywhere};
+  const args = [];
+  const opts = {};
+  const usage = usageOf(command.split(" ")[0]);
+  for (let at = 0; at < argv.length; at++) {
+    const word = argv[at];
+    if (word === "--") {
+      args.push(...argv.slice(at + 1));
+      break;
+    }
+
+    if (word === "-h") {
+      opts.help = true;
+      continue;
+    }
+
+    if (word === "-p" || !word.startsWith("--") || word === "-") {
+      if (word === "-p") {
+        opts.project = argv[++at];
+        continue;
+      }
+
+      args.push(word);
+      continue;
+    }
+
+    const equals = word.indexOf("=");
+    let name = word.slice(2, equals === -1 ? undefined : equals);
+    const fromFile = !(name in spec) && name.endsWith("-file");
+    if (fromFile) {
+      name = name.slice(0, -5);
+    }
+
+    const kind = spec[name];
+    if (kind === undefined || (fromFile && kind !== "text")) {
+      const known = Object.keys(spec).filter((one) => one !== "help");
+      const near = nearest(name, known);
+      throw new Fail(
+        `"sri ${command}" has no option --${fromFile ? `${name}-file` : name}.${
+          near ? ` Did you mean --${near}?` : ""
+        }`,
+        usage === "" ? [] : ["", usage],
+      );
+    }
+
+    if (kind === "flag") {
+      opts[name] = true;
+      continue;
+    }
+
+    const value = equals === -1 ? argv[++at] : word.slice(equals + 1);
+    if (value === undefined) {
+      throw new Fail(`--${name} needs a value after it.`);
+    }
+
+    const said = fromFile ? readFile(value) : value;
+    if (kind === "list") {
+      (opts[name] ??= []).push(said);
+    } else if (name in opts) {
+      throw new Fail(`--${name} is said twice.`);
+    } else {
+      opts[name] = said;
+    }
+  }
+
+  return {args, opts};
+}
+
+export async function run(argv, world = {}) {
+  const environ = world.environ ?? process.env;
+  const out = [];
+  const say = (line = "") => out.push(line);
+  const home = new Home(
+    world.home ??
+      environ.SRI_HOME ??
+      path.join(
+        environ.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"),
+        "sri-cli",
+      ),
+  );
+  const now = world.now ?? (() => new Date());
+  const sleep =
+    world.sleep ??
+    ((ms) =>
+      new Promise((resolve) => {
+        setTimeout(resolve, ms);
+      }));
+  const readFile = (name) => {
+    try {
+      return name === "-"
+        ? (world.stdin ?? (() => fs.readFileSync(0, "utf8")))()
+        : fs.readFileSync(name, "utf8");
+    } catch (error) {
+      throw new Fail(
+        `Cannot read ${name === "-" ? "standard input" : name}: ${error.message}`,
+      );
+    }
+  };
+
+  let session = home.read("session.json") ?? {};
+  const keep = () => {
+    home.write("session.json", session);
+  };
+
+  let json = false;
+  let result; // What --json prints, when a command sets it.
+
+  // ---------------------------------------------------------- asking
+
+  const serviceAddress = (said) =>
+    said ?? environ.SRI_SERVICE ?? session.service ?? defaultService;
+  const asker = (address) => world.request ?? transport(address, environ);
+  async function ask(method, address, body, {token, service} = {}) {
+    const where = serviceAddress(service);
+    let answer;
+    try {
+      answer = await asker(where)(
+        method,
+        address,
+        body,
+        token ?? environ.SRI_TOKEN ?? session.token,
+      );
+    } catch (error) {
+      if (error instanceof Fail) {
+        throw error;
+      }
+
+      throw new Fail(
+        `Cannot reach the overlay service at ${where}: ${error.message}.`,
+        [
+          "If this machine reaches the internet through a proxy, set HTTPS_PROXY.",
+          "The service's address comes from --service at sign-in, or SRI_SERVICE.",
+        ],
+      );
+    }
+
+    return answer;
+  }
+
+  const refusal = (answer) =>
+    typeof answer.body?.detail === "string"
+      ? answer.body.detail
+      : `the service answered ${answer.status}`;
+
+  // Asks as the person signed in; anything but success is said and ends it.
+  async function call(method, address, body) {
+    if (!(environ.SRI_TOKEN ?? session.token)) {
+      throw new Fail("Not signed in.", [
+        "Sign in with: sri login",
+        "(sri help login says how it goes.)",
+      ]);
+    }
+
+    const answer = await ask(method, address, body);
+    if (answer.status === 401) {
+      throw new Fail(
+        "The sign-in has ended: it lasts 90 days, or until the person revokes it.",
+        "Sign in again with: sri login",
+      );
+    }
+
+    if (answer.status === 404 && address === "/projects") {
+      throw new Fail(
+        `The overlay service at ${serviceAddress()} does not keep projects yet.`,
+        "Shared projects are on the test copy for now: sign in with --service https://mcp.iliad.ac/overlay-test",
+      );
+    }
+
+    if (answer.status < 200 || answer.status > 299) {
+      const said = refusal(answer);
+      throw new Fail(`${said.charAt(0).toUpperCase()}${said.slice(1)}.`);
+    }
+
+    return answer.body;
+  }
+
+  // Who is signed in: the person's Zulip number and what this agent is
+  // called. Kept with the sign-in; asked for where the token came another
+  // way (SRI_TOKEN).
+  let identity;
+  async function me() {
+    if (!identity) {
+      identity =
+        session.user_id !== undefined && !environ.SRI_TOKEN
+          ? {user_id: session.user_id, agent: session.agent ?? ""}
+          : await call("GET", "/auth/me");
+      identity.agent ??= "";
+    }
+
+    return identity;
+  }
+
+  // ---------------------------------------------------------- people
+
+  let everyone;
+  async function people() {
+    everyone ??= (await call("GET", "/people")).people ?? [];
+    return everyone;
+  }
+
+  // A name for a Zulip number: Zulip's, or the one a project keeps.
+  async function nameOf(zulipId, project) {
+    const known = (await people()).find((one) => one.user_id === zulipId);
+    return (
+      known?.name ??
+      project?.body("person", String(zulipId))?.name ??
+      `Zulip user ${zulipId}`
+    );
+  }
+
+  // The person a document means by {z, n}.
+  async function whoName(who, project) {
+    if (!who) {
+      return "";
+    }
+
+    return who.z ? nameOf(who.z, project) : (who.n ?? "");
+  }
+
+  // Someone of the organization by what was typed: "me", a name, a part of
+  // one, or zulip:<number>. As a document names a person: {z, n}.
+  async function person(ref, project) {
+    const wanted = ref.trim();
+    if (wanted.toLowerCase() === "me") {
+      const {user_id: mine} = await me();
+      return {z: mine, n: await nameOf(mine, project)};
+    }
+
+    const listed = [...(await people())];
+    for (const doc of project?.of("person") ?? []) {
+      if (!listed.some((one) => one.user_id === Number(doc.id))) {
+        listed.push({user_id: Number(doc.id), name: doc.name ?? ""});
+      }
+    }
+
+    const number = /^zulip:(\d+)$/i.exec(wanted);
+    if (number) {
+      const known = listed.find((one) => one.user_id === Number(number[1]));
+      if (!known) {
+        throw new Fail(
+          `Nobody of the organization has the Zulip number ${number[1]}.`,
+        );
+      }
+
+      return {z: known.user_id, n: known.name};
+    }
+
+    const lower = wanted.toLowerCase();
+    let found = listed.filter((one) => one.name.toLowerCase() === lower);
+    if (found.length === 0) {
+      found = listed.filter((one) => one.name.toLowerCase().includes(lower));
+    }
+
+    if (found.length === 1) {
+      return {z: found[0].user_id, n: found[0].name};
+    }
+
+    const names = found
+      .slice(0, 12)
+      .map((one) => `  ${one.name}  (zulip:${one.user_id})`);
+    throw new Fail(
+      found.length === 0
+        ? `Nobody of the organization is called ${quote(ref)}.`
+        : `${quote(ref)} matches ${found.length} people; say the whole name, or zulip:<number>:`,
+      found.length === 0
+        ? [
+            `Look people up with: sri people ${quote(wanted.split(/\s+/)[0] ?? "")}`,
+          ]
+        : names,
+    );
+  }
+
+  // ---------------------------------------------------------- projects
+
+  async function load(id) {
+    return new Project(await call("GET", `/projects/${id}`));
+  }
+
+  let all;
+  async function projects() {
+    if (!all) {
+      const listed = (await call("GET", "/projects")).projects;
+      all = await Promise.all(listed.map(async (one) => load(one.id)));
+    }
+
+    return all;
+  }
+
+  async function project(ref) {
+    if (ref === undefined) {
+      throw new Fail("Say which project.", "sri projects lists them.");
+    }
+
+    const found = pick(
+      (await projects()).map((one) => ({id: one.id, label: one.title, one})),
+      ref,
+      "project",
+    );
+    return found.one;
+  }
+
+  // The projects a thing is looked for in: the one named with --project, or
+  // every one.
+  async function scope(opts) {
+    return opts.project === undefined
+      ? projects()
+      : [await project(opts.project)];
+  }
+
+  // A question, answer, meeting or step by what was typed, with its project.
+  async function thing(kind, ref, opts) {
+    if (ref === undefined) {
+      throw new Fail(`Say which ${kind}.`);
+    }
+
+    const items = [];
+    for (const one of await scope(opts)) {
+      const listed =
+        kind === "question"
+          ? one.questions.map((item) => ({id: item.id, label: item.text}))
+          : kind === "answer"
+            ? one.answers().map((item) => ({
+                id: item.id,
+                label:
+                  item.title ||
+                  `answer to ${quote(one.body("question", item.questionId)?.text ?? "")}`,
+              }))
+            : kind === "meeting"
+              ? one.meetings.map((item) => ({id: item.id, label: item.title}))
+              : one.steps.map((item) => ({id: item.id, label: item.text}));
+      items.push(...listed.map((item) => ({...item, project: one})));
+    }
+
+    const what = kind === "step" ? "next step" : kind;
+    return pick(items, ref, what);
+  }
+
+  // Sends changes to a project's documents, each from the version it was
+  // made from. `make` is given the project as it stands and says what its
+  // documents should be: [{kind, id, body}] (a body of null deletes). If
+  // the service refuses one because someone else was first, the project is
+  // read again and `make` is asked again, so a change is always made on
+  // the newest state. `make` may be asked several times: a change to one
+  // document may be anything; one to several must come out the same when
+  // made twice (taking things away does).
+  async function commit(start, make) {
+    let current = start;
+    let raced = false;
+    for (let round = 0; round < 6; round++) {
+      // eslint-disable-next-line no-await-in-loop
+      const wanted = (await make(current)).filter(
+        (one) => !same(one.body ?? undefined, current.body(one.kind, one.id)),
+      );
+      if (wanted.length === 0) {
+        return {project: current, changed: false, raced};
+      }
+
+      // eslint-disable-next-line no-await-in-loop
+      const answer = await call("POST", `/projects/${current.id}/docs`, {
+        changes: wanted.map((one) => ({
+          kind: one.kind,
+          id: one.id,
+          body: one.body,
+          base: current.version(one.kind, one.id),
+        })),
+      });
+      const refused = answer.results.filter((one) => !one.accepted);
+      // eslint-disable-next-line no-await-in-loop
+      current = await load(current.id);
+      if (refused.length === 0) {
+        if (all) {
+          all = all.map((one) => (one.id === current.id ? current : one));
+        }
+
+        return {project: current, changed: true, raced};
+      }
+
+      raced = true;
+    }
+
+    throw new Fail(
+      "Someone else kept changing the same thing at the same moment; nothing more was tried. Look at it again and repeat the change.",
+    );
+  }
+
+  const raceNote = (done) =>
+    done.raced
+      ? " (Someone changed it at the same moment; this was made on top of theirs.)"
+      : "";
+
+  // A change to the project's own document: its name, notes, next steps.
+  async function commitSelf(start, change) {
+    return commit(start, async (current) => {
+      if (!current.self) {
+        throw new Fail(
+          `The project ${quote(start.title)} has nothing but its people yet: open it in the app once.`,
+        );
+      }
+
+      const body = structuredClone(current.self);
+      await change(body, current);
+      return [{kind: "project", id: current.id, body}];
+    });
+  }
+
+  async function commitDoc(start, kind, id, change) {
+    return commit(start, async (current) => {
+      const existing = current.body(kind, id);
+      if (!existing) {
+        throw new Fail(
+          `That ${kind === "plan" ? "meeting" : kind} was removed by someone a moment ago.`,
+        );
+      }
+
+      const body = structuredClone(existing);
+      await change(body, current);
+      return [{kind, id, body}];
+    });
+  }
+
+  // ---------------------------------------------------------- writing out
+
+  const stamp = (iso) => String(iso ?? "").slice(0, 10);
+
+  function meetingWhen(plan) {
+    if (!plan.date) {
+      return "no day yet";
+    }
+
+    return `${plan.date}${plan.time ? ` ${plan.time}${plan.zone ? ` ${plan.zone}` : " (no time zone said)"}, ${plan.minutes} min` : " (no time yet)"}`;
+  }
+
+  async function calendarLine(plan, one) {
+    if (!plan.event) {
+      return "Not in Google Calendar.";
+    }
+
+    const by = await whoName(plan.event.by, one);
+    return `In ${by === "" ? "someone's" : `${by}'s`} Google Calendar since ${stamp(plan.event.sentAt)}${
+      plan.event.meet ? `, Meet: ${plan.event.meet}` : ""
+    }.`;
+  }
+
+  // What to tell the person when a meeting that is in the calendar changed.
+  async function calendarNote(plan, one) {
+    if (!plan.event) {
+      return undefined;
+    }
+
+    const by = await whoName(plan.event.by, one);
+    return `Note: this meeting is in ${by === "" ? "someone's" : `${by}'s`} Google Calendar. The calendar and the invitations still say what they said before: they change when ${by === "" ? "that person" : by} presses "Update the invitation" on the meeting's page in the app. Tell the person you work for.`;
+  }
+
+  async function writeMeeting(plan, one, {heading = "#"} = {}) {
+    say(
+      `${heading} Meeting ${short(plan.id)}: ${plan.title}${plan.held ? "  (held)" : ""}`,
+    );
+    say(`When: ${meetingWhen(plan)}`);
+    const names = [];
+    for (const each of plan.people ?? []) {
+      // eslint-disable-next-line no-await-in-loop
+      const name = await whoName(each.who, one);
+      names.push(each.role ? `${name} (${each.role})` : name);
+    }
+
+    say(`People: ${names.length === 0 ? "nobody yet" : names.join(", ")}`);
+    if ((plan.guests ?? []).length > 0) {
+      say(`Guests by email: ${plan.guests.join(", ")}`);
+    }
+
+    if (plan.thread) {
+      say(`Thread: ${plan.thread}`);
+    }
+
+    say(await calendarLine(plan, one));
+    if ((plan.items ?? []).length === 0) {
+      say("About no question yet.");
+    }
+
+    for (const [at, item] of (plan.items ?? []).entries()) {
+      const question = one.body("question", item.questionId);
+      say("");
+      say(
+        `${at + 1}. Question ${short(item.questionId)}: ${question?.text ?? "(a question since removed)"}`,
+      );
+      // eslint-disable-next-line no-await-in-loop
+      const owner = await whoName(item.owner, one);
+      for (const [label, value] of [
+        ["Goal", item.goal],
+        ["Owner", owner],
+        ["Success", item.success],
+        ["To try", item.toTry],
+        ["Tried already", item.tried],
+        ["Outcome", item.outcome],
+      ]) {
+        if (value) {
+          say(`   ${label}: ${value}`);
+        }
+      }
+    }
+  }
+
+  function writeAnswer(answer, heading = "###") {
+    const facts = [
+      sources[answer.from] ?? answer.from,
+      answer.answeredOn ?? stamp(answer.createdAt),
+      ...(answer.verdict ? [`verdict: ${verdicts[answer.verdict]}`] : []),
+    ];
+    say(
+      `${heading} Answer ${short(answer.id)}${answer.title ? `: ${answer.title}` : ""}  (${facts.join("; ")})`,
+    );
+    if (answer.summary) {
+      say("Key points:");
+      say(answer.summary);
+    }
+
+    say(answer.text);
+  }
+
+  function writeQuestion(question, one, {heading = "#"} = {}) {
+    say(`${heading} Question ${short(question.id)}: ${question.text}`);
+    const facts = [
+      ...(question.askedBy ? [`asked by ${question.askedBy}`] : []),
+      `on ${question.askedOn ?? stamp(question.createdAt)}`,
+      ...((question.people ?? []).length > 0
+        ? [`working on it: ${question.people.join(", ")}`]
+        : []),
+      ...(question.sentTo
+        ? [
+            `sent to ${destinations[question.sentTo]} on ${stamp(question.sentAt)}`,
+          ]
+        : ["not sent to be answered"]),
+    ];
+    say(facts.join("; "));
+    for (const thread of question.threads ?? []) {
+      say(`Thread: ${thread}`);
+    }
+
+    if (question.detail) {
+      say("");
+      say(question.detail);
+    }
+
+    const answers = one.answers(question.id);
+    say("");
+    say(
+      answers.length === 0
+        ? "No answer yet."
+        : `${heading}# Answers (${answers.length})`,
+    );
+    for (const answer of answers) {
+      say("");
+      writeAnswer(answer, `${heading}##`);
+    }
+
+    const about = one.meetings.filter((plan) =>
+      (plan.items ?? []).some((item) => item.questionId === question.id),
+    );
+    if (about.length > 0) {
+      say("");
+      say(`${heading}# Meetings about it`);
+      for (const plan of about) {
+        say(
+          `${short(plan.id)}  ${meetingWhen(plan)}  ${plan.title}${plan.held ? "  (held)" : ""}`,
+        );
+      }
+    }
+  }
+
+  // What of a project was last read here: for "changes", and for "notes set".
+  function seen(one, {notes = true} = {}) {
+    session.seen ??= {};
+    const before = session.seen[one.id] ?? {};
+    session.seen[one.id] = {
+      rev: one.rev,
+      notes: notes ? digest(one.self?.notes ?? "") : before.notes,
+    };
+    keep();
+  }
+
+  async function membersLine(one) {
+    const names = [];
+    const {user_id: mine} = await me();
+    for (const member of one.members) {
+      // eslint-disable-next-line no-await-in-loop
+      const name = await nameOf(member.user_id, one);
+      names.push(
+        `${name}${member.user_id === mine ? " (the person you work for)" : ""}${member.role === "owner" ? ", owner" : ""}`,
+      );
+    }
+
+    return names.join("; ");
+  }
+
+  // ---------------------------------------------------------- the commands
+
+  const commands = {
+    async help(args) {
+      const about = args[0];
+      if (about === undefined) {
+        say(guide);
+      } else if (details[about]) {
+        say(details[about]);
+      } else {
+        throw new Fail(`There is no help on ${quote(about)}.`, [
+          `There is on: ${Object.keys(details).join(", ")}.`,
+          "sri help alone gives the whole manual.",
+        ]);
+      }
+    },
+
+    async login(args, opts) {
+      if (opts.finish) {
+        const pending = home.read("login.json");
+        if (!pending) {
+          throw new Fail(
+            "No sign-in is under way.",
+            "Begin one with: sri login",
+          );
+        }
+
+        const wait = opts.wait === undefined ? 90 : Number(opts.wait);
+        if (!Number.isFinite(wait) || wait < 0 || wait > 600) {
+          throw new Fail("--wait is a number of seconds, at most 600.");
+        }
+
+        const until = now().getTime() + wait * 1000;
+        for (;;) {
+          // eslint-disable-next-line no-await-in-loop
+          const answer = await ask(
+            "POST",
+            "/auth/finish",
+            {code: pending.code},
+            {service: pending.service, token: ""},
+          );
+          if (answer.status === 200) {
+            session = {
+              service: pending.service,
+              token: answer.body.token,
+              user_id: answer.body.user_id,
+              agent: answer.body.agent ?? pending.name,
+              seen: {},
+            };
+            keep();
+            home.remove("login.json");
+            // eslint-disable-next-line no-await-in-loop
+            const name = await nameOf(session.user_id);
+            say(
+              `Signed in as ${name} (Zulip number ${session.user_id}), as their agent ${quote(session.agent)}.`,
+            );
+            say("Their shared projects: sri projects");
+            result = {user_id: session.user_id, name, agent: session.agent};
+            return;
+          }
+
+          if (answer.status !== 404) {
+            home.remove("login.json");
+            throw new Fail(
+              `The sign-in did not go through: ${refusal(answer)}.`,
+              "Begin again with: sri login",
+            );
+          }
+
+          if (now().getTime() >= until) {
+            throw new Fail("The bot has not received the sentence yet.", [
+              "The person sends it as a direct message to the bot, exactly as it was printed:",
+              "",
+              `    ${pending.code}`,
+              "",
+              `to ${pending.bot_name} in Zulip (${pending.bot_url}).`,
+              "Then run again: sri login --finish",
+            ]);
+          }
+
+          // eslint-disable-next-line no-await-in-loop
+          await sleep(3000);
+        }
+      }
+
+      const service = serviceAddress(opts.service);
+      const health = await ask("GET", "/health", undefined, {
+        service,
+        token: "",
+      });
+      if (health.status !== 200 || health.body?.ok !== true) {
+        throw new Fail(
+          `There is no overlay service at ${service} (it answered ${health.status}).`,
+        );
+      }
+
+      if (health.body.agents !== true) {
+        throw new Fail(
+          `The overlay service at ${service} does not let agents sign in yet.`,
+          "Shared projects and agents are on the test copy for now: sri login --service https://mcp.iliad.ac/overlay-test",
+        );
+      }
+
+      const name =
+        opts.name ??
+        `Claude on ${(world.hostname ?? os.hostname()).replaceAll(/[^\w.-]/g, "-").slice(0, 40)}`;
+      const started = await ask(
+        "POST",
+        "/auth/start",
+        {agent: name},
+        {service, token: ""},
+      );
+      if (started.status !== 200) {
+        throw new Fail(`The sign-in could not begin: ${refusal(started)}.`);
+      }
+
+      home.write("login.json", {
+        service,
+        name: started.body.agent,
+        code: started.body.code,
+        bot_name: started.body.bot_name,
+        bot_url: started.body.bot_url,
+      });
+      say(
+        `To sign in, the person you work for sends this, exactly as it is, as a direct message to ${started.body.bot_name} in Zulip (${started.body.bot_url}), within ${Math.round(started.body.expires_in / 60)} minutes:`,
+      );
+      say("");
+      say(`    ${started.body.code}`);
+      say("");
+      say(
+        "It is their consent, so only they can send it: give them the sentence and the bot's name word for word, and wait until they say it is sent.",
+      );
+      say("Then run: sri login --finish");
+      result = {
+        send: started.body.code,
+        to: started.body.bot_name,
+        at: started.body.bot_url,
+        then: "sri login --finish",
+      };
+    },
+
+    async logout() {
+      if (session.token) {
+        await ask("POST", "/auth/signout");
+      }
+
+      session = {service: session.service};
+      keep();
+      say("Signed out: this agent's sign-in is ended.");
+    },
+
+    async whoami() {
+      const me = await call("GET", "/auth/me");
+      const name = await nameOf(me.user_id);
+      say(
+        `${name} (Zulip number ${me.user_id})${me.agent ? `, as their agent ${quote(me.agent)}` : ""}, at ${serviceAddress()}.`,
+      );
+      result = {...me, name, service: serviceAddress()};
+    },
+
+    async agents(args) {
+      let listed;
+      if (args[0] === "revoke") {
+        const id = Number(args[1]);
+        if (!Number.isInteger(id)) {
+          throw new Fail(
+            "Say which, by its number: sri agents revoke ID",
+            "sri agents lists them.",
+          );
+        }
+
+        listed = (await call("POST", `/auth/agents/${id}/revoke`)).agents;
+        say(`Agent ${id} is signed out.`);
+      } else if (args.length > 0) {
+        throw new Fail(`"sri agents ${args[0]}" is not a command.`, [
+          "",
+          details.agents,
+        ]);
+      } else {
+        listed = (await call("GET", "/auth/agents")).agents;
+      }
+
+      for (const one of listed) {
+        say(
+          `${one.id}  ${one.agent}${one.current ? "  (you)" : ""}  signed in ${stamp(new Date(one.created * 1000).toISOString())}, last active ${stamp(new Date(one.last_used * 1000).toISOString())}`,
+        );
+      }
+
+      if (listed.length === 0) {
+        say("No agent is signed in as this person.");
+      }
+
+      result = {agents: listed};
+    },
+
+    async people(args) {
+      const wanted = args.join(" ").toLowerCase();
+      const found = (await people()).filter((one) =>
+        one.name.toLowerCase().includes(wanted),
+      );
+      for (const one of found) {
+        say(`${one.name}  (zulip:${one.user_id})`);
+      }
+
+      if (found.length === 0) {
+        say(
+          wanted === ""
+            ? "The service names nobody."
+            : `Nobody's name has ${quote(args.join(" "))} in it.`,
+        );
+      }
+
+      result = {people: found};
+    },
+
+    async projects() {
+      const listed = await projects();
+      if (listed.length === 0) {
+        say("No shared project yet.");
+        say(
+          'A project of the app becomes shared with "Share with the people in it" under its name; or make one: sri project new TITLE',
+        );
+      }
+
+      for (const one of listed) {
+        const open = one.steps.filter((step) => !step.done).length;
+        const coming = one.meetings.filter((plan) => !plan.held).length;
+        say(
+          `${short(one.id)}  ${one.title}  (${[
+            plural(open, "open next step"),
+            plural(one.questions.length, "question"),
+            plural(coming, "meeting to come", "meetings to come"),
+            plural(one.members.length, "person", "people"),
+          ].join(", ")})`,
+        );
+      }
+
+      result = {
+        projects: listed.map((one) => ({
+          id: one.id,
+          title: one.title,
+          role: one.role,
+          rev: one.rev,
+        })),
+      };
+    },
+
+    async show(args, opts) {
+      const one = await project(args[0]);
+      const self = one.self ?? {};
+      say(`# ${one.title}`);
+      say(
+        `Project ${short(one.id)}; you act as ${one.role === "owner" ? "an owner" : "a member"}; state ${one.rev}.`,
+      );
+      if (self.description) {
+        say(`Description: ${self.description}`);
+      }
+
+      if (self.channel) {
+        say(`Channel: ${self.channel}`);
+      }
+
+      say(`People: ${await membersLine(one)}`);
+      say("");
+      const steps = one.steps;
+      say(
+        `## Next steps (${steps.filter((step) => !step.done).length} open, ${steps.filter((step) => step.done).length} done)`,
+      );
+      for (const step of steps) {
+        say(`[${step.done ? "x" : " "}] ${short(step.id)}  ${step.text}`);
+      }
+
+      say("");
+      say(`## Questions (${one.questions.length})`);
+      for (const question of one.questions) {
+        if (opts.all) {
+          say("");
+          writeQuestion(question, one, {heading: "###"});
+          continue;
+        }
+
+        const answers = one.answers(question.id);
+        say(
+          `${short(question.id)}  ${question.text}  (${[
+            answers.length === 0
+              ? "no answer"
+              : plural(answers.length, "answer"),
+            ...(question.sentTo
+              ? [`sent to ${destinations[question.sentTo]}`]
+              : []),
+          ].join(", ")})`,
+        );
+      }
+
+      say("");
+      say(`## Meetings (${one.meetings.length})`);
+      for (const plan of one.meetings) {
+        if (opts.all) {
+          say("");
+          // eslint-disable-next-line no-await-in-loop
+          await writeMeeting(plan, one, {heading: "###"});
+          continue;
+        }
+
+        say(
+          `${short(plan.id)}  ${meetingWhen(plan)}  ${plan.title}  (${[
+            plan.held ? "held" : "to come",
+            plural((plan.items ?? []).length, "question"),
+            ...(plan.event ? ["in Google Calendar"] : []),
+          ].join(", ")})`,
+        );
+      }
+
+      const notes = self.notes ?? "";
+      say("");
+      say(
+        notes === ""
+          ? "## Notes (none)"
+          : `## Notes (${plural(notes.split("\n").length, "line")})`,
+      );
+      if (notes !== "") {
+        say(notes);
+      }
+
+      if (!opts.all && (one.questions.length > 0 || one.meetings.length > 0)) {
+        say("");
+        say(
+          "(Details: sri question show ID, sri meeting show ID, or sri show PROJECT --all.)",
+        );
+      }
+
+      seen(one);
+      result = {
+        id: one.id,
+        role: one.role,
+        rev: one.rev,
+        members: one.members,
+        ...self,
+        questions: one.questions.map((question) => ({
+          ...question,
+          answers: one.answers(question.id),
+        })),
+        meetings: one.meetings,
+      };
+    },
+
+    async changes(args, opts) {
+      const one = await project(args[0]);
+      const since =
+        opts.since === undefined
+          ? (session.seen?.[one.id]?.rev ?? 0)
+          : Number(opts.since);
+      if (!Number.isInteger(since) || since < 0) {
+        throw new Fail(
+          "--since is the number of a state, as sri show gives it.",
+        );
+      }
+
+      const changed = (await call("GET", `/projects/${one.id}?since=${since}`))
+        .docs;
+      if (changed.length === 0) {
+        say(`Nothing changed in ${quote(one.title)} since state ${since}.`);
+      } else {
+        say(
+          `Changed in ${quote(one.title)} since state ${since} (now ${one.rev}):`,
+        );
+      }
+
+      const listed = [];
+      const self = await me();
+      for (const doc of changed) {
+        // eslint-disable-next-line no-await-in-loop
+        const by = await nameOf(doc.updated_by, one);
+        const mine =
+          doc.updated_by === self.user_id &&
+          doc.updated_via === self.agent &&
+          self.agent !== "";
+        const who = mine
+          ? "you"
+          : doc.updated_via
+            ? `${by}'s agent ${quote(doc.updated_via)}`
+            : `${by}, in the app`;
+        const what =
+          doc.kind === "project"
+            ? "the project itself (name, description, notes, next steps)"
+            : doc.kind === "question"
+              ? `question ${short(doc.id)} ${quote(doc.body?.text ?? "")}`
+              : doc.kind === "answer"
+                ? `answer ${short(doc.id)} to question ${short(doc.body?.questionId ?? "")}`
+                : doc.kind === "plan"
+                  ? `meeting ${short(doc.id)} ${quote(doc.body?.title ?? "")}`
+                  : doc.kind === "person"
+                    ? `what is kept about ${doc.body?.name ?? `Zulip user ${doc.id}`}`
+                    : `${doc.kind} ${doc.id}`;
+        say(
+          `- ${doc.body === null ? "removed: " : ""}${doc.body === null ? what.replace(/ ""$/, "") : what}; by ${who}, ${new Date(doc.updated * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+        );
+        listed.push({
+          kind: doc.kind,
+          id: doc.id,
+          removed: doc.body === null,
+          by: doc.updated_by,
+          by_name: by,
+          agent: doc.updated_via ?? "",
+          you: mine,
+          at: new Date(doc.updated * 1000).toISOString(),
+        });
+      }
+
+      if (changed.some((doc) => doc.kind === "project")) {
+        say("(sri show PROJECT gives the project as it now is.)");
+      }
+
+      seen(one, {notes: false});
+      result = {since, rev: one.rev, changes: listed};
+    },
+
+    async "project new"(args, opts) {
+      const title = titleOf(args[0] ?? "", "A project's name");
+      const description = text(opts.description ?? "", "A description", {
+        max: 2000,
+      });
+      const channel = opts.channel ? linkOf(opts.channel, "A channel") : "";
+      const id = crypto.randomUUID();
+      await call("POST", "/projects", {id});
+      const done = await commit(await load(id), async () => [
+        {
+          kind: "project",
+          id,
+          body: {
+            title,
+            description,
+            notes: "",
+            tasks: [],
+            channel,
+            createdAt: now().toISOString(),
+          },
+        },
+      ]);
+      all = undefined;
+      say(
+        `Made the project ${quote(title)} (${short(id)}), shared, with the person you work for as its owner. It appears in their app by itself.`,
+      );
+      result = {id, title, rev: done.project.rev};
+    },
+
+    async "project set"(args, opts) {
+      const one = await project(args[0]);
+      if (
+        opts.title === undefined &&
+        opts.description === undefined &&
+        opts.channel === undefined
+      ) {
+        throw new Fail(
+          "Say what to change: --title, --description or --channel.",
+        );
+      }
+
+      const done = await commitSelf(one, (body) => {
+        if (opts.title !== undefined) {
+          body.title = titleOf(opts.title, "A project's name");
+        }
+
+        if (opts.description !== undefined) {
+          body.description = text(opts.description, "A description", {
+            max: 2000,
+          });
+        }
+
+        if (opts.channel !== undefined) {
+          body.channel =
+            opts.channel === "none" || opts.channel === ""
+              ? ""
+              : linkOf(opts.channel, "A channel");
+        }
+      });
+      say(
+        done.changed
+          ? `Changed the project ${quote(done.project.title)}.${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      result = {id: one.id, changed: done.changed};
+    },
+
+    async "project leave"(args) {
+      const one = await project(args[0]);
+      const {user_id: mine} = await me();
+      await call("PUT", `/projects/${one.id}/members/${mine}`, {role: null});
+      all = undefined;
+      say(
+        `The person you work for is no longer in ${quote(one.title)}. Their app keeps what it has of it, as a project of their own.`,
+      );
+      result = {id: one.id, left: true};
+    },
+
+    async "notes show"(args) {
+      const one = await project(args[0]);
+      const notes = one.self?.notes ?? "";
+      seen(one);
+      result = {id: one.id, notes};
+      // The notes and nothing else, so that they can be piped into a file.
+      say(notes.endsWith("\n") ? notes.slice(0, -1) : notes);
+    },
+
+    async "notes append"(args, opts) {
+      const one = await project(args[0]);
+      if (opts.text === undefined || opts.text.trim() === "") {
+        throw new Fail("Say what to add: --text T, or --text-file FILE.");
+      }
+
+      const done = await commitSelf(one, (body) => {
+        const before = body.notes ?? "";
+        body.notes = text(
+          `${before}${before === "" || before.endsWith("\n") ? "" : "\n"}${opts.text}`,
+          "The notes",
+          {max: 200_000},
+        );
+      });
+      seen(done.project);
+      say(
+        `Added ${plural(opts.text.replace(/\n$/, "").split("\n").length, "line")} at the end of the notes of ${quote(one.title)}.${raceNote(done)}`,
+      );
+      result = {id: one.id, changed: done.changed};
+    },
+
+    async "notes replace"(args, opts) {
+      const one = await project(args[0]);
+      if (opts.old === undefined || opts.new === undefined || opts.old === "") {
+        throw new Fail("Say what to replace and by what: --old T --new T.");
+      }
+
+      let places = 0;
+      const done = await commitSelf(one, (body) => {
+        const before = body.notes ?? "";
+        places = before.split(opts.old).length - 1;
+        if (places === 0) {
+          throw new Fail(
+            "The notes do not have that text in them (it has to match to the letter, line breaks and spaces too).",
+            "Read them as they are with: sri notes show PROJECT",
+          );
+        }
+
+        if (places > 1 && !opts.all) {
+          throw new Fail(
+            `That text is in the notes ${places} times. Give more of what stands around the one you mean, or say --all for every one.`,
+          );
+        }
+
+        body.notes = text(before.split(opts.old).join(opts.new), "The notes", {
+          max: 200_000,
+        });
+      });
+      seen(done.project);
+      say(
+        done.changed
+          ? `Replaced it in the notes of ${quote(one.title)}${places > 1 ? `, in ${places} places` : ""}.${raceNote(done)}`
+          : "The new text is the same as the old; nothing changed.",
+      );
+      result = {id: one.id, changed: done.changed, places};
+    },
+
+    async "notes set"(args, opts) {
+      const one = await project(args[0]);
+      if (opts.text === undefined) {
+        throw new Fail(
+          "Say what the notes are to be: --text T, or --text-file FILE.",
+        );
+      }
+
+      const done = await commitSelf(one, (body) => {
+        const before = body.notes ?? "";
+        if (before !== "" && session.seen?.[one.id]?.notes !== digest(before)) {
+          throw new Fail(
+            session.seen?.[one.id]?.notes === undefined
+              ? "You have not read these notes yet, and setting them replaces all of them."
+              : "The notes were changed since you last read them, and setting them would write over that.",
+            [
+              "Read them with: sri notes show PROJECT",
+              "Or change a part and leave the rest: sri notes replace, sri notes append.",
+            ],
+          );
+        }
+
+        body.notes = text(opts.text, "The notes", {max: 200_000});
+      });
+      seen(done.project);
+      say(
+        done.changed
+          ? `Set the notes of ${quote(one.title)} (${plural(opts.text.split("\n").length, "line")}).`
+          : "The notes were that already; nothing changed.",
+      );
+      result = {id: one.id, changed: done.changed};
+    },
+
+    async "step add"(args) {
+      const one = await project(args[0]);
+      const texts = args.slice(1).map((each) => titleOf(each, "A next step"));
+      if (texts.length === 0) {
+        throw new Fail("Say what the step is: sri step add PROJECT TEXT");
+      }
+
+      const added = texts.map((each) => ({
+        id: crypto.randomUUID(),
+        text: each,
+        done: false,
+      }));
+      const done = await commitSelf(one, (body) => {
+        body.tasks = [...(body.tasks ?? []), ...added];
+        if (body.tasks.length > 1000) {
+          throw new Fail("A project can have at most 1000 next steps.");
+        }
+      });
+      for (const step of added) {
+        say(
+          `Added the next step ${short(step.id)} ${quote(step.text)} to ${quote(one.title)}.`,
+        );
+      }
+
+      if (done.raced) {
+        say(raceNote(done).trim());
+      }
+
+      result = {project: one.id, steps: added};
+    },
+
+    async "step edit"(args, opts) {
+      const found = await thing("step", args[0], opts);
+      const wanted = titleOf(args.slice(1).join(" "), "A next step");
+      const done = await commitSelf(found.project, (body) => {
+        const step = (body.tasks ?? []).find((each) => each.id === found.id);
+        if (!step) {
+          throw new Fail("That next step was removed by someone a moment ago.");
+        }
+
+        step.text = wanted;
+      });
+      say(
+        done.changed
+          ? `The next step ${short(found.id)} now reads ${quote(wanted)}.${raceNote(done)}`
+          : "It read so already; nothing changed.",
+      );
+      result = {id: found.id, changed: done.changed};
+    },
+
+    async "question add"(args, opts) {
+      const one = await project(args[0]);
+      if (args.length > 2) {
+        throw new Fail(
+          "A question is one text: put it in quotation marks. Its longer statement goes in --detail.",
+        );
+      }
+
+      const id = crypto.randomUUID();
+      const body = {
+        text: text(args[1] ?? "", "A question", {min: 1, max: 500, trim: true}),
+        detail: text(opts.detail ?? "", "A question's detail", {max: 5000}),
+        createdAt: now().toISOString(),
+        askedBy: text(opts["asked-by"] ?? "", "Who asked", {
+          max: 120,
+          trim: true,
+        }),
+        threads: (opts.thread ?? []).map((each) => linkOf(each, "A thread")),
+        sentTo: null,
+        sentAt: null,
+        askedOn:
+          opts["asked-on"] === undefined
+            ? null
+            : dayOrNone(opts["asked-on"], "--asked-on"),
+        people: namesOf(opts.person ?? []),
+        sample: false,
+      };
+      await commit(one, async () => [{kind: "question", id, body}]);
+      say(
+        `Added the question ${short(id)} ${quote(body.text)} to ${quote(one.title)}.`,
+      );
+      result = {id, project: one.id, ...body};
+    },
+
+    async "question show"(args, opts) {
+      const found = await thing("question", args[0], opts);
+      const question = {
+        id: found.id,
+        ...found.project.body("question", found.id),
+      };
+      writeQuestion(question, found.project);
+      say("");
+      say(`(In the project ${quote(found.project.title)}.)`);
+      result = {
+        ...question,
+        project: found.project.id,
+        answers: found.project.answers(found.id),
+      };
+    },
+
+    async "question set"(args, opts) {
+      const found = await thing("question", args[0], opts);
+      if (Object.keys(opts).every((key) => key in everywhere)) {
+        throw new Fail("Say what to change.", [
+          "",
+          details.question.split("\n\n")[0],
+        ]);
+      }
+
+      const done = await commitDoc(
+        found.project,
+        "question",
+        found.id,
+        (body) => {
+          if (opts.text !== undefined) {
+            body.text = text(opts.text, "A question", {
+              min: 1,
+              max: 500,
+              trim: true,
+            });
+          }
+
+          if (opts.detail !== undefined) {
+            body.detail = text(opts.detail, "A question's detail", {max: 5000});
+          }
+
+          if (opts["asked-by"] !== undefined) {
+            body.askedBy = text(opts["asked-by"], "Who asked", {
+              max: 120,
+              trim: true,
+            });
+          }
+
+          if (opts["asked-on"] !== undefined) {
+            body.askedOn = dayOrNone(opts["asked-on"], "--asked-on");
+          }
+
+          const without = new Set(opts["remove-thread"] ?? []);
+          body.threads = [
+            ...new Set([
+              ...(body.threads ?? []).filter((each) => !without.has(each)),
+              ...(opts.thread ?? []).map((each) => linkOf(each, "A thread")),
+            ]),
+          ];
+          if (body.threads.length > 20) {
+            throw new Fail("A question can have at most 20 threads.");
+          }
+
+          const gone = new Set(
+            (opts["remove-person"] ?? []).map((each) =>
+              each.trim().toLowerCase(),
+            ),
+          );
+          body.people = namesOf([
+            ...(body.people ?? []).filter(
+              (each) => !gone.has(each.toLowerCase()),
+            ),
+            ...(opts.person ?? []),
+          ]);
+          if (opts["sent-to"] !== undefined) {
+            const to =
+              opts["sent-to"] === "none"
+                ? null
+                : oneOf(
+                    opts["sent-to"],
+                    Object.keys(destinations),
+                    "--sent-to",
+                  );
+            if (to !== (body.sentTo ?? null)) {
+              body.sentTo = to;
+              body.sentAt = to === null ? null : now().toISOString();
+            }
+          }
+        },
+      );
+      say(
+        done.changed
+          ? `Changed the question ${short(found.id)} ${quote(done.project.body("question", found.id).text)}.${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      result = {id: found.id, changed: done.changed};
+    },
+
+    async "question rm"(args, opts) {
+      const found = await thing("question", args[0], opts);
+      const was = {
+        ...found.project.body("question", found.id),
+        answers: found.project.answers(found.id),
+      };
+      await commit(found.project, async (current) => [
+        {kind: "question", id: found.id, body: null},
+        ...current
+          .answers(found.id)
+          .map((answer) => ({kind: "answer", id: answer.id, body: null})),
+        ...current.meetings
+          .filter((plan) =>
+            (plan.items ?? []).some((item) => item.questionId === found.id),
+          )
+          .map(({id, ...plan}) => ({
+            kind: "plan",
+            id,
+            body: {
+              ...plan,
+              items: plan.items.filter((item) => item.questionId !== found.id),
+            },
+          })),
+      ]);
+      say(
+        `Removed the question ${short(found.id)} ${quote(was.text)} from ${quote(found.project.title)}, with ${plural(was.answers.length, "answer")}. It was:`,
+      );
+      say(JSON.stringify(was, null, 2));
+      result = {id: found.id, removed: was};
+    },
+
+    async "answer add"(args, opts) {
+      const found = await thing("question", args[0], opts);
+      if (opts.text === undefined) {
+        throw new Fail("Say the answer: --text T, or --text-file FILE.");
+      }
+
+      const id = crypto.randomUUID();
+      const body = {
+        questionId: found.id,
+        text: text(opts.text, "An answer", {min: 1, max: 20_000, trim: true}),
+        createdAt: now().toISOString(),
+        title: text(opts.title ?? "", "An answer's title", {
+          max: 240,
+          trim: true,
+        }),
+        from: oneOf(opts.from ?? "self", Object.keys(sources), "--from"),
+        verdict:
+          opts.verdict === undefined || opts.verdict === "none"
+            ? null
+            : oneOf(opts.verdict, Object.keys(verdicts), "--verdict"),
+        summary: text(opts.summary ?? "", "An answer's key points", {
+          max: 5000,
+        }),
+        answeredOn: opts.on === undefined ? null : dayOrNone(opts.on, "--on"),
+      };
+      await commit(found.project, async (current) => {
+        if (!current.body("question", found.id)) {
+          throw new Fail("That question was removed by someone a moment ago.");
+        }
+
+        return [{kind: "answer", id, body}];
+      });
+      say(
+        `Added the answer ${short(id)} to the question ${short(found.id)} ${quote(found.label)}.`,
+      );
+      result = {id, ...body};
+    },
+
+    async "answer set"(args, opts) {
+      const found = await thing("answer", args[0], opts);
+      if (Object.keys(opts).every((key) => key in everywhere)) {
+        throw new Fail("Say what to change.", [
+          "",
+          details.answer.split("\n\n")[0],
+        ]);
+      }
+
+      const done = await commitDoc(
+        found.project,
+        "answer",
+        found.id,
+        (body) => {
+          if (opts.text !== undefined) {
+            body.text = text(opts.text, "An answer", {
+              min: 1,
+              max: 20_000,
+              trim: true,
+            });
+          }
+
+          if (opts.title !== undefined) {
+            body.title = text(opts.title, "An answer's title", {
+              max: 240,
+              trim: true,
+            });
+          }
+
+          if (opts.summary !== undefined) {
+            body.summary = text(opts.summary, "An answer's key points", {
+              max: 5000,
+            });
+          }
+
+          if (opts.from !== undefined) {
+            body.from = oneOf(opts.from, Object.keys(sources), "--from");
+          }
+
+          if (opts.verdict !== undefined) {
+            body.verdict =
+              opts.verdict === "none"
+                ? null
+                : oneOf(opts.verdict, Object.keys(verdicts), "--verdict");
+          }
+
+          if (opts.on !== undefined) {
+            body.answeredOn = dayOrNone(opts.on, "--on");
+          }
+        },
+      );
+      say(
+        done.changed
+          ? `Changed the answer ${short(found.id)}.${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      result = {id: found.id, changed: done.changed};
+    },
+
+    async "answer rm"(args, opts) {
+      const found = await thing("answer", args[0], opts);
+      const was = found.project.body("answer", found.id);
+      await commit(found.project, async () => [
+        {kind: "answer", id: found.id, body: null},
+      ]);
+      say(`Removed the answer ${short(found.id)}. It was:`);
+      say(JSON.stringify(was, null, 2));
+      result = {id: found.id, removed: was};
+    },
+
+    async "meeting add"(args, opts) {
+      const one = await project(args[0]);
+      if (args.length > 2) {
+        throw new Fail(
+          "A meeting's name is one text: put it in quotation marks.",
+        );
+      }
+
+      const id = crypto.randomUUID();
+      const when = meetingTime(
+        {date: null, time: null, zone: "", minutes: 60},
+        opts,
+      );
+      const planner = await person("me", one);
+      const inIt = [{who: planner, role: ""}];
+      for (const said of opts.person ?? []) {
+        const at = said.lastIndexOf("=");
+        // eslint-disable-next-line no-await-in-loop
+        const who = await person(at === -1 ? said : said.slice(0, at), one);
+        const role = text(at === -1 ? "" : said.slice(at + 1), "A role", {
+          max: 40,
+          trim: true,
+        });
+        const known = inIt.find((each) => each.who.z === who.z);
+        if (known) {
+          known.role = role || known.role;
+        } else {
+          inIt.push({who, role});
+        }
+      }
+
+      const items = [];
+      for (const ref of opts.question ?? []) {
+        // eslint-disable-next-line no-await-in-loop
+        const question = await thing("question", ref, {project: one.id});
+        if (items.every((item) => item.questionId !== question.id)) {
+          items.push(emptyItem(question.id));
+        }
+      }
+
+      const body = {
+        title: titleOf(args[1] ?? "", "A meeting's name"),
+        ...when,
+        people: inIt,
+        guests: [...new Set((opts.guest ?? []).map((each) => emailOf(each)))],
+        items,
+        held: false,
+        thread: "",
+        event: null,
+        createdAt: now().toISOString(),
+      };
+      await commit(one, async () => [{kind: "plan", id, body}]);
+      say(
+        `Planned the meeting ${short(id)} ${quote(body.title)} in ${quote(one.title)}: ${meetingWhen(body)}.`,
+      );
+      say(
+        'It is not in Google Calendar: someone in it presses "Put in Google Calendar and invite" on its page in the app, which sends the invitations.',
+      );
+      result = {id, project: one.id, ...body};
+    },
+
+    async "meeting show"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const plan = {id: found.id, ...found.project.body("plan", found.id)};
+      await writeMeeting(plan, found.project);
+      say("");
+      say(`(In the project ${quote(found.project.title)}.)`);
+      result = {...plan, project: found.project.id};
+    },
+
+    async "meeting set"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      if (Object.keys(opts).every((key) => key in everywhere)) {
+        throw new Fail("Say what to change.", [
+          "",
+          details.meeting.split("\n\n")[0],
+        ]);
+      }
+
+      const done = await commitDoc(found.project, "plan", found.id, (body) => {
+        if (opts.title !== undefined) {
+          body.title = titleOf(opts.title, "A meeting's name");
+        }
+
+        Object.assign(body, meetingTime(body, opts));
+        if (opts.held !== undefined) {
+          body.held = oneOf(opts.held, ["yes", "no"], "--held") === "yes";
+        }
+
+        if (opts.thread !== undefined) {
+          body.thread =
+            opts.thread === "none" || opts.thread === ""
+              ? ""
+              : linkOf(opts.thread, "A thread");
+        }
+      });
+      const plan = done.project.body("plan", found.id);
+      say(
+        done.changed
+          ? `Changed the meeting ${short(found.id)} ${quote(plan.title)}: ${meetingWhen(plan)}${plan.held ? ", held" : ""}.${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      const note = done.changed && (await calendarNote(plan, done.project));
+      if (note) {
+        say(note);
+      }
+
+      result = {
+        id: found.id,
+        changed: done.changed,
+        inCalendar: Boolean(plan.event),
+      };
+    },
+
+    async "meeting person"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      if (args[1] === undefined) {
+        throw new Fail("Say who: sri meeting person MEETING NAME");
+      }
+
+      const who = await person(args[1], found.project);
+      const role =
+        opts.role === undefined
+          ? undefined
+          : text(opts.role, "A role", {max: 40, trim: true});
+      const done = await commitDoc(found.project, "plan", found.id, (body) => {
+        const is = (each) =>
+          who.z ? each.who?.z === who.z : each.who?.n === who.n;
+        if (opts.remove) {
+          body.people = (body.people ?? []).filter((each) => !is(each));
+          return;
+        }
+
+        const known = (body.people ?? []).find((each) => is(each));
+        if (known) {
+          known.role = role ?? known.role;
+        } else {
+          body.people = [...(body.people ?? []), {who, role: role ?? ""}];
+        }
+      });
+      const plan = done.project.body("plan", found.id);
+      say(
+        done.changed
+          ? opts.remove
+            ? `${who.n} is no longer in the meeting ${quote(plan.title)}.`
+            : `${who.n} is in the meeting ${quote(plan.title)}${role ? ` as ${role}` : ""}.${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      const note = done.changed && (await calendarNote(plan, done.project));
+      if (note) {
+        say(note);
+      }
+
+      result = {
+        id: found.id,
+        changed: done.changed,
+        inCalendar: Boolean(plan.event),
+      };
+    },
+
+    async "meeting guest"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const address = emailOf(args[1] ?? "");
+      const done = await commitDoc(found.project, "plan", found.id, (body) => {
+        body.guests = (body.guests ?? []).filter((each) => each !== address);
+        if (!opts.remove) {
+          body.guests.push(address);
+        }
+      });
+      const plan = done.project.body("plan", found.id);
+      say(
+        done.changed
+          ? `${address} is ${opts.remove ? "no longer" : "now"} a guest of the meeting ${quote(plan.title)}.${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      const note = done.changed && (await calendarNote(plan, done.project));
+      if (note) {
+        say(note);
+      }
+
+      result = {
+        id: found.id,
+        changed: done.changed,
+        inCalendar: Boolean(plan.event),
+      };
+    },
+
+    async "meeting question"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const question = await thing("question", args[1], {
+        project: found.project.id,
+      });
+      const owner =
+        opts.owner === undefined
+          ? undefined
+          : opts.owner === "none" || opts.owner === ""
+            ? null
+            : await person(opts.owner, found.project);
+      const fields = {
+        goal: "goal",
+        success: "success",
+        "to-try": "toTry",
+        tried: "tried",
+      };
+      const done = await commitDoc(found.project, "plan", found.id, (body) => {
+        body.items ??= [];
+        if (opts.remove) {
+          body.items = body.items.filter(
+            (item) => item.questionId !== question.id,
+          );
+          return;
+        }
+
+        let item = body.items.find((each) => each.questionId === question.id);
+        if (!item) {
+          item = emptyItem(question.id);
+          body.items.push(item);
+          if (body.items.length > 50) {
+            throw new Fail("A meeting can be about at most 50 questions.");
+          }
+        }
+
+        for (const [option, field] of Object.entries(fields)) {
+          if (opts[option] !== undefined) {
+            item[field] = text(opts[option], `--${option}`, {max: 2000});
+          }
+        }
+
+        if (opts.outcome !== undefined) {
+          item.outcome = text(opts.outcome, "--outcome", {max: 5000});
+        }
+
+        if (owner !== undefined) {
+          item.owner = owner;
+        }
+      });
+      const plan = done.project.body("plan", found.id);
+      say(
+        done.changed
+          ? opts.remove
+            ? `The meeting ${quote(plan.title)} is no longer about the question ${short(question.id)} ${quote(question.label)}.`
+            : `The meeting ${quote(plan.title)}, on the question ${short(question.id)} ${quote(question.label)}: saved.${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      const note = done.changed && (await calendarNote(plan, done.project));
+      if (note) {
+        say(note);
+      }
+
+      result = {id: found.id, question: question.id, changed: done.changed};
+    },
+
+    async "meeting rm"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const was = found.project.body("plan", found.id);
+      await commit(found.project, async (current) => {
+        const plan = current.body("plan", found.id);
+        if (plan?.event) {
+          const by = await whoName(plan.event.by, current);
+          throw new Fail(
+            `This meeting is in ${by === "" ? "someone's" : `${by}'s`} Google Calendar, and removing it here would leave the event and the invitations behind.`,
+            `${by === "" ? "That person" : by} first presses "Cancel the event" on the meeting's page in the app. Then it can be removed.`,
+          );
+        }
+
+        return [{kind: "plan", id: found.id, body: null}];
+      });
+      say(
+        `Removed the meeting ${short(found.id)} ${quote(was.title)}. It was:`,
+      );
+      say(JSON.stringify(was, null, 2));
+      result = {id: found.id, removed: was};
+    },
+
+    async "member add"(args, opts) {
+      const one = await project(args[0]);
+      if (args[1] === undefined) {
+        throw new Fail("Say who: sri member add PROJECT NAME");
+      }
+
+      const who = await person(args[1], one);
+      const role = oneOf(opts.role ?? "member", ["owner", "member"], "--role");
+      await call("PUT", `/projects/${one.id}/members/${who.z}`, {role});
+      say(
+        `${who.n} is in ${quote(one.title)} as ${role === "owner" ? "an owner" : "a member"}, and reads and changes all of it.`,
+      );
+      result = {project: one.id, user_id: who.z, name: who.n, role};
+    },
+
+    async "member rm"(args) {
+      const one = await project(args[0]);
+      if (args[1] === undefined) {
+        throw new Fail("Say who: sri member rm PROJECT NAME");
+      }
+
+      const who = await person(args[1], one);
+      if (!one.members.some((member) => member.user_id === who.z)) {
+        throw new Fail(`${who.n} is not in ${quote(one.title)}.`);
+      }
+
+      await call("PUT", `/projects/${one.id}/members/${who.z}`, {role: null});
+      say(`${who.n} is no longer in ${quote(one.title)}.`);
+      result = {project: one.id, user_id: who.z, name: who.n, role: null};
+    },
+  };
+
+  // Ticking, unticking and removing next steps, several at once.
+  for (const verb of ["done", "undone", "rm"]) {
+    commands[`step ${verb}`] = async (args, opts) => {
+      if (args.length === 0) {
+        throw new Fail(`Say which step: sri step ${verb} STEP`);
+      }
+
+      const found = [];
+      for (const ref of args) {
+        // eslint-disable-next-line no-await-in-loop
+        found.push(await thing("step", ref, opts));
+      }
+
+      const changed = [];
+      for (const one of new Set(found.map((each) => each.project))) {
+        const ids = new Set(
+          found.filter((each) => each.project === one).map((each) => each.id),
+        );
+        // eslint-disable-next-line no-await-in-loop
+        await commitSelf(one, (body) => {
+          if (verb === "rm") {
+            body.tasks = (body.tasks ?? []).filter((step) => !ids.has(step.id));
+            return;
+          }
+
+          for (const step of body.tasks ?? []) {
+            if (ids.has(step.id)) {
+              step.done = verb === "done";
+            }
+          }
+        });
+      }
+
+      for (const each of found) {
+        say(
+          verb === "rm"
+            ? `Removed the next step ${short(each.id)} ${quote(each.label)}.`
+            : `[${verb === "done" ? "x" : " "}] ${short(each.id)}  ${each.label}`,
+        );
+        changed.push({id: each.id, text: each.label});
+      }
+
+      result = {
+        steps: changed,
+        [verb === "rm" ? "removed" : "done"]: verb !== "undone",
+      };
+    };
+  }
+
+  // Names as plain text, each once whatever its case.
+  function namesOf(list) {
+    const kept = [];
+    for (const each of list) {
+      const name = text(each, "A name", {min: 1, max: 120, trim: true});
+      if (kept.every((one) => one.toLowerCase() !== name.toLowerCase())) {
+        kept.push(name);
+      }
+    }
+
+    if (kept.length > 40) {
+      throw new Fail("At most 40 people work on a question.");
+    }
+
+    return kept;
+  }
+
+  function emptyItem(questionId) {
+    return {
+      questionId,
+      goal: "",
+      owner: null,
+      success: "",
+      toTry: "",
+      tried: "",
+      outcome: "",
+    };
+  }
+
+  // A meeting's day, time, zone and length as they are after what was said.
+  function meetingTime(before, opts) {
+    const after = {
+      date: before.date ?? null,
+      time: before.time ?? null,
+      zone: before.zone ?? "",
+      minutes: before.minutes ?? 60,
+    };
+    if (opts.date !== undefined) {
+      after.date = dayOrNone(opts.date, "--date");
+    }
+
+    if (opts.time !== undefined) {
+      after.time =
+        opts.time === "none" || opts.time === "" ? null : clockOf(opts.time);
+    }
+
+    if (opts.zone !== undefined) {
+      after.zone = zoneOf(opts.zone);
+    }
+
+    if (opts.minutes !== undefined) {
+      const minutes = Number(opts.minutes);
+      if (!Number.isInteger(minutes) || minutes < 5 || minutes > 1440) {
+        throw new Fail("--minutes is how long the meeting is, from 5 to 1440.");
+      }
+
+      after.minutes = minutes;
+    }
+
+    if (after.date === null) {
+      if (opts.time !== undefined && after.time !== null) {
+        throw new Fail("A time needs a day: say --date as well.");
+      }
+
+      after.time = null;
+    }
+
+    if (after.time !== null && after.zone === "") {
+      throw new Fail(
+        "Say which time zone the time is in: --zone with a place, such as --zone Europe/Amsterdam.",
+        "Without one, every computer would read the time as its own.",
+      );
+    }
+
+    return after;
+  }
+
+  // ---------------------------------------------------------- which command
+
+  let code = 0;
+  const errors = [];
+  try {
+    const words = [...argv];
+    json = words.includes("--json");
+    let name = words.shift();
+    if (name === undefined || name === "--help" || name === "-h") {
+      name = "help";
+    }
+
+    if (name === "project" && words[0] === "show") {
+      name = "show";
+      words.shift();
+    } else if (
+      name === "project" &&
+      (words[0] === "list" || words.length === 0)
+    ) {
+      name = "projects";
+      words.shift();
+    } else if (groups.includes(name) && name !== "agents") {
+      const verb = words.shift();
+      const known = Object.keys(commands)
+        .filter((one) => one.startsWith(`${name} `))
+        .map((one) => one.slice(name.length + 1));
+      const aliases = {
+        list: undefined,
+        remove: "rm",
+        delete: "rm",
+        create: name === "project" ? "new" : "add",
+        new: name === "project" ? "new" : "add",
+        edit: name === "step" ? "edit" : "set",
+        update: "set",
+        get: "show",
+        check: "done",
+        uncheck: "undone",
+        undo: "undone",
+      };
+      const meant = known.includes(verb) ? verb : aliases[verb];
+      if (verb === undefined || verb === "--help" || verb === "-h") {
+        say(details[name]);
+        return {code: 0, stdout: `${out.join("\n")}\n`, stderr: ""};
+      }
+
+      if (!meant || !known.includes(meant)) {
+        const near = nearest(verb, known);
+        throw new Fail(
+          `"sri ${name} ${verb}" is not a command.${near ? ` Did you mean "sri ${name} ${near}"?` : ""}`,
+          ["", details[name].split("\n\n")[0]],
+        );
+      }
+
+      name = `${name} ${meant}`;
+    } else if (
+      name === "steps" ||
+      name === "questions" ||
+      name === "meetings"
+    ) {
+      throw new Fail(
+        `"sri ${name}" is not a command: sri show PROJECT lists a project's ${name === "steps" ? "next steps" : name}.`,
+      );
+    }
+
+    if (!commands[name]) {
+      const near = nearest(name, [
+        ...Object.keys(commands).filter((one) => !one.includes(" ")),
+        ...groups,
+      ]);
+      throw new Fail(
+        `"sri ${name}" is not a command.${near ? ` Did you mean "sri ${near}"?` : ""}`,
+        "sri help gives the manual.",
+      );
+    }
+
+    const {args, opts} = parse(name, words, readFile);
+    if (opts.help) {
+      say(details[name.split(" ")[0]] ?? guide);
+    } else {
+      await commands[name](args, opts);
+    }
+  } catch (error) {
+    if (!(error instanceof Fail)) {
+      throw error;
+    }
+
+    code = 1;
+    errors.push(`sri: ${error.message}`, ...error.hints);
+    if (json) {
+      result = {error: error.message, hints: error.hints.filter(Boolean)};
+    }
+  }
+
+  const printed =
+    json && result !== undefined
+      ? JSON.stringify(result, null, 2)
+      : out.join("\n");
+  return {
+    code,
+    stdout: printed === "" ? "" : `${printed}\n`,
+    stderr: errors.length === 0 ? "" : `${errors.join("\n")}\n`,
+  };
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href
+) {
+  try {
+    const done = await run(process.argv.slice(2));
+    process.stdout.write(done.stdout);
+    process.stderr.write(done.stderr);
+    process.exitCode = done.code;
+  } catch (error) {
+    process.stderr.write(
+      `sri: something went wrong in the tool itself: ${error?.stack ?? error}\n`,
+    );
+    process.exitCode = 70;
+  }
+}
