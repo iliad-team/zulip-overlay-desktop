@@ -681,7 +681,21 @@ function describe(kind, before, after, labelOf) {
           ];
         },
         (item, came) =>
-          `${came ? "now" : "no longer"} about the question ${brief(labelOf("question", item.questionId), 70)}`,
+          `${came ? "now" : "no longer"} about the question ${brief(labelOf("question", item.questionId), 70)}${
+            came
+              ? [
+                  ["goal", item.goal],
+                  ["owner", item.owner ? whoSaid(item.owner) : ""],
+                  ["success", item.success],
+                  ["to try", item.toTry],
+                  ["tried already", item.tried],
+                  ["outcome", item.outcome],
+                ]
+                  .filter(([, value]) => value)
+                  .map(([label, value]) => `; ${label}: ${brief(value)}`)
+                  .join("")
+              : ""
+          }`,
       );
       one("thread", "thread");
       if (!before?.event && after?.event) {
@@ -877,15 +891,20 @@ READ
   sri question show QUESTION       a question with its answers and meetings
   sri meeting show MEETING         a meeting in full
   sri notes show PROJECT           the notes alone, exactly as they are
+  sri step list [PROJECT]          only the next steps; likewise
+  sri question list [PROJECT] [--unanswered], sri meeting list [PROJECT] [--coming]
   sri changes PROJECT              what the others changed since you last asked:
                                    each step, line of the notes, question,
                                    answer and meeting, and who did it
   sri changes PROJECT --since N    everything changed after state N, yours too
+  sri log [PROJECT]                what you changed yourself, as you were told
+                                   at the time: for your report to the person
   sri people [PART OF A NAME]      people of the organization
 
 CHANGE
   sri project new TITLE [--description T] [--channel URL]
-  sri project set PROJECT [--title T] [--description T] [--channel URL]
+  sri project set PROJECT [--title T] [--description T]
+                   [--append-description T] [--channel URL]
   sri notes append PROJECT --text T
   sri notes insert PROJECT --text T (--after T | --before T)
   sri notes replace PROJECT --old T --new T [--all]
@@ -907,11 +926,12 @@ CHANGE
       according to the letter, spirit unclear; partial = not or partly solved.
   sri answer set ANSWER [the same options, and --verdict none]
   sri answer rm ANSWER
-  sri meeting add PROJECT TITLE [--date DAY --time HH:MM --zone ZONE]
-                   [--minutes N] [--question QUESTION]… [--person NAME[=ROLE]]…
-                   [--guest EMAIL]…
-  sri meeting set MEETING [--title T] [--date DAY|none] [--time HH:MM|none]
-                   [--zone ZONE] [--minutes N] [--held yes|no] [--thread URL|none]
+  sri meeting add PROJECT TITLE [--date DAY [--weekday thu] --time HH:MM
+                   --zone ZONE] [--minutes N] [--question QUESTION]…
+                   [--person NAME[=ROLE]]… [--guest EMAIL]…
+  sri meeting set MEETING [--title T] [--date DAY|none] [--weekday thu]
+                   [--time HH:MM|none] [--zone ZONE] [--minutes N]
+                   [--held yes|no] [--thread URL|none]
   sri meeting person MEETING NAME [--role ROLE] [--remove]
   sri meeting guest MEETING EMAIL [--remove]
   sri meeting question MEETING QUESTION [--goal T] [--owner NAME|none]
@@ -920,6 +940,7 @@ CHANGE
   sri member add PROJECT NAME [--role owner|member]     also: member rm
   sri project leave PROJECT
   sri restore [ID]                 puts back what an "rm" here took away
+                                   (sri help restore: what comes back)
 
 HOW TO SAY THINGS
   PROJECT, QUESTION, ANSWER, MEETING, STEP: the id that is shown (its first
@@ -952,8 +973,12 @@ GOOD TO KNOW
     It starts from when you first saw the project and moves on only when
     you ask. Every state of a project has a number, which "sri show" gives.
   - A meeting's day is shown with its day of the week, and its time also in
-    UTC. Check the day of the week against what the person said: people
-    say "Tuesday the 30th" when the 30th is a Wednesday.
+    UTC. People say "Tuesday the 30th" when the 30th is a Wednesday: when
+    they name a day of the week, pass it as --weekday, and the tool refuses
+    a date that is not that day and says which dates are.
+  - The notes are plain text. The app shows them as typed, with links live:
+    no Markdown, so a heading is a line of its own and "#" would show as
+    "#". Write them the way the notes already there are written.
   - A meeting reaches Google Calendar only from the app, by someone in it
     pressing "Put in Google Calendar and invite". If it is there already and
     you change it, the calendar and the invitations stay as they were until
@@ -999,6 +1024,9 @@ sri notes set PROJECT --text T
 The notes of a project are one text, up to 200,000 characters. The app shows
 links in them as links, and a link to a Zulip conversation by its channel and
 topic; otherwise it is plain text, line by line.
+The notes are plain text: the app shows no Markdown, so write headings and
+lists the way the notes already there do, and set a section apart with an
+empty line (begin or end the text you add with one).
 "append" adds at the end, on a new line. "insert" puts the text on lines of
 its own directly after (or before) the line that --after (or --before) is
 in; that text has to be in the notes exactly once. "replace" puts --new
@@ -1012,6 +1040,7 @@ Each text option also comes as --text-file FILE, --old-file, --new-file,
 --after-file, --before-file ("-" is standard input); the line break a file
 ends with is not part of the text.`,
   step: `sri step add PROJECT TEXT [TEXT …]
+sri step list [PROJECT]
 sri step done STEP [STEP …]
 sri step undone STEP [STEP …]
 sri step edit STEP TEXT
@@ -1022,6 +1051,7 @@ part of its text that no other step has; add --project PROJECT to look in one
 project only.`,
   question: `sri question add PROJECT TEXT [--detail T] [--asked-by NAME] [--asked-on DAY]
                  [--thread URL]… [--person NAME]…
+sri question list [PROJECT] [--unanswered]
 sri question show QUESTION
 sri question set QUESTION [--text T] [--detail T] [--asked-by NAME]
                  [--asked-on DAY|none] [--thread URL]… [--remove-thread URL]…
@@ -1051,11 +1081,14 @@ the default), "anthropic" or "swarm". --verdict says how far it gets:
 "solved" (according to the spirit), "letter" (according to the letter, spirit
 unclear), "partial" (not or partially solved). --on is the day it was given,
 where that is not today.`,
-  meeting: `sri meeting add PROJECT TITLE [--date DAY --time HH:MM --zone ZONE] [--minutes N]
-               [--question QUESTION]… [--person NAME[=ROLE]]… [--guest EMAIL]…
+  meeting: `sri meeting add PROJECT TITLE [--date DAY [--weekday thu] --time HH:MM --zone ZONE]
+               [--minutes N] [--question QUESTION]… [--person NAME[=ROLE]]…
+               [--guest EMAIL]…
+sri meeting list [PROJECT] [--coming]
 sri meeting show MEETING
-sri meeting set MEETING [--title T] [--date DAY|none] [--time HH:MM|none]
-               [--zone ZONE] [--minutes N] [--held yes|no] [--thread URL|none]
+sri meeting set MEETING [--title T] [--date DAY|none] [--weekday thu]
+               [--time HH:MM|none] [--zone ZONE] [--minutes N]
+               [--held yes|no] [--thread URL|none]
 sri meeting person MEETING NAME [--role ROLE] [--remove]
 sri meeting guest MEETING EMAIL [--remove]
 sri meeting question MEETING QUESTION [--goal T] [--owner NAME|none]
@@ -1074,7 +1107,11 @@ meeting as held.
 A time is in the meeting's time zone: say --zone (a place, such as
 Europe/Amsterdam; Pacific time is America/Los_Angeles) when you first give a
 time. Every meeting is shown with its day of the week and its time in UTC
-as well: check both against what the person said.
+as well. When the person names a day of the week, pass it as --weekday
+(thu, Thursday): the tool then refuses a date that falls on another day and
+says which dates do, instead of planning the wrong day quietly.
+Someone in a meeting who is not in the project does not see the meeting in
+their app; the tool says so when you put such a person in.
 Google Calendar: only the app puts a meeting in the calendar and sends
 invitations, from the computer of someone signed in to Google there. When
 you change a meeting that is in the calendar, the calendar keeps the old
@@ -1088,17 +1125,44 @@ Who is in a project. Everyone in it reads and changes all of it; owners say
 who is in it. Putting someone in shows them the whole project, so do it only
 when the person you work for asked for exactly that.`,
   project: `sri project new TITLE [--description T] [--channel URL]
-sri project set PROJECT [--title T] [--description T] [--channel URL|none]
+sri project set PROJECT [--title T] [--description T] [--append-description T]
+                [--channel URL|none]
 sri project leave PROJECT
 
 "set" replaces the name or the description whole and says what it was
-before; to add to a description, read it with "sri show" and give all of it.
+before; --append-description adds to the end of the description as it
+stands.
 
 "new" makes a shared project with the person you work for as its owner; it
 appears in their app by itself. --channel is a link to the Zulip channel the
 project is discussed in. "leave" takes the person out of a project that
 others stay in. A project's last person cannot leave from here, because the
 project would be deleted for good: that is done in the app.`,
+  restore: `sri restore
+sri restore ID
+
+What "sri question rm", "sri answer rm", "sri meeting rm" and "sri step rm"
+took away is kept on this machine, beside the sign-in, until it is put
+back. "sri restore" alone lists it; "sri restore ID" puts one back, under
+the id it had.
+What comes back: everything the tool removed. A question comes back with
+its statement, its dates, who asked and who works on it, all its answers
+with their verdicts and key points, and its place on each meeting it was
+on, with the goal, owner and outcome it had there. A meeting comes back
+with its day, people, guests and questions. A next step comes back at the
+end of the list, ticked if it was.
+What does not: a file that the person attached to an answer in the app.
+Files are not shared, so the tool cannot see whether an answer has one;
+the person's app deletes the file when the answer goes and has nothing to
+attach when it returns. Ask before removing an answer that may have a file.
+It works only from the machine and sign-in folder that removed the thing,
+and only while the person is still in the project.`,
+  log: `sri log [PROJECT] [--last N]
+
+What you changed yourself, newest last: each change as the tool said it
+when you made it, with the time. It is kept on this machine, beside the
+sign-in, and covers only what was done from here. Use it for the report to
+the person. What the others changed is "sri changes".`,
   changes: `sri changes PROJECT [--since STATE]
 
 Without --since: what the others changed in a project since you last ran
@@ -1127,9 +1191,17 @@ const usageOf = (name) => details[name]?.split("\n\n")[0] ?? "";
 const specs = {
   login: {name: "value", service: "value", finish: "flag", wait: "value"},
   "project new": {description: "text", channel: "value"},
-  "project set": {title: "text", description: "text", channel: "value"},
+  "project set": {
+    title: "text",
+    description: "text",
+    "append-description": "text",
+    channel: "value",
+  },
   show: {all: "flag"},
   changes: {since: "value"},
+  log: {last: "value"},
+  "question list": {unanswered: "flag"},
+  "meeting list": {coming: "flag"},
   "notes append": {text: "text"},
   "notes replace": {old: "text", new: "text", all: "flag"},
   "notes insert": {text: "text", after: "text", before: "text"},
@@ -1170,6 +1242,7 @@ const specs = {
   },
   "meeting add": {
     date: "value",
+    weekday: "value",
     time: "value",
     zone: "value",
     minutes: "value",
@@ -1180,6 +1253,7 @@ const specs = {
   "meeting set": {
     title: "text",
     date: "value",
+    weekday: "value",
     time: "value",
     zone: "value",
     minutes: "value",
@@ -1658,6 +1732,7 @@ export async function run(argv, world = {}) {
         }
 
         home.write(knownFile(current.id), mind);
+        touched = current;
         return {project: current, before, changed: true, raced};
       }
 
@@ -1717,6 +1792,13 @@ export async function run(argv, world = {}) {
     return `In ${by === "" ? "someone's" : `${by}'s`} Google Calendar since ${stamp(plan.event.sentAt)}${
       plan.event.meet ? `, Meet: ${plan.event.meet}` : ""
     }.`;
+  }
+
+  // Someone put in a meeting who is not in its project does not see it.
+  function outsiderNote(who, one) {
+    return who.z && one.members.every((member) => member.user_id !== who.z)
+      ? `Note: ${who.n} is not in the project, so their app does not show them this meeting (only the people in a project have it). To put them in: sri member add ${quote(one.title)} ${quote(who.n)}; do that only if the person you work for wants them to see the whole project.`
+      : undefined;
   }
 
   // What to tell the person when a meeting that is in the calendar changed.
@@ -1792,6 +1874,7 @@ export async function run(argv, world = {}) {
     if (answer.summary) {
       say("Key points:");
       say(answer.summary);
+      say("");
     }
 
     say(answer.text);
@@ -1849,6 +1932,39 @@ export async function run(argv, world = {}) {
     }
   }
 
+  // A question in a line: how many answers and how good the best is, who
+  // works on it, where it was sent.
+  function questionLine(question, one) {
+    const answers = one.answers(question.id);
+    const best = ["solved", "letter", "partial"].find((verdict) =>
+      answers.some((answer) => answer.verdict === verdict),
+    );
+    return `${short(question.id)}  ${question.text}  (${[
+      answers.length === 0
+        ? "no answer"
+        : `${plural(answers.length, "answer")}${best ? `, best: ${verdicts[best]}` : ", no verdict"}`,
+      ...((question.people ?? []).length > 0
+        ? [`working on it: ${question.people.join(", ")}`]
+        : []),
+      ...(question.sentTo ? [`sent to ${destinations[question.sentTo]}`] : []),
+    ].join("; ")})`;
+  }
+
+  const meetingLine = (plan) =>
+    `${short(plan.id)}  ${meetingWhen(plan)}  ${plan.title}  (${[
+      plan.held ? "held" : "to come",
+      plural((plan.items ?? []).length, "question"),
+      ...(plan.event ? ["in Google Calendar"] : ["not in Google Calendar"]),
+    ].join(", ")})`;
+
+  const stepLine = (step) =>
+    `[${step.done ? "x" : " "}] ${short(step.id)}  ${step.text}`;
+
+  // The projects a list is of: the one named, or all of them.
+  async function listed(ref) {
+    return ref === undefined ? projects() : [await project(ref)];
+  }
+
   // The notes of a project as they were last read here, for "notes set".
   function seen(one) {
     session.seen ??= {};
@@ -1856,17 +1972,39 @@ export async function run(argv, world = {}) {
     keep();
   }
 
-  // What a command changed in a document, said back: each line of it.
-  function sayChanged(kind, id, done) {
+  // What a command changed in a document, said back: each line of it, and
+  // of what was asked for (`asked`: an option's name to what it is called
+  // in those lines) whatever was so already.
+  function sayChanged(kind, id, done, opts = {}, asked = {}) {
+    if (!done.changed) {
+      return;
+    }
+
     const labelOf = (what, which) =>
       done.project.body(what, which)?.text ?? "a question since removed";
-    for (const line of describe(
+    const lines = describe(
       kind,
       done.before.body(kind, id),
       done.project.body(kind, id),
       labelOf,
-    )) {
+    );
+    for (const line of lines) {
       say(`  ${line}`);
+    }
+
+    const same = [
+      ...new Set(
+        Object.entries(asked)
+          .filter(
+            ([option, label]) =>
+              opts[option] !== undefined &&
+              lines.every((line) => !line.startsWith(label)),
+          )
+          .map(([, label]) => label),
+      ),
+    ];
+    if (same.length > 0) {
+      say(`  (was so already: ${same.join(", ")})`);
     }
   }
 
@@ -1884,6 +2022,24 @@ export async function run(argv, world = {}) {
     }
 
     return namesOf(names);
+  }
+
+  // What this agent changed, as it said it at the time: for "sri log".
+  let touched;
+  function journal(name, lines) {
+    if (!touched || lines.length === 0) {
+      return;
+    }
+
+    const kept = home.read("log.json") ?? [];
+    kept.push({
+      at: now().toISOString(),
+      project: touched.id,
+      title: touched.title,
+      command: name,
+      lines,
+    });
+    home.write("log.json", kept.slice(-1000));
   }
 
   // What was removed is kept here, so that it can be put back (sri restore).
@@ -2206,7 +2362,7 @@ export async function run(argv, world = {}) {
         `## Next steps (${steps.filter((step) => !step.done).length} open, ${steps.filter((step) => step.done).length} done)`,
       );
       for (const step of steps) {
-        say(`[${step.done ? "x" : " "}] ${short(step.id)}  ${step.text}`);
+        say(stepLine(step));
       }
 
       say("");
@@ -2218,17 +2374,7 @@ export async function run(argv, world = {}) {
           continue;
         }
 
-        const answers = one.answers(question.id);
-        say(
-          `${short(question.id)}  ${question.text}  (${[
-            answers.length === 0
-              ? "no answer"
-              : plural(answers.length, "answer"),
-            ...(question.sentTo
-              ? [`sent to ${destinations[question.sentTo]}`]
-              : []),
-          ].join(", ")})`,
-        );
+        say(questionLine(question, one));
       }
 
       say("");
@@ -2241,13 +2387,7 @@ export async function run(argv, world = {}) {
           continue;
         }
 
-        say(
-          `${short(plan.id)}  ${meetingWhen(plan)}  ${plan.title}  (${[
-            plan.held ? "held" : "to come",
-            plural((plan.items ?? []).length, "question"),
-            ...(plan.event ? ["in Google Calendar"] : []),
-          ].join(", ")})`,
-        );
+        say(meetingLine(plan));
       }
 
       const notes = self.notes ?? "";
@@ -2503,10 +2643,11 @@ export async function run(argv, world = {}) {
       if (
         opts.title === undefined &&
         opts.description === undefined &&
+        opts["append-description"] === undefined &&
         opts.channel === undefined
       ) {
         throw new Fail(
-          "Say what to change: --title, --description or --channel.",
+          "Say what to change: --title, --description, --append-description or --channel.",
         );
       }
 
@@ -2521,6 +2662,16 @@ export async function run(argv, world = {}) {
           });
         }
 
+        if (opts["append-description"] !== undefined) {
+          // Added to what stands there now, whoever wrote it last.
+          const before = body.description ?? "";
+          body.description = text(
+            `${before}${before === "" || /\s$/.test(before) ? "" : " "}${opts["append-description"]}`,
+            "A description",
+            {max: 2000},
+          );
+        }
+
         if (opts.channel !== undefined) {
           body.channel =
             opts.channel === "none" || opts.channel === ""
@@ -2533,7 +2684,12 @@ export async function run(argv, world = {}) {
           ? `Changed the project ${quote(done.project.title)}:${raceNote(done)}`
           : "It was so already; nothing changed.",
       );
-      sayChanged("project", one.id, done);
+      sayChanged("project", one.id, done, opts, {
+        title: "name",
+        description: "description",
+        "append-description": "description",
+        channel: "channel",
+      });
       result = {id: one.id, changed: done.changed};
     },
 
@@ -2546,6 +2702,64 @@ export async function run(argv, world = {}) {
         `The person you work for is no longer in ${quote(one.title)}. Their app keeps what it has of it, as a project of their own.`,
       );
       result = {id: one.id, left: true};
+    },
+
+    async "step list"(args) {
+      const steps = [];
+      for (const one of await listed(args[0])) {
+        say(`${one.title} (${short(one.id)}):`);
+        for (const step of one.steps) {
+          say(`  ${stepLine(step)}`);
+          steps.push({project: one.id, ...step});
+        }
+
+        if (one.steps.length === 0) {
+          say("  no next steps");
+        }
+      }
+
+      result = {steps};
+    },
+
+    async "question list"(args, opts) {
+      const questions = [];
+      for (const one of await listed(args[0])) {
+        const wanted = one.questions.filter(
+          (question) =>
+            !opts.unanswered || one.answers(question.id).length === 0,
+        );
+        say(
+          `${one.title} (${short(one.id)}): ${plural(wanted.length, "question")}${opts.unanswered ? " without an answer" : ""}`,
+        );
+        for (const question of wanted) {
+          say(`  ${questionLine(question, one)}`);
+          questions.push({
+            project: one.id,
+            ...question,
+            answers: one.answers(question.id).length,
+          });
+        }
+      }
+
+      result = {questions};
+    },
+
+    async "meeting list"(args, opts) {
+      const meetings = [];
+      for (const one of await listed(args[0])) {
+        const wanted = one.meetings.filter(
+          (plan) => !opts.coming || !plan.held,
+        );
+        say(
+          `${one.title} (${short(one.id)}): ${plural(wanted.length, "meeting")}${opts.coming ? " to come" : ""}`,
+        );
+        for (const plan of wanted) {
+          say(`  ${meetingLine(plan)}`);
+          meetings.push({project: one.id, ...plan});
+        }
+      }
+
+      result = {meetings};
     },
 
     async "notes show"(args) {
@@ -2880,7 +3094,17 @@ export async function run(argv, world = {}) {
           ? `Changed the question ${short(found.id)} ${quote(done.project.body("question", found.id).text)}:${raceNote(done)}`
           : "It was so already; nothing changed.",
       );
-      sayChanged("question", found.id, done);
+      sayChanged("question", found.id, done, opts, {
+        text: "text",
+        detail: "detail",
+        "asked-by": "asked by",
+        "asked-on": "asked on",
+        "sent-to": "sent to",
+        person: "working on it",
+        "remove-person": "working on it",
+        thread: "thread",
+        "remove-thread": "thread",
+      });
       result = {id: found.id, changed: done.changed};
     },
 
@@ -3035,7 +3259,14 @@ export async function run(argv, world = {}) {
           ? `Changed the answer ${short(found.id)}:${raceNote(done)}`
           : "It was so already; nothing changed.",
       );
-      sayChanged("answer", found.id, done);
+      sayChanged("answer", found.id, done, opts, {
+        text: "text",
+        title: "title",
+        summary: "key points",
+        from: "from",
+        verdict: "verdict",
+        on: "given on",
+      });
       result = {id: found.id, changed: done.changed};
     },
 
@@ -3126,6 +3357,13 @@ export async function run(argv, world = {}) {
         );
       }
 
+      for (const each of inIt) {
+        const note = outsiderNote(each.who, one);
+        if (note) {
+          say(note);
+        }
+      }
+
       result = {id, project: one.id, ...body};
     },
 
@@ -3170,7 +3408,33 @@ export async function run(argv, world = {}) {
           ? `Changed the meeting ${short(found.id)} ${quote(plan.title)}; it is now ${meetingWhen(plan)}${plan.held ? ", held" : ""}:${raceNote(done)}`
           : "It was so already; nothing changed.",
       );
-      sayChanged("plan", found.id, done);
+      sayChanged("plan", found.id, done, opts, {
+        title: "name",
+        date: "when",
+        time: "when",
+        zone: "when",
+        minutes: "when",
+        held: "held",
+        thread: "thread",
+      });
+      const was = done.before.body("plan", found.id);
+      if (
+        done.changed &&
+        was?.date &&
+        was.time &&
+        was.zone &&
+        plan.date &&
+        plan.time &&
+        plan.zone &&
+        (was.time !== plan.time || was.zone !== plan.zone) &&
+        momentIn(was.date, was.time, was.zone).getTime() ===
+          momentIn(plan.date, plan.time, plan.zone).getTime()
+      ) {
+        say(
+          "Note: that is the same moment as before, said in another time zone. If the person meant another time, it has not moved.",
+        );
+      }
+
       if (
         done.changed &&
         opts.held === "yes" &&
@@ -3228,6 +3492,12 @@ export async function run(argv, world = {}) {
             : `${who.n} is in the meeting ${quote(plan.title)}${role ? ` as ${role}` : ""}.${raceNote(done)}`
           : "It was so already; nothing changed.",
       );
+      const outsider =
+        done.changed && !opts.remove && outsiderNote(who, done.project);
+      if (outsider) {
+        say(outsider);
+      }
+
       const note = done.changed && (await calendarNote(plan, done.project));
       if (note) {
         say(note);
@@ -3381,6 +3651,7 @@ export async function run(argv, world = {}) {
       const who = await person(args[1], one);
       const role = oneOf(opts.role ?? "member", ["owner", "member"], "--role");
       await call("PUT", `/projects/${one.id}/members/${who.z}`, {role});
+      touched = one;
       say(
         `${who.n} is in ${quote(one.title)} as ${role === "owner" ? "an owner" : "a member"}, and reads and changes all of it.`,
       );
@@ -3399,9 +3670,39 @@ export async function run(argv, world = {}) {
       }
 
       await call("PUT", `/projects/${one.id}/members/${who.z}`, {role: null});
+      touched = one;
       say(`${who.n} is no longer in ${quote(one.title)}.`);
       result = {project: one.id, user_id: who.z, name: who.n, role: null};
     },
+  };
+
+  // What this agent changed, in its own words at the time, newest last.
+  commands.log = async (args, opts) => {
+    const one = args[0] === undefined ? undefined : await project(args[0]);
+    const last = opts.last === undefined ? 30 : Number(opts.last);
+    if (!Number.isInteger(last) || last < 1) {
+      throw new Fail("--last is how many changes to show, 1 or more.");
+    }
+
+    const kept = (home.read("log.json") ?? []).filter(
+      (entry) => !one || entry.project === one.id,
+    );
+    const shown = kept.slice(-last);
+    say(
+      kept.length === 0
+        ? `This agent has changed nothing${one ? ` in ${quote(one.title)}` : ""} from this machine.`
+        : `What this agent changed${one ? ` in ${quote(one.title)}` : ""}, from this machine${kept.length > shown.length ? ` (the last ${shown.length} of ${kept.length}; --last N for more)` : ""}:`,
+    );
+    for (const entry of shown) {
+      say(
+        `${entry.at.slice(0, 16).replace("T", " ")} UTC${one ? "" : `  [${entry.title}]`}  ${entry.lines[0]}`,
+      );
+      for (const line of entry.lines.slice(1)) {
+        say(`    ${line}`);
+      }
+    }
+
+    result = {changes: shown};
   };
 
   // Puts back what "rm" took away on this machine: the thing itself, a
@@ -3610,6 +3911,38 @@ export async function run(argv, world = {}) {
       after.minutes = minutes;
     }
 
+    if (opts.weekday !== undefined) {
+      const said = opts.weekday.trim().slice(0, 3).toLowerCase();
+      const at = weekdays.findIndex((day) => day.toLowerCase() === said);
+      if (at === -1) {
+        throw new Fail(
+          `--weekday is a day of the week, such as Thursday or thu; ${quote(opts.weekday)} is not.`,
+        );
+      }
+
+      if (after.date === null) {
+        throw new Fail("--weekday checks a day: say --date as well.");
+      }
+
+      const day = new Date(`${after.date}T00:00:00Z`);
+      if (day.getUTCDay() !== at) {
+        const near = (offset) =>
+          dayWithWeekday(
+            new Date(day.getTime() + offset * 86_400_000)
+              .toISOString()
+              .slice(0, 10),
+          );
+        const back = (day.getUTCDay() - at + 7) % 7;
+        throw new Fail(
+          `${after.date} is a ${dayWithWeekday(after.date).slice(0, 3)}, not a ${weekdays[at]}. Nothing was changed.`,
+          [
+            `The ${weekdays[at]} before it is ${near(-back)}, the one after it ${near(7 - back)}.`,
+            "The person may have the day of the week wrong, or the date: if you cannot ask, say in your report which you took.",
+          ],
+        );
+      }
+    }
+
     if (after.date === null) {
       if (opts.time !== undefined && after.time !== null) {
         throw new Fail("A time needs a day: say --date as well.");
@@ -3655,7 +3988,6 @@ export async function run(argv, world = {}) {
         .filter((one) => one.startsWith(`${name} `))
         .map((one) => one.slice(name.length + 1));
       const aliases = {
-        list: undefined,
         remove: "rm",
         delete: "rm",
         create: name === "project" ? "new" : "add",
@@ -3708,6 +4040,13 @@ export async function run(argv, world = {}) {
       say(details[name.split(" ")[0]] ?? guide);
     } else {
       await commands[name](args, opts);
+      // A change that went through is written down as it was said.
+      journal(
+        name,
+        out.filter(
+          (line) => line.trim() !== "" && !line.startsWith("To put it back"),
+        ),
+      );
     }
   } catch (error) {
     if (!(error instanceof Fail)) {

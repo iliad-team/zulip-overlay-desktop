@@ -916,8 +916,10 @@ meets. None of them has a switch.
   Google Calendar or change its event there (the tool says when a changed
   meeting is in someone's calendar and who has to update the invitation),
   and reaches nothing of the person's on the service but projects.
-  `sri agents` lists the agents signed in as the person and ends a
-  sign-in.
+  `sri changes` tells the agent what the others changed since it last
+  asked, thing by thing; `sri log` what it changed itself; `sri restore`
+  puts back what it removed. `sri agents` lists the agents signed in as
+  the person and ends a sign-in.
 - **Where:** Not in the app or the extension: a file of this repository
   that is fetched and run with Node wherever the agent runs.
   `sri-cli/README.md` is what a person gives their agent; `sri help` is
@@ -930,9 +932,11 @@ meets. None of them has a switch.
   as S11 for the projects the person is in, and asks it for the names of
   the organization's people (`/people`). On the agent's machine it keeps
   its sign-in (the service's address, a token, the person's Zulip number,
-  its own name) and, for each project, the number of the state and a
-  digest of the notes it last read, in `~/.config/sri-cli/session.json`,
-  readable by that account only. The service records which agent made a
+  its own name) and a digest of each project's notes as last read, in
+  `~/.config/sri-cli/session.json`; and beside it, each project's
+  documents as the agent last knew them (for `sri changes`), what it
+  removed (for `sri restore`) and what it changed (for `sri log`). All of
+  it is readable by that account only and holds what the projects hold. The service records which agent made a
   document's last change (`updated_via`) and when each agent last asked
   anything. The sentence the person sent stays in their Zulip direct
   messages with the bot. Nothing is sent anywhere else.

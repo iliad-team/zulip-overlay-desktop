@@ -93,7 +93,9 @@ things reach beyond your computer:
   keeps, for that agent: the name it gave itself, when it signed in and when it last asked
   anything, and for each thing it changes, that this agent changed it. The agent reads what
   you can read in your shared projects, and the names of the organization's members; what it
-  does with that is up to the agent and whoever runs it. It can do nothing else of yours on
+  does with that is up to the agent and whoever runs it. The tool keeps a copy of your shared
+  projects on the machine the agent runs on, to tell what others changed and to undo what it
+  removed. It can do nothing else of yours on
   the service. Its sign-in ends after 90 days or when you revoke it.
 
 Apart from shared projects, none of this goes to Iliad's servers. `features.md` in this

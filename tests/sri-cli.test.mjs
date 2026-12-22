@@ -949,6 +949,172 @@ test("a change says what it changed, and a meeting's day says which day of the w
   assert.equal(await ok("notes", "show", "said back"), shown);
 });
 
+test("lists, a check of the day of the week, and the agent's own record", async (t) => {
+  const {sri, ok, json} = await agent(t);
+  await json("project", "new", "Listed", "--description", "About lists.");
+  await ok("step", "add", "listed", "One", "Two");
+  await ok("step", "done", "one");
+  await ok("question", "add", "listed", "Answered?", "--person", "me");
+  await ok("question", "add", "listed", "Open?");
+  await ok(
+    "answer",
+    "add",
+    "answered",
+    "--text",
+    "Yes.",
+    "--summary",
+    "Covered: all of it",
+    "--verdict",
+    "letter",
+  );
+  // Each kind alone, in one project or in all.
+  assert.match(
+    await ok("step", "list", "listed"),
+    /Listed \(\w{8}\):\n {2}\[x\] \w{8} {2}One\n {2}\[ \] \w{8} {2}Two/v,
+  );
+  const questions = await ok("question", "list");
+  assert.match(
+    questions,
+    /Answered\? {2}\(1 answer, best: solved according to the letter, spirit unclear; working on it: Ada Park\)/v,
+  );
+  assert.match(questions, /Open\? {2}\(no answer\)/v);
+  const open = await ok("question", "list", "listed", "--unanswered");
+  assert.match(open, /1 question without an answer/v);
+  assert.doesNotMatch(open, /Answered\?/v);
+  // An answer's key points stand apart from its text.
+  assert.match(
+    await ok("question", "show", "answered"),
+    /Key points:\nCovered: all of it\n\nYes\./v,
+  );
+
+  // "Thursday the 8th" when the 8th is a Friday: refused, with the days
+  // that are Thursdays, and nothing is planned.
+  const wrong = await sri(
+    "meeting",
+    "add",
+    "listed",
+    "Session",
+    "--date",
+    "2027-01-08",
+    "--weekday",
+    "Thursday",
+    "--time",
+    "17:00",
+    "--zone",
+    "Europe/Berlin",
+  );
+  assert.equal(wrong.code, 1);
+  assert.match(
+    wrong.stderr,
+    /2027-01-08 is a Fri, not a Thu\. Nothing was changed\.\nThe Thu before it is Thu 2027-01-07, the one after it Thu 2027-01-14\./v,
+  );
+  assert.match(await ok("meeting", "list", "listed"), /0 meetings/v);
+  const planned = await ok(
+    "meeting",
+    "add",
+    "listed",
+    "Session",
+    "--date",
+    "2027-01-07",
+    "--weekday",
+    "thu",
+    "--time",
+    "17:00",
+    "--zone",
+    "Europe/Berlin",
+    "--person",
+    "Noor Haddad=Lead",
+    "--question",
+    "open",
+  );
+  // Someone in the meeting who is not in the project is pointed out.
+  assert.match(planned, /Note: Noor Haddad is not in the project/v);
+  assert.doesNotMatch(planned, /Note: Ada Park/v);
+  // The same moment said in another zone is said to be the same moment.
+  const same = await ok(
+    "meeting",
+    "set",
+    "session",
+    "--time",
+    "16:00",
+    "--zone",
+    "Europe/London",
+    "--weekday",
+    "thu",
+  );
+  assert.match(same, /the same moment as before, said in another time zone/v);
+  assert.match(
+    await ok("meeting", "list", "--coming"),
+    /Thu 2027-01-07 16:00 Europe\/London \(16:00 UTC\), 60 min {2}Session {2}\(to come, 1 question, not in Google Calendar\)/v,
+  );
+  // A question newly on a meeting says what it was given there.
+  assert.match(
+    await ok(
+      "meeting",
+      "question",
+      "session",
+      "answered",
+      "--goal",
+      "Close it",
+      "--owner",
+      "me",
+    ),
+    /now about the question "Answered\?"; goal: "Close it"; owner: "Ada Park"/v,
+  );
+
+  // What was asked for and was so already is said, and a description is
+  // added to as it stands.
+  const again = await ok(
+    "question",
+    "set",
+    "open",
+    "--asked-by",
+    "Noor Haddad",
+    "--sent-to",
+    "swarm",
+  );
+  assert.doesNotMatch(again, /was so already/v);
+  assert.match(
+    await ok(
+      "question",
+      "set",
+      "open",
+      "--asked-by",
+      "Noor Haddad",
+      "--sent-to",
+      "anthropic",
+    ),
+    /sent to: our swarm → Anthropic\n {2}\(was so already: asked by\)/v,
+  );
+  assert.match(
+    await ok(
+      "project",
+      "set",
+      "listed",
+      "--append-description",
+      "Meets Thursdays.",
+    ),
+    /description: "About lists\." → "About lists\. Meets Thursdays\."/v,
+  );
+
+  // The agent's own record: what it changed, as it was told at the time,
+  // and nothing of what it only read.
+  const log = await ok("log", "listed");
+  assert.match(log, /What this agent changed in "Listed", from this machine:/v);
+  assert.match(log, /UTC {2}Made the project "Listed"/v);
+  assert.match(log, /UTC {2}\[x\] \w{8} {2}One/v);
+  assert.match(
+    log,
+    /UTC {2}Changed the question \w{8} "Open\?":\n {4} {2}sent to: our swarm → Anthropic/v,
+  );
+  assert.doesNotMatch(log, /without an answer|Key points/v);
+  assert.equal((await json("log", "--last", "2")).changes.length, 2);
+  // Every command that takes something away has a page that says what
+  // comes back.
+  assert.match(await ok("help", "restore"), /What does not: a file/v);
+  assert.match(await ok("help", "log"), /for the report to\nthe person/v);
+});
+
 test("signing in goes through the person, in two steps", async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-test-"));
   t.after(async () => fs.rm(home, {recursive: true, force: true}));

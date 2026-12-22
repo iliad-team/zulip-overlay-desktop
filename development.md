@@ -660,10 +660,23 @@ it is kept).
     a sandboxed agent reaches anything, and plain HTTP to a
     `unix:/path/to/socket` address, which the tests and a session on the
     service's own machine use.
+  - **What the others changed** (`sri changes`). The tool keeps, beside
+    the sign-in, each project's documents as they were when the agent
+    last asked (`known-<project>.json`), and takes the agent's own
+    changes into that as it makes them (`absorb`), so that the
+    difference from the project as it stands is what others did; it is
+    said thing by thing (`describe`). The service keeps no history, only
+    who changed a document last, so where the agent and someone else
+    changed the same document the other's part is "by someone else".
+  - **What it removed** is kept there too (`removed-<id>.json`) until
+    `sri restore` puts it back, and what it changed is written down as it
+    was said (`log.json`, `sri log`).
   - **What it cannot do**, and says so: delete a project (the service
     refuses an agent that); put a meeting in Google Calendar or change
     its event there; anything with files, events, the sprint or meetings
-    with a transcript, which are not shared.
+    with a transcript, which are not shared. An answer's file is on the
+    person's computer and goes when the answer is removed; restoring the
+    answer does not bring the file back.
   - To try it: `OVERLAY_DEV_AUTH=1 ... uv run python overlay_service.py`
     in the service's repository, a token from `POST /dev/login` with
     `{"user_id": N, "agent": "name"}`, and
