@@ -59,6 +59,7 @@ import {
   type ShareStepAsked,
   type ShareStepDone,
   shareListSchema,
+  mergeText,
   sharePulledSchema,
   sharePushedSchema,
 } from "../../../common/sri-share.ts";
@@ -215,6 +216,28 @@ function readSkin(): boolean {
   }
 }
 
+// Where the caret belongs after the text of a box was changed around it:
+// in front of what followed it, or behind what came before it.
+function caretAfter(before: string, caret: number, after: string): number {
+  if (after.startsWith(before.slice(0, caret))) {
+    return caret;
+  }
+
+  const rest = before.slice(caret);
+  if (after.endsWith(rest)) {
+    return after.length - rest.length;
+  }
+
+  // Its line was moved by lines added above: the same place in that line.
+  const lineStart = before.lastIndexOf("\n", caret - 1) + 1;
+  const lineEnd = before.indexOf("\n", caret);
+  const line = before.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  const found = line === "" ? -1 : after.indexOf(line);
+  return found === -1
+    ? Math.min(caret, after.length)
+    : found + (caret - lineStart);
+}
+
 export class SriWorkspace {
   private library: SriLibrary = emptyLibrary();
   private page: Page = "home";
@@ -261,6 +284,12 @@ export class SriWorkspace {
   private notes:
     | {id: string; text: string; timer: ReturnType<typeof setTimeout>}
     | undefined;
+
+  // The library's notes as they were when the notes box was last brought
+  // in line with them. What the box holds beyond that is what was typed
+  // here; what the library holds beyond that is what the others wrote
+  // meanwhile (see reconcileNotes).
+  private notesSeen: {id: string; text: string} | undefined;
 
   private readonly expanded = new Set<string>(); // Questions shown open
   private questionId: string | undefined; // The question whose page is open
@@ -955,6 +984,8 @@ export class SriWorkspace {
       JSON.stringify(this.library) !== before ||
       this.shareState !== stateBefore
     ) {
+      // The page waits while a box is typed into; the notes do not.
+      this.reconcileNotes();
       this.redrawWhenIdle();
     }
 
@@ -2919,6 +2950,44 @@ export class SriWorkspace {
     return text;
   }
 
+  // The notes box holds the notes as they were when it was opened, with
+  // what was typed since. When someone else (another person in a shared
+  // project, or an agent working for one) changed the notes meanwhile, the
+  // library has their change and the box does not, and saving the box as
+  // it stands would take their change out again. So their change is
+  // brought into the box around what was typed, line by line, and into the
+  // typed notes still waiting to be saved; the caret stays in its text.
+  private reconcileNotes(): void {
+    const seen = this.notesSeen;
+    const kept = this.library.projects.find((one) => one.id === seen?.id);
+    if (!seen || !kept || kept.notes === seen.text) {
+      return;
+    }
+
+    this.notesSeen = {id: seen.id, text: kept.notes};
+    const box = [
+      ...this.main.querySelectorAll<HTMLTextAreaElement>("[data-notes]"),
+    ].find((one) => one.dataset.notes === seen.id);
+    const typed = this.notes?.id === seen.id ? this.notes : undefined;
+    const held = box?.value ?? typed?.text;
+    if (held === undefined) {
+      return;
+    }
+
+    const merged = mergeText(seen.text, held, kept.notes);
+    if (typed) {
+      typed.text = merged;
+    }
+
+    if (box && box.value !== merged) {
+      const caret = caretAfter(held, box.selectionStart, merged);
+      box.value = merged;
+      if (document.activeElement === box) {
+        box.setSelectionRange(caret, caret);
+      }
+    }
+  }
+
   // Saves a project with `change` applied. The change is worked out when
   // its turn comes, from the library as it is then, and carries any notes
   // still waiting to be sent, so quick edits never undo one another.
@@ -2934,9 +3003,11 @@ export class SriWorkspace {
         return;
       }
 
+      this.reconcileNotes();
+      const typed = this.takeNotes(project.id);
       const next = {
         ...project,
-        notes: this.takeNotes(project.id) ?? project.notes,
+        notes: typed ?? project.notes,
         ...change(project),
       };
       await this.apply({
@@ -2947,6 +3018,11 @@ export class SriWorkspace {
         notes: next.notes,
         tasks: next.tasks,
       });
+      if (typed !== undefined && this.notesSeen?.id === next.id) {
+        // The library now holds what the box held when this was typed.
+        this.notesSeen = {id: next.id, text: next.notes};
+      }
+
       this.used(form);
       if (redraw) {
         this.changed();
@@ -3103,10 +3179,17 @@ export class SriWorkspace {
       "[data-notes]",
     )) {
       const typed = this.notes;
-      box.value =
-        typed && typed.id === box.dataset.notes
-          ? typed.text
-          : (this.project()?.notes ?? "");
+      const id = box.dataset.notes!;
+      const kept = this.project()?.notes ?? "";
+      if (typed && typed.id === id) {
+        box.value = typed.text;
+        if (this.notesSeen?.id !== id) {
+          this.notesSeen = {id, text: kept};
+        }
+      } else {
+        box.value = kept;
+        this.notesSeen = {id, text: kept};
+      }
     }
 
     for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(

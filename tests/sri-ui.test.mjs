@@ -4495,6 +4495,67 @@ test("a project is shared with the people in it, and what one changes the others
   t.assert.strictEqual(shared().body.notes, "Typing while Noor renames it.");
   t.assert.strictEqual(shared().body.title, "Probe study, renamed");
 
+  // The notes themselves, typed into here while someone else (or an agent
+  // working for someone) adds to them: neither is written over. First,
+  // theirs is on the service before what was typed here is saved.
+  const theirNotes = (change) => {
+    const now = shared();
+    noor("POST", `/projects/${id}/docs`, {
+      changes: [
+        {
+          kind: "project",
+          id,
+          base: now.version,
+          body: {...now.body, notes: change(now.body.notes)},
+        },
+      ],
+    });
+  };
+
+  await click(".sri-notes-view");
+  fill(
+    ".sri-notes",
+    "Typing while Noor renames it.\nA second line, typed here.",
+  );
+  $(".sri-notes").setSelectionRange(40, 40);
+  theirNotes((notes) => `Noor's first line.\n${notes}\nNoor's last line.`);
+  await wait(2300);
+  await flush();
+  await flush();
+  const both =
+    "Noor's first line.\nTyping while Noor renames it.\nNoor's last line.\nA second line, typed here.";
+  t.assert.strictEqual(shared().body.notes, both);
+  // The box being typed into has her lines too, with the caret where it
+  // was in the text typed here, which her two lines now stand before.
+  t.assert.strictEqual(document.activeElement, $(".sri-notes"));
+  t.assert.strictEqual($(".sri-notes").value, both);
+  t.assert.strictEqual($(".sri-notes").selectionStart, 77);
+  t.assert.strictEqual(both.slice(67, 77), "A second l");
+  // So typing on does not take her lines out again.
+  fill(".sri-notes", `${both} And more.`);
+  await wait(2300);
+  await flush();
+  t.assert.strictEqual(shared().body.notes, `${both} And more.`);
+
+  // Second, theirs arrives while what was typed here is not saved yet.
+  theirNotes((notes) => notes.replace("Noor's first line.", "Noor's opening."));
+  fill(".sri-notes", `${both} And more.\nNot saved yet.`);
+  await sync();
+  const all = `${both.replace("Noor's first line.", "Noor's opening.")} And more.\nNot saved yet.`;
+  t.assert.strictEqual($(".sri-notes").value, all);
+  await wait(2300);
+  await flush();
+  t.assert.strictEqual(shared().body.notes, all);
+  t.assert.strictEqual(project().notes, all);
+  $(".sri-notes").dispatchEvent(
+    new dom.window.FocusEvent("focusout", {bubbles: true}),
+  );
+  $(".sri-notes").blur();
+  await wait(1700);
+  await flush();
+  t.assert.strictEqual(shared().body.notes, all);
+  t.assert.match(text(".sri-notes-view"), /Noor's opening\. Typing while/v);
+
   // Who is in it is the service's to say. Someone without a Zulip account
   // cannot be put in a shared project; someone with one can.
   fill(".sri-member-input", "Sam Visitor");

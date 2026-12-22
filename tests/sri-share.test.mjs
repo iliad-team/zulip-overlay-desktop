@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import {merge3, sharedDocs} from "../app/common/sri-share.ts";
+import {merge3, mergeText, sharedDocs} from "../app/common/sri-share.ts";
 import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 
@@ -102,6 +102,103 @@ test("what only one side changed is taken from it, field by field and item by it
   t.assert.deepStrictEqual(merge3({a: 1}, undefined, {a: 3}), {a: 3});
   // Made on both sides at once, the two are one.
   t.assert.deepStrictEqual(merge3(undefined, {a: 1}, {b: 2}), {b: 2, a: 1});
+});
+
+test("a text of several lines that two changed at once keeps what both wrote", (t) => {
+  const lines = (...all) => all.join("\n");
+  // Each wrote somewhere else: both hold.
+  t.assert.strictEqual(
+    mergeText(
+      lines("One.", "Two.", "Three."),
+      lines("One, here.", "Two.", "Three."),
+      lines("One.", "Two.", "Three, there.", "Four."),
+    ),
+    lines("One, here.", "Two.", "Three, there.", "Four."),
+  );
+  // Both added at the end: the server's first, then this side's.
+  t.assert.strictEqual(
+    mergeText("Start.", "Start.\nTyped here.", "Start.\nAdded there."),
+    "Start.\nAdded there.\nTyped here.",
+  );
+  t.assert.strictEqual(
+    mergeText("Start.\n", "Start.\nTyped here.\n", "Start.\nAdded there.\n"),
+    "Start.\nAdded there.\nTyped here.\n",
+  );
+  t.assert.strictEqual(mergeText("", "Here.", "There."), "There.\nHere.");
+  // A line still being typed here, and a line added after it there.
+  t.assert.strictEqual(
+    mergeText(
+      lines("Start.", "An idea"),
+      lines("Start.", "An idea: use the basis"),
+      lines("Start.", "An idea", "Added there."),
+    ),
+    lines("Start.", "An idea: use the basis", "Added there."),
+  );
+  t.assert.strictEqual(
+    mergeText(
+      lines("Start.", "An idea", "End."),
+      lines("Start.", "Before, here.", "An idea", "End."),
+      lines("Start.", "An idea, changed there", "End."),
+    ),
+    lines("Start.", "Before, here.", "An idea, changed there", "End."),
+  );
+  // The same line changed both ways: neither is dropped.
+  t.assert.strictEqual(
+    mergeText(
+      lines("Start.", "The plan is A.", "End."),
+      lines("Start.", "The plan is B.", "End."),
+      lines("Start.", "The plan is C.", "End."),
+    ),
+    lines("Start.", "The plan is C.", "The plan is B.", "End."),
+  );
+  // Taken away on one side, left alone on the other: it is gone.
+  t.assert.strictEqual(
+    mergeText(
+      lines("One.", "Two.", "Three."),
+      lines("One.", "Three."),
+      lines("One.", "Two.", "Three.", "Four."),
+    ),
+    lines("One.", "Three.", "Four."),
+  );
+  // The same change on both sides is one change.
+  t.assert.strictEqual(mergeText("a\nb", "a\nc", "a\nc"), "a\nc");
+  // Lines that repeat do not confuse where things belong.
+  t.assert.strictEqual(
+    mergeText(
+      lines("-", "x", "-", "y", "-"),
+      lines("-", "x", "-", "y", "-", "z"),
+      lines("-", "w", "-", "x", "-", "y", "-"),
+    ),
+    lines("-", "w", "-", "x", "-", "y", "-", "z"),
+  );
+  // A long text with a change at each end.
+  const long = Array.from({length: 3000}, (_, at) => `Line ${at}`);
+  t.assert.strictEqual(
+    mergeText(
+      long.join("\n"),
+      ["Top, here.", ...long].join("\n"),
+      [...long, "Bottom, there."].join("\n"),
+    ),
+    ["Top, here.", ...long, "Bottom, there."].join("\n"),
+  );
+
+  // In a document, the notes are such a text and the name is not.
+  t.assert.deepStrictEqual(
+    merge3(
+      {title: "Probe", notes: "Start."},
+      {title: "Probe, here", notes: "Start.\nTyped here."},
+      {title: "Probe, there", notes: "Start.\nAdded there."},
+    ),
+    {title: "Probe, there", notes: "Start.\nAdded there.\nTyped here."},
+  );
+  t.assert.deepStrictEqual(
+    merge3(
+      {notes: "One line"},
+      {notes: "One line, here"},
+      {notes: "One line, there"},
+    ),
+    {notes: "One line, there"},
+  );
 });
 
 test("a shared project is the same on every computer, whoever changed what", async (t) => {

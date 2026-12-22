@@ -163,12 +163,174 @@ function identity(item: unknown): string | undefined {
   return who.success ? String(who.data.z ?? who.data.n) : undefined;
 }
 
+// The lines two texts have in common, in order: pairs of where each is in
+// `a` and in `b`. The ends they share are matched as they stand, and only
+// what lies between is compared line against line; where that is too much
+// to compare, it counts as changed in one piece.
+function commonLines(a: string[], b: string[]): Array<[number, number]> {
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) {
+    head++;
+  }
+
+  let tail = 0;
+  while (
+    tail < a.length - head &&
+    tail < b.length - head &&
+    a.at(-1 - tail) === b.at(-1 - tail)
+  ) {
+    tail++;
+  }
+
+  const pairs: Array<[number, number]> = [];
+  for (let at = 0; at < head; at++) {
+    pairs.push([at, at]);
+  }
+
+  const rows = a.length - head - tail;
+  const columns = b.length - head - tail;
+  if (rows > 0 && columns > 0 && rows * columns <= 4_000_000) {
+    // The longest run of lines in common, from each place to the end.
+    const width = columns + 1;
+    const longest = new Uint16Array((rows + 1) * width);
+    for (let row = rows - 1; row >= 0; row--) {
+      for (let column = columns - 1; column >= 0; column--) {
+        longest[row * width + column] =
+          a[head + row] === b[head + column]
+            ? longest[(row + 1) * width + column + 1]! + 1
+            : Math.max(
+                longest[(row + 1) * width + column]!,
+                longest[row * width + column + 1]!,
+              );
+      }
+    }
+
+    let row = 0;
+    let column = 0;
+    while (row < rows && column < columns) {
+      if (a[head + row] === b[head + column]) {
+        pairs.push([head + row, head + column]);
+        row++;
+        column++;
+      } else if (
+        longest[(row + 1) * width + column]! >=
+        longest[row * width + column + 1]!
+      ) {
+        row++;
+      } else {
+        column++;
+      }
+    }
+  }
+
+  for (let at = tail; at > 0; at--) {
+    pairs.push([a.length - at, b.length - at]);
+  }
+
+  return pairs;
+}
+
+const sameLines = (a: string[], b: string[]): boolean =>
+  a.length === b.length && a.every((line, at) => line === b[at]);
+const startsWith = (lines: string[], start: string[]): boolean =>
+  sameLines(lines.slice(0, start.length), start);
+const endsWith = (lines: string[], end: string[]): boolean =>
+  end.length <= lines.length &&
+  sameLines(lines.slice(lines.length - end.length), end);
+
+// A stretch of a text that both sides changed, each from `base`. Where one
+// only wrote before or after what the other changed, both are taken, in
+// that order. Otherwise neither is dropped: the server's lines stand first
+// and this side's after them, for a person to make one of.
+function bothChanged(
+  base: string[],
+  local: string[],
+  server: string[],
+): string[] {
+  if (sameLines(local, server)) {
+    return local;
+  }
+
+  if (base.length > 0) {
+    if (startsWith(server, base)) {
+      return [...local, ...server.slice(base.length)];
+    }
+
+    if (endsWith(server, base)) {
+      return [...server.slice(0, server.length - base.length), ...local];
+    }
+
+    if (startsWith(local, base)) {
+      return [...server, ...local.slice(base.length)];
+    }
+
+    if (endsWith(local, base)) {
+      return [...local.slice(0, local.length - base.length), ...server];
+    }
+  }
+
+  return [...server, ...local];
+}
+
+// A text of several lines (notes, a question's statement) that was changed
+// here and there at once, brought together line by line: what only one
+// side changed is taken from it, and where both changed the same lines
+// nothing that either wrote is lost (`bothChanged`).
+export function mergeText(base: string, local: string, server: string): string {
+  if (local === base || local === server) {
+    return server;
+  }
+
+  if (server === base) {
+    return local;
+  }
+
+  const from = base.split("\n");
+  const here = local.split("\n");
+  const there = server.split("\n");
+  const inLocal = new Map(commonLines(from, here));
+  const inServer = new Map(commonLines(from, there));
+  const merged: string[] = [];
+  let b = 0;
+  let l = 0;
+  let s = 0;
+  const stretch = (toBase: number, toLocal: number, toServer: number): void => {
+    const was = from.slice(b, toBase);
+    const mine = here.slice(l, toLocal);
+    const theirs = there.slice(s, toServer);
+    if (sameLines(mine, was)) {
+      merged.push(...theirs);
+    } else if (sameLines(theirs, was)) {
+      merged.push(...mine);
+    } else {
+      merged.push(...bothChanged(was, mine, theirs));
+    }
+  };
+
+  for (let at = 0; at < from.length; at++) {
+    const atLocal = inLocal.get(at);
+    const atServer = inServer.get(at);
+    // A line that all three have: what lies before it is settled first.
+    if (atLocal !== undefined && atServer !== undefined) {
+      stretch(at, atLocal, atServer);
+      merged.push(from[at]!);
+      b = at + 1;
+      l = atLocal + 1;
+      s = atServer + 1;
+    }
+  }
+
+  stretch(from.length, here.length, there.length);
+  return merged.join("\n");
+}
+
 // What was changed here (`local`) and what was changed there (`server`),
 // both from the same earlier state (`base`), as one. `undefined` is "not
 // there". Whatever only one side changed is taken from that side. Objects
 // are brought together field by field, lists of things with an identity
-// item by item, lists of plain values as sets. Where both changed the same
-// plain value, the server's stands: it was there first.
+// item by item, lists of plain values as sets, and a text of several lines
+// line by line (`mergeText`). Where both changed the same plain value
+// otherwise, the server's stands: it was there first.
 export function merge3(
   base: unknown,
   local: unknown,
@@ -180,6 +342,17 @@ export function merge3(
 
   if (same(server, base) || same(local, server)) {
     return local;
+  }
+
+  // A name of one line is one thing and cannot be two people's at once; a
+  // text of several lines can.
+  if (
+    typeof local === "string" &&
+    typeof server === "string" &&
+    (base === undefined || typeof base === "string") &&
+    [base ?? "", local, server].some((text) => text.includes("\n"))
+  ) {
+    return mergeText(base ?? "", local, server);
   }
 
   if (plain(local) && plain(server)) {
