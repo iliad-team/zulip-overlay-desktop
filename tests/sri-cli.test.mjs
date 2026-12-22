@@ -1162,7 +1162,15 @@ test("lists, a check of the day of the week, and the agent's own record", async 
   const log = await ok("log", "listed");
   assert.match(log, /What this agent changed in "Listed", from this machine:/v);
   assert.match(log, /UTC {2}Made the project "Listed"/v);
-  assert.match(log, /UTC {2}\[x\] \w{8} {2}One/v);
+  assert.match(
+    log,
+    /UTC {2}Ticked the next step \w{8} "One"\.\n {4}next step ticked: One/v,
+  );
+  assert.match(
+    log,
+    /UTC {2}Added 2 next steps to "Listed":\n {4}next step added: One\n {4}next step added: Two/v,
+  );
+  assert.match(log, /new: question "Answered\?"; working on it: Ada Park/v);
   assert.match(
     log,
     /UTC {2}Changed the question \w{8} "Open\?":\n {4}sent to: our swarm → Anthropic\n/v,
@@ -1343,6 +1351,62 @@ test("the service is reached at an address or at a socket", async (t) => {
   const plain = await ask("GET", "/text");
   assert.equal(plain.body, undefined);
   assert.equal(plain.text, "not json");
+});
+
+test("an HTTPS service is reached through the proxy the environment names", async (t) => {
+  // A proxy that lets the tunnel be made and then looks at what comes
+  // through it: the beginning of a TLS conversation, and nothing asked of
+  // the name service for a host that does not exist.
+  const seen = [];
+  const proxy = http.createServer();
+  proxy.on("connect", (request, socket) => {
+    seen.push([request.url, request.headers["proxy-authorization"]]);
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    socket.once("data", (first) => {
+      seen.push(first[0]);
+      socket.destroy();
+    });
+  });
+  await new Promise((resolve) => {
+    proxy.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => proxy.close());
+  const environ = {
+    HTTPS_PROXY: `http://agent:s%3Acret@127.0.0.1:${proxy.address().port}`,
+    NO_PROXY: "localhost,.internal.invalid",
+  };
+  await assert.rejects(
+    transport("https://service.invalid/overlay", environ)("GET", "/health"),
+    (error) => !/ENOTFOUND|EAI_AGAIN/v.test(String(error.message)),
+  );
+  assert.deepEqual(seen, [
+    [
+      "service.invalid:443",
+      `Basic ${Buffer.from("agent:s:cret").toString("base64")}`,
+    ],
+    0x16, // A TLS handshake record.
+  ]);
+  // A host the environment says to reach directly is not sent to the proxy.
+  await assert.rejects(
+    transport("https://box.internal.invalid", environ)("GET", "/health"),
+    /ENOTFOUND|EAI_AGAIN/v,
+  );
+  assert.equal(seen.length, 2);
+  // A proxy that refuses says so in words.
+  const refusing = http.createServer();
+  refusing.on("connect", (request, socket) => {
+    socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+  });
+  await new Promise((resolve) => {
+    refusing.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => refusing.close());
+  await assert.rejects(
+    transport("https://service.invalid", {
+      https_proxy: `http://127.0.0.1:${refusing.address().port}`,
+    })("GET", "/health"),
+    /the proxy \(127\.0\.0\.1:\d+\) refused the way to service\.invalid: 403/v,
+  );
 });
 
 test("the app and the agent work in one project at the same time", async (t) => {

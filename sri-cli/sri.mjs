@@ -149,9 +149,10 @@ export function transport(service, environ = process.env) {
         const proxy = proxyFor(url, environ);
         if (proxy) {
           const socket = await tunnel(proxy, url);
+          // Node takes a connection of one's own only where no agent is
+          // named at all; with `agent: false` it would connect directly.
           options.createConnection = () =>
             tls.connect({socket, servername: url.hostname});
-          options.agent = false;
         }
       }
     }
@@ -897,8 +898,8 @@ READ
                                    each step, line of the notes, question,
                                    answer and meeting, and who did it
   sri changes PROJECT --since N    everything changed after state N, yours too
-  sri log [PROJECT]                what you changed yourself, as you were told
-                                   at the time: for your report to the person
+  sri log [PROJECT]                what you changed yourself, old and new: for
+                                   your report to the person
   sri people [PART OF A NAME]      people of the organization
 
 CHANGE
@@ -1789,11 +1790,31 @@ export async function run(argv, world = {}) {
           const held = is ?? was;
           const what =
             one.kind === "question"
-              ? `question ${brief(held.text)}${held.detail ? `, statement ${brief(held.detail, 200)}` : ""}`
+              ? `question ${brief(held.text)}${held.askedBy ? `; asked by ${held.askedBy}` : ""}${held.askedOn ? `; asked on ${held.askedOn}` : ""}${(held.people ?? []).length > 0 ? `; working on it: ${held.people.join(", ")}` : ""}${(held.threads ?? []).map((thread) => `; thread ${thread}`).join("")}${held.detail ? `; statement ${brief(held.detail, 300)}` : ""}`
               : one.kind === "answer"
                 ? `answer${held.title ? ` ${brief(held.title)}` : ""} to ${brief(labelOf("question", held.questionId), 60)}: ${brief(held.text, 300)}${held.summary ? `; key points ${brief(held.summary, 200)}` : ""}${held.verdict ? `; verdict ${verdicts[held.verdict]}` : ""}`
                 : one.kind === "plan"
-                  ? `meeting ${brief(held.title)}, ${meetingWhen(held)}, with ${(held.people ?? []).map((each) => whoSaid(each.who) + (each.role ? ` (${each.role})` : "")).join(", ") || "nobody"}${(held.guests ?? []).length > 0 ? `, guests ${held.guests.join(", ")}` : ""}${(held.items ?? []).map((item) => `; on ${brief(labelOf("question", item.questionId), 50)}${item.goal ? `, goal ${brief(item.goal)}` : ""}${item.owner ? `, owner ${whoSaid(item.owner)}` : ""}`).join("")}`
+                  ? `meeting ${brief(held.title)}, ${meetingWhen(held)}, with ${(held.people ?? []).map((each) => whoSaid(each.who) + (each.role ? ` (${each.role})` : "")).join(", ") || "nobody"}${(held.guests ?? []).length > 0 ? `, guests ${held.guests.join(", ")}` : ""}${(
+                      held.items ?? []
+                    )
+                      .map(
+                        (item) =>
+                          `; on ${brief(labelOf("question", item.questionId), 80)}${[
+                            ["goal", item.goal],
+                            ["owner", item.owner ? whoSaid(item.owner) : ""],
+                            ["success", item.success],
+                            ["to try", item.toTry],
+                            ["tried already", item.tried],
+                            ["outcome", item.outcome],
+                          ]
+                            .filter(([, value]) => value)
+                            .map(
+                              ([label, value]) =>
+                                `, ${label} ${brief(value, 200)}`,
+                            )
+                            .join("")}`,
+                      )
+                      .join("")}`
                   : one.kind === "project"
                     ? `project ${brief(held.title)}`
                     : `${one.kind} ${one.id}`;
@@ -3017,10 +3038,15 @@ export async function run(argv, world = {}) {
           throw new Fail("A project can have at most 1000 next steps.");
         }
       });
-      for (const step of added) {
+      if (added.length === 1) {
         say(
-          `Added the next step ${short(step.id)} ${quote(step.text)} to ${quote(one.title)}.`,
+          `Added the next step ${short(added[0].id)} ${quote(added[0].text)} to ${quote(one.title)}.`,
         );
+      } else {
+        say(`Added ${added.length} next steps to ${quote(one.title)}:`);
+        for (const step of added) {
+          say(`  ${short(step.id)}  ${step.text}`);
+        }
       }
 
       if (done.raced) {
@@ -3957,9 +3983,7 @@ export async function run(argv, world = {}) {
 
       for (const each of found) {
         say(
-          verb === "rm"
-            ? `Removed the next step ${short(each.id)} ${quote(each.label)}.`
-            : `[${verb === "done" ? "x" : " "}] ${short(each.id)}  ${each.label}`,
+          `${verb === "rm" ? "Removed" : verb === "done" ? "Ticked" : "Unticked"} the next step ${short(each.id)} ${quote(each.label)}.`,
         );
         changed.push({id: each.id, text: each.label});
         if (verb === "rm") {
