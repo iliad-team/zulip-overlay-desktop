@@ -800,8 +800,13 @@ meets. None of them has a switch.
   a minute, or at once with "Bring up to date". A project someone was put
   in arrives by itself. Changes made at the same time are brought
   together: two people's next steps are both kept, two fields of the same
-  meeting too; where both changed the very same words, those that reached
-  the service first stand. Only an owner puts people in or takes them out;
+  meeting too. A text of several lines (the notes, a question's statement,
+  an answer) that two changed at once is brought together line by line,
+  and where both changed the same lines both versions are kept, one after
+  the other; where both changed the same name or other single line, the
+  one that reached the service first stands. Notes that are being typed
+  into take in what someone else added meanwhile, around what is typed.
+  Only an owner puts people in or takes them out;
   anyone takes themselves out, and deleting a shared project here does
   that, leaving it to the others.
 - **Where:** Desktop app, SRI side: a line under a project's name, a mark
@@ -835,14 +840,20 @@ meets. None of them has a switch.
   to date and the project's page says so; what is changed meanwhile is
   kept and sent later. It does not look at the overlay's switches. The
   page is not drawn afresh under a box that is being typed into; what
-  arrived shows when the box is left. S10's calendar event stays in the
+  arrived shows when the box is left. The notes box is the exception: it
+  is not drawn afresh either, but what the others changed in the notes is
+  put into it at once (`reconcileNotes`), since it would otherwise save
+  its own older text over theirs. A form that is open (a question being
+  edited) still saves what it shows over what arrived meanwhile. S13 is
+  another way the same projects are changed. S10's calendar event stays in the
   calendar of whoever put it there, and only their app changes or cancels
   it. S4: an artifact filed under a shared project is still only on its
   computer. S3: meetings with transcripts are not shared by this.
 - **Code:** `app/common/sri-share.ts` (what is shared, `merge3`,
-  `applyDocs`); `app/main/sri-share.ts` (what was last seen, bringing
-  together); `app/main/sri.ts`, `sri-share`; `app/renderer/js/pages/sri.ts`
-  (`syncShared`, `shareProject`, `shareMember`);
+  `mergeText`, `applyDocs`); `app/main/sri-share.ts` (what was last seen,
+  bringing together); `app/main/sri.ts`, `sri-share`;
+  `app/renderer/js/pages/sri.ts` (`syncShared`, `shareProject`,
+  `shareMember`, `reconcileNotes`);
   `app/renderer/js/pages/sri-zulip.ts` (`zulipService`). The service's side
   is in the service's own repository.
 - **Checked by:** `tests/sri-share.test.mjs` and `tests/sri-ui.test.mjs`,
@@ -889,6 +900,68 @@ meets. None of them has a switch.
   that a library from before goes to the signed-in account; signing out
   and in as another was not tried by hand.
 - **Since:** Not released.
+
+### S13 · An agent in a person's shared projects (`sri-cli`)
+
+- **Does:** A person lets an agent (a Claude with a shell, such as a
+  Claude Code session, anywhere) read and change their shared projects
+  for them, with the command-line tool `sri-cli/sri.mjs`: projects with
+  their notes and next steps, questions, answers, planned meetings and
+  who is in a project. The agent signs in by giving the person one
+  sentence, which says what it allows and what the agent calls itself;
+  the person sends it to the overlay's bot in Zulip as a direct message.
+  What the agent changes shows in the app of everyone in the project like
+  any other change, and what they change the agent sees at its next
+  command. The agent cannot delete a project, cannot put a meeting in
+  Google Calendar or change its event there (the tool says when a changed
+  meeting is in someone's calendar and who has to update the invitation),
+  and reaches nothing of the person's on the service but projects.
+  `sri agents` lists the agents signed in as the person and ends a
+  sign-in.
+- **Where:** Not in the app or the extension: a file of this repository
+  that is fetched and run with Node wherever the agent runs.
+  `sri-cli/README.md` is what a person gives their agent; `sri help` is
+  the manual.
+- **Switch:** Nothing happens until a person sends the sentence. A
+  sign-in ends after 90 days, with `sri logout`, or when the person or
+  any agent of theirs revokes it (`sri agents revoke`). The app has no
+  page for this yet.
+- **Data:** Reads and writes, on the overlay service, the same documents
+  as S11 for the projects the person is in, and asks it for the names of
+  the organization's people (`/people`). On the agent's machine it keeps
+  its sign-in (the service's address, a token, the person's Zulip number,
+  its own name) and, for each project, the number of the state and a
+  digest of the notes it last read, in `~/.config/sri-cli/session.json`,
+  readable by that account only. The service records which agent made a
+  document's last change (`updated_via`) and when each agent last asked
+  anything. The sentence the person sent stays in their Zulip direct
+  messages with the bot. Nothing is sent anywhere else.
+- **Meets:** S11: it is a second writer of the same documents, so it
+  writes them in the app's forms (`app/common/sri-share.ts`,
+  `app/common/sri.ts`) and checks them before sending, because the app
+  leaves out a document it cannot read; when a form changes in the app it
+  has to change in the tool, and `tests/sri-cli.test.mjs` says whether
+  they agree. Every change is made on the document as the service has it
+  and sent from its version, so the tool and an app at work in the same
+  project write over nothing of each other's; only `sri notes set`
+  replaces a whole text, and it refuses when the notes changed since the
+  agent read them. S10: a meeting the tool plans is not in any calendar
+  until someone presses the button in the app, and one that is there is
+  not removed by the tool. S9: people are named by Zulip number and name,
+  as the app does. S3, S4, S6: meetings with a transcript, files, events
+  and the sprint are on the person's computer only and are out of its
+  reach. It needs a version of the overlay service with agents (its
+  `/health` says `"agents": true`); against one without, it says so.
+- **Code:** `sri-cli/sri.mjs`, one file without dependencies;
+  `sri-cli/README.md`. The service's side (the sign-in, the mark, what an
+  agent's token may do) is in the service's own repository.
+- **Checked by:** `tests/sri-cli.test.mjs`, run by the pull-request
+  checks: against the stand-in for the service, reading the result back
+  with the app's own code, and beside a library kept up to date as the
+  window does. Tried by hand against the service's test copy, with the app
+  open on the same project, and by Claudes that knew only the README.
+- **Since:** Not released. Needs a version of the overlay service that
+  lets agents sign in.
 
 ## The browser extension
 

@@ -596,14 +596,22 @@ it is kept).
     which brings each document together with what the library holds,
     measured against what the service had before (`share.json` beside the
     library keeps that): `merge3` takes whatever only one side changed,
-    field by field, list items by their identity, plain lists as sets;
-    where both changed the same value, the service's stands. What then
+    field by field, list items by their identity, plain lists as sets, and
+    a text of several lines line by line (`mergeText`: where both changed
+    the same lines, both are kept, the service's first); where both
+    changed the same single-line value, the service's stands. What then
     differs here is sent, each document from the version it was changed
     from; one the service refuses because someone was first comes back, is
     brought together the same way and is sent again. This runs when SRI is
     opened, a moment after any change, every quarter of a minute while SRI
     is looked at, and from "Bring up to date". The page is not drawn
-    afresh under a box that is being typed into (`redrawWhenIdle`).
+    afresh under a box that is being typed into (`redrawWhenIdle`). The
+    notes box holds the notes as they were when it was opened plus what
+    was typed, so what someone else changed in the notes meanwhile is put
+    into the box as soon as it arrives and before the box is saved
+    (`reconcileNotes`, against `notesSeen`, the library's notes the box
+    was last in line with); otherwise saving the box would take their
+    change out again.
   - **The service is asked through the Zulip page** (`zulipService` in
     `sri-zulip.ts`): with the token the overlay's script holds there and
     through the relay it uses. So nothing is brought up to date without a
@@ -619,6 +627,47 @@ it is kept).
     with `OVERLAY_DEV_AUTH=1` and start two copies of the app with
     `ZULIP_OVERLAY_SERVICE` set to it, each with its own
     `--user-data-dir` and signed in to Zulip as a different account.
+- **An agent in shared projects** (`sri-cli/`, feature S13). `sri.mjs` is
+  a command-line tool for an agent that works for a person without being
+  at their computer; `sri-cli/README.md` is what the person gives the
+  agent, and `node sri-cli/sri.mjs help` is its manual. It is one file
+  with no dependencies, so that it can be fetched and run anywhere with
+  Node 18, and it is not part of the app's build.
+  - **It is a second writer of the shared documents.** It writes the
+    kinds of `sharedDocs` in the forms of `app/common/sri.ts`, with its
+    own copy of the limits (`text`, `dayOf`, `zoneOf` and so on), and
+    checks before it sends, because `applyDocs` leaves out what it cannot
+    read and the agent would never learn of it. A change to a form in the
+    app has to be made there too. `tests/sri-cli.test.mjs` runs the tool,
+    reads the result with `applyDocs` and the library's schema, and
+    checks that `sharedDocs` would send back exactly what the tool wrote
+    (so the app does not rewrite the tool's documents, which would also
+    take the agent's mark off them).
+  - **Changes** (`commit`): a command reads the project, makes its change
+    on the document as it stands, and sends it from that version. If the
+    service refuses because someone was first, the project is read again
+    and the change made again, up to six times. A change to one document
+    may be anything; one that touches several (removing a question takes
+    its answers and its place on meetings) must come out the same when
+    made twice. `sri notes set` alone replaces a whole text, so it
+    compares the notes with a digest of what the agent last read
+    (`seen` in its session file) and refuses when they differ.
+  - **Signing in** is the service's code-by-direct-message, with the
+    person sending the code, which for an agent is a sentence of consent
+    (the service's `SPEC.md`, "Agents"). The token is kept in
+    `~/.config/sri-cli/session.json` (`SRI_HOME`), mode 600. The tool
+    talks HTTPS through `HTTPS_PROXY` where one is set, since that is how
+    a sandboxed agent reaches anything, and plain HTTP to a
+    `unix:/path/to/socket` address, which the tests and a session on the
+    service's own machine use.
+  - **What it cannot do**, and says so: delete a project (the service
+    refuses an agent that); put a meeting in Google Calendar or change
+    its event there; anything with files, events, the sprint or meetings
+    with a transcript, which are not shared.
+  - To try it: `OVERLAY_DEV_AUTH=1 ... uv run python overlay_service.py`
+    in the service's repository, a token from `POST /dev/login` with
+    `{"user_id": N, "agent": "name"}`, and
+    `SRI_SERVICE=http://127.0.0.1:<port> SRI_TOKEN=<token> node sri-cli/sri.mjs projects`.
 - **One-line boxes keep what is typed into them** (a next step, a question,
   a name): the page is drawn afresh for many reasons, such as a click into
   the notes, notes being saved, or coming back from the Zulip side, and

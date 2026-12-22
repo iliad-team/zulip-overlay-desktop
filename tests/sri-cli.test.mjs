@@ -285,7 +285,8 @@ test("everything the tool writes is something the app reads", async (t) => {
     "sent to our swarm",
     "Yes, up to permutation and sign.",
     "verdict: solved according to the spirit",
-    "2026-12-24 16:00 Europe/Amsterdam, 45 min",
+    "Thu 2026-12-24 16:00 Europe/Amsterdam (15:00 UTC), 45 min",
+    "asked by Ada Park; asked on 2026-12-01",
     "Noor Haddad (Lead)",
     "Owner: Sam Okafor",
     "Outcome: Agreed: unique.",
@@ -294,16 +295,50 @@ test("everything the tool writes is something the app reads", async (t) => {
     assert.ok(shown.includes(words), `${words}\n---\n${shown}`);
   }
 
-  // Taking a question away takes its answers and its place on meetings.
+  // Taking a question away takes its answers and its place on meetings,
+  // says what it was in words, and can be undone.
   const removed = await ok("question", "rm", "unique");
-  assert.match(removed, /with 1 answer/);
-  assert.match(removed, /"Yes, up to permutation and sign\."/);
+  assert.match(removed, /with 1 answer and its place on 1 meeting/v);
+  assert.match(removed, /Yes, up to permutation and sign\./v);
+  assert.match(removed, /To put it back: sri restore \w{8}/v);
   const after = asTheAppReadsIt(service, 11, id).library;
   assert.equal(after.questions.length, 1);
   assert.equal(after.answers.length, 0);
   assert.deepEqual(
     after.plans[0].items.map((item) => item.questionId),
     [second.id],
+  );
+  assert.match(await ok("restore"), /question "Is the basis unique\?"/v);
+  assert.match(
+    await ok("restore", question.id.slice(0, 8)),
+    /Put back the question/v,
+  );
+  const back2 = asTheAppReadsIt(service, 11, id).library;
+  assert.equal(back2.questions.length, 2);
+  assert.equal(back2.answers[0].verdict, "solved");
+  assert.deepEqual(
+    back2.plans[0].items.map((item) => [item.questionId, item.outcome]),
+    [
+      [second.id, ""],
+      [question.id, "Agreed: unique."],
+    ],
+  );
+  assert.match(await ok("restore"), /Nothing was removed/v);
+  // The same for an answer and a next step.
+  await ok("answer", "rm", answer.id);
+  await ok("restore", answer.id);
+  await ok("step", "rm", "write it up");
+  await ok("restore", "write it up");
+  assert.equal(asTheAppReadsIt(service, 11, id).library.answers.length, 1);
+  assert.deepEqual(
+    asTheAppReadsIt(service, 11, id).library.projects[0].tasks.map((step) => [
+      step.text,
+      step.done,
+    ]),
+    [
+      ["Ask Noor on Monday", false],
+      ["Write it up", true],
+    ],
   );
   // An agent cannot delete the project by taking its last person out.
   await ok("member", "rm", "probe", "Noor Haddad");
@@ -545,7 +580,7 @@ test("what is typed wrong is said so that it can be typed right", async (t) => {
   t.after(async () => fs.rm(file, {force: true}));
   await ok("question", "set", "first", "--detail-file", file);
   const shown = await json("question", "show", "first");
-  assert.equal(shown.detail, 'With "quotes"\nand lines.\n');
+  assert.equal(shown.detail, 'With "quotes"\nand lines.');
   await fails(
     ["question", "set", "first", "--detail-file", "/nonexistent/x"],
     /Cannot read/,
@@ -611,44 +646,307 @@ test("a meeting that is in the calendar says so, and is not removed", async (t) 
   assert.equal(library.plans[0].time, "16:00");
 });
 
-test("what changed since the agent last looked, and by whom", async (t) => {
+test("what the others changed since the agent last asked, thing by thing", async (t) => {
   const {service, ok, json} = await agent(t);
   const {id} = await json("project", "new", "Watched");
-  await ok("question", "add", "watched", "Mine?");
-  await ok("show", "watched");
-  assert.match(await ok("changes", "watched"), /Nothing changed/);
-  service.request(11, "POST", `/projects/${id}/docs`, {
-    changes: [
-      {kind: "question", id: "q-by-hand", base: 0, body: {text: "Theirs?"}},
+  await ok("notes", "append", "watched", "--text", "Start.\nMiddle.");
+  await ok("step", "add", "watched", "Mine", "Also mine");
+  const mine = await json("question", "add", "watched", "Mine?");
+  const meeting = await json(
+    "meeting",
+    "add",
+    "watched",
+    "Sync",
+    "--date",
+    "2026-12-29",
+    "--time",
+    "17:00",
+    "--zone",
+    "Europe/Amsterdam",
+    "--question",
+    "mine",
+  );
+  // Nothing of its own work is news to it.
+  assert.match(await ok("changes", "watched"), /Nobody else changed anything/v);
+
+  // The person works in the app: on the project's own document...
+  const theirs = (kind, doc, change, via = "") => {
+    const now = service
+      .request(11, "GET", `/projects/${id}`)
+      .body.docs.find((one) => one.kind === kind && one.id === doc);
+    service.request(
+      11,
+      "POST",
+      `/projects/${id}/docs`,
+      {
+        changes: [
+          {
+            kind,
+            id: doc,
+            base: now?.version ?? 0,
+            body: change(structuredClone(now?.body)),
+          },
+        ],
+      },
+      via,
+    );
+  };
+
+  theirs("project", id, (body) => ({
+    ...body,
+    notes: "Start.\nMiddle, reworded.\nTyped in the app.",
+    tasks: [
+      {...body.tasks[0], done: true},
+      {...body.tasks[1], text: "Also mine, reworded"},
+      {id: "99999999-9999-4999-8999-999999999999", text: "Theirs", done: false},
     ],
-  });
-  service.request(
-    11,
-    "POST",
-    `/projects/${id}/docs`,
-    {
-      changes: [
-        {kind: "question", id: "q-other", base: 0, body: {text: "Other?"}},
-      ],
-    },
+  }));
+  // ...and the agent on the same document, after them.
+  await ok("step", "add", "watched", "Mine again");
+  await ok("notes", "append", "watched", "--text", "The agent's line.");
+  theirs("question", "11111111-1111-4111-8111-111111111111", () => ({
+    text: "Theirs?",
+    detail: "",
+    createdAt: new Date().toISOString(),
+  }));
+  theirs(
+    "question",
+    mine.id,
+    (body) => ({...body, sentTo: "anthropic"}),
     "Another agent",
   );
-  await ok("step", "add", "watched", "A step");
+  theirs("plan", meeting.id, (body) => ({
+    ...body,
+    time: "18:30",
+    held: true,
+    items: [
+      {...body.items[0], goal: "Decide", owner: {z: 12, n: "Noor Haddad"}},
+    ],
+  }));
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+
   const changed = await ok("changes", "watched");
+  for (const words of [
+    // Their part of a document the agent changed after them.
+    "- The project itself (by someone else; you changed it too, after them, so the service names you):",
+    "    next step ticked: Mine",
+    '    next step reworded: "Also mine" → "Also mine, reworded"',
+    "    next step added: Theirs",
+    "    notes - Middle.",
+    "    notes + Middle, reworded.",
+    "    notes + Typed in the app.",
+    '- New: question 11111111 "Theirs?" (by Ada Park, in the app, ',
+    `- Question ${mine.id.slice(0, 8)} "Mine?" (by Ada Park's agent "Another agent", `,
+    "    sent to: nobody → Anthropic",
+    `- Meeting ${meeting.id.slice(0, 8)} "Sync" (by Ada Park, in the app, `,
+    "    when: Tue 2026-12-29 17:00 Europe/Amsterdam (16:00 UTC), 60 min → Tue 2026-12-29 18:30 Europe/Amsterdam (17:30 UTC), 60 min",
+    "    held: no → yes",
+    '    on "Mine?", goal: "" → "Decide"',
+    '    on "Mine?", owner: nobody → Noor Haddad',
+    "- Noor Haddad was put in the project, as member",
+    "Your own changes are never listed here.",
+  ]) {
+    assert.ok(changed.includes(words), `${words}\n---\n${changed}`);
+  }
+
+  // Its own step and its own line are not among them.
+  assert.doesNotMatch(changed, /Mine again|The agent's line/v);
+  // Asked again, there is nothing new; and a removal is news.
+  assert.match(await ok("changes", "watched"), /Nobody else changed anything/v);
+  theirs("question", "11111111-1111-4111-8111-111111111111", () => null);
   assert.match(
-    changed,
-    /question q-by-han "Theirs\?"; by Ada Park, in the app/,
+    await ok("changes", "watched"),
+    /- Removed: question 11111111 "Theirs\?" \(by Ada Park, in the app/v,
   );
-  assert.match(changed, /"Other\?"; by Ada Park's agent "Another agent"/);
+  // Everything after a state, its own too, by who was last.
+  const all = await ok("changes", "watched", "--since", "0");
+  assert.match(all, /the project itself; by you \(this agent\)/v);
+  assert.match(all, /"Mine\?"; by Ada Park's agent "Another agent"/v);
+  assert.match(all, /removed: question 11111111/v);
+  // Looking at the project does not use up the news.
+  theirs("project", id, (body) => ({...body, title: "Watched, renamed"}));
+  await ok("show", "watched");
   assert.match(
-    changed,
-    /the project itself \(name, description, notes, next steps\); by you/,
+    await ok("changes", "watched"),
+    /name: "Watched" → "Watched, renamed"/v,
   );
-  assert.match(await ok("changes", "watched"), /Nothing changed/);
+});
+
+test("a change says what it changed, and a meeting's day says which day of the week", async (t) => {
+  const {ok, json, sri, world} = await agent(t);
+  await json("project", "new", "Said back", "--description", "One line.");
+  const set = await ok(
+    "project",
+    "set",
+    "said back",
+    "--description",
+    "One line. And more.",
+  );
+  assert.match(set, /description: "One line\." → "One line\. And more\."/v);
+  await ok(
+    "question",
+    "add",
+    "said back",
+    "First?",
+    "--person",
+    "me",
+    "--asked-by",
+    "me",
+  );
+  const question = await json("question", "show", "first");
+  assert.deepEqual(
+    [question.people, question.askedBy],
+    [["Ada Park"], "Ada Park"],
+  );
+  const changed = await ok(
+    "question",
+    "set",
+    "first",
+    "--sent-to",
+    "anthropic",
+    "--person",
+    "me",
+    "--person",
+    "Dan",
+  );
+  assert.match(changed, /working on it, added: Dan/v);
+  assert.match(changed, /sent to: nobody → Anthropic/v);
+  assert.doesNotMatch(changed, /added: Ada Park/v);
+  // "Tuesday the 30th" is a Wednesday: the answer shows it.
+  const planned = await ok(
+    "meeting",
+    "add",
+    "said back",
+    "Session",
+    "--date",
+    "2026-12-30",
+    "--time",
+    "16:00",
+    "--zone",
+    "Europe/Amsterdam",
+    "--question",
+    "first",
+    "--guest",
+    "mira@example.org",
+  );
+  assert.match(
+    planned,
+    /Wed 2026-12-30 16:00 Europe\/Amsterdam \(15:00 UTC\), 60 min/v,
+  );
+  assert.match(planned, /nobody has been invited or told, the guest neither/v);
+  const moved = await ok(
+    "meeting",
+    "set",
+    "session",
+    "--date",
+    "2026-12-31",
+    "--time",
+    "22:00",
+    "--zone",
+    "America/Los_Angeles",
+  );
+  assert.match(
+    moved,
+    /when: Wed 2026-12-30 16:00 Europe\/Amsterdam \(15:00 UTC\), 60 min → Thu 2026-12-31 22:00 America\/Los_Angeles \(Fri 2027-01-01 06:00 UTC\), 60 min/v,
+  );
+  world.now = () => new Date("2026-12-22T12:00:00Z");
+  assert.match(
+    await ok("meeting", "set", "session", "--held", "yes"),
+    /marked as held, but its day, Thu 2026-12-31, is still to come/v,
+  );
+  world.now = undefined;
+  assert.match(
+    await ok(
+      "meeting",
+      "question",
+      "session",
+      "first",
+      "--goal",
+      "Decide",
+      "--owner",
+      "me",
+    ),
+    /on "First\?", goal: "" → "Decide"\n {2}on "First\?", owner: nobody → Ada Park/v,
+  );
+  // The projects are listed with what they are about, and a project says
+  // when it was last changed and by whom.
+  assert.match(
+    await ok("projects"),
+    /Said back {2}\(.*\)\n {10}One line\. And more\./v,
+  );
+  assert.match(
+    await ok("show", "said back"),
+    /Last changed \d+ seconds ago, by you\./v,
+  );
+
+  // Notes: a line is put where it belongs, and a file's last line break
+  // is not part of the text.
+  await ok(
+    "notes",
+    "append",
+    "said back",
+    "--text",
+    "Reading\n- First paper\n- Third paper\n\nDecisions\n- One",
+  );
+  const file = path.join(os.tmpdir(), `sri-cli-insert-${process.pid}.txt`);
+  await fs.writeFile(file, "- Second paper\n");
+  t.after(async () => fs.rm(file, {force: true}));
+  await ok(
+    "notes",
+    "insert",
+    "said back",
+    "--after",
+    "First paper",
+    "--text-file",
+    file,
+  );
+  await ok(
+    "notes",
+    "insert",
+    "said back",
+    "--before",
+    "Decisions",
+    "--text",
+    "Open\n- Nothing\n",
+  );
+  await ok(
+    "notes",
+    "insert",
+    "said back",
+    "--after",
+    "- One",
+    "--text",
+    "- Two",
+  );
   assert.equal(
-    (await json("changes", "watched", "--since", "0")).changes.length,
-    4,
+    await ok("notes", "show", "said back"),
+    "Reading\n- First paper\n- Second paper\n- Third paper\n\nOpen\n- Nothing\n\nDecisions\n- One\n- Two\n",
   );
+  const twice = await sri(
+    "notes",
+    "insert",
+    "said back",
+    "--after",
+    "paper",
+    "--text",
+    "x",
+  );
+  assert.match(twice.stderr, /in the notes 3 times/v);
+  const replaced = await ok(
+    "notes",
+    "replace",
+    "said back",
+    "--old",
+    "- Nothing\n",
+    "--new",
+    "",
+  );
+  assert.match(replaced, /notes - - Nothing/v);
+  // What "notes show" prints goes back in as it was.
+  const shown = await ok("notes", "show", "said back");
+  await fs.writeFile(file, shown);
+  await ok("notes", "set", "said back", "--text-file", file);
+  assert.equal(await ok("notes", "show", "said back"), shown);
 });
 
 test("signing in goes through the person, in two steps", async (t) => {
