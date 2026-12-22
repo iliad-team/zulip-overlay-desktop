@@ -509,6 +509,20 @@ test("the whole library is kept on the service for the person's agents, and what
       notes: "## Decisions\n- Ship it.",
       notesShared: true,
       approved: false,
+      censored: [
+        {
+          id: 1,
+          quote: "my salary",
+          category: "personal",
+          whole: false,
+          removed: true,
+        },
+      ],
+      approvable: true,
+      reason: "",
+      reviewer: "",
+      locked: false,
+      sriUrl: null,
       brief: {
         inShort: "Ship it.",
         decisions: [],

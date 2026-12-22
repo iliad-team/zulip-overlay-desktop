@@ -98,6 +98,7 @@ import {
   zulipPost,
   zulipScript,
   zulipService,
+  zulipToken,
 } from "./sri-zulip.ts";
 
 // Artifacts are "papers" inside the code and the library file, from when
@@ -279,6 +280,8 @@ export class SriWorkspace {
   private readonly agentLog: AgentsView["log"] = [];
   // The library's own place on the service was made, or found made.
   private spaceMade: string | undefined;
+  // The most bytes the service takes for a file; undefined if it keeps none.
+  private fileLimit: number | undefined;
   private syncing = false;
   private syncOwed = false;
   private syncTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1042,6 +1045,11 @@ export class SriWorkspace {
       this.shareable = z
         .object({projects: z.literal(true)})
         .safeParse(health.body).success;
+      // A service that keeps files says how large one may be.
+      const files = z
+        .object({files: z.number().int().positive()})
+        .safeParse(health.body);
+      this.fileLimit = files.success ? files.data.files : undefined;
     }
 
     if (!this.shareable) {
@@ -1102,6 +1110,7 @@ export class SriWorkspace {
       }
     }
 
+    await this.sendFiles();
     await this.answerAgents();
     return problem === ""
       ? `Up to date at ${new Date().toLocaleTimeString(undefined, {
@@ -1153,6 +1162,42 @@ export class SriWorkspace {
           });
         }
       }
+    }
+  }
+
+  // The sign-in to the overlay service, from the Zulip page.
+  private async serviceToken(): Promise<string | undefined> {
+    try {
+      const said = await this.hooks.inZulip(undefined, zulipScript(zulipToken));
+      return typeof said === "string" && said !== "" ? said : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // The files of the library go to its place on the service, a few at each
+  // bringing up to date, for the agents that see everything.
+  private async sendFiles(): Promise<void> {
+    if (
+      !this.library.agents.see ||
+      this.fileLimit === undefined ||
+      this.library.papers.length === 0
+    ) {
+      return;
+    }
+
+    const token = await this.serviceToken();
+    if (token === undefined) {
+      return;
+    }
+
+    const done = await ipcRenderer.invoke(
+      "sri-files-mirror",
+      token,
+      this.fileLimit,
+    );
+    if (done.sent > 0 && done.left > 0) {
+      this.syncOwed = true;
     }
   }
 
@@ -1272,9 +1317,101 @@ export class SriWorkspace {
         return went(gone);
       }
 
+      // A file an agent put in the library's place on the service becomes
+      // an artifact, or an answer's file.
+      case "add-artifact": {
+        const args = z
+          .object({
+            upload: z.string().max(80),
+            fileName: z.string().min(1).max(200),
+            title: z.string().max(240).optional(),
+            description: z.string().max(5000).optional(),
+            tags: z.array(z.string().max(40)).max(30).optional(),
+            kind: z.enum(["own", "context"]).nullable().optional(),
+            project: z.uuid().nullable().optional(),
+            answer: z.uuid().optional(),
+          })
+          .safeParse(request.args);
+        if (!args.success) {
+          return refused(
+            'It needs "upload" (the id the file was put under) and "fileName".',
+          );
+        }
+
+        const about = args.data;
+        const answer = this.library.answers.find(
+          (one) => one.id === about.answer,
+        );
+        if (about.answer !== undefined && !answer) {
+          return went(false, "No such answer in this library.");
+        }
+
+        const token = await this.serviceToken();
+        if (token === undefined) {
+          return went(
+            false,
+            "The app is not signed in to the overlay service: open the organization in the Zulip tab.",
+          );
+        }
+
+        let paper: string;
+        try {
+          const added = await this.enqueue(async () =>
+            ipcRenderer.invoke("sri-file-add", token, {
+              upload: about.upload,
+              fileName: about.fileName,
+              projectId: answer ? null : (about.project ?? null),
+              ofAnswer: answer !== undefined,
+            }),
+          );
+          this.library = added.library;
+          paper = added.paper;
+        } catch (error) {
+          return went(false, reason(error));
+        }
+
+        const kept = this.library.papers.find((one) => one.id === paper)!;
+        this.notify("");
+        const ok = answer
+          ? await this.send({
+              type: "save-answer",
+              id: answer.id,
+              text: answer.text,
+              paperId: paper,
+              title: answer.title,
+              from: answer.from,
+              verdict: answer.verdict,
+              summary: answer.summary,
+            })
+          : await this.send({
+              type: "save-paper",
+              id: paper,
+              title:
+                about.title === undefined || about.title.trim() === ""
+                  ? kept.title
+                  : about.title,
+              tags: about.tags ?? [],
+              projectId: kept.projectId,
+              ...(about.kind !== undefined && {kind: about.kind}),
+              ...(about.description !== undefined && {
+                description: about.description,
+              }),
+            });
+        return ok
+          ? {
+              state: "done",
+              result: answer
+                ? `Attached to the answer as its file (${paper}).`
+                : `Added as an artifact (${paper}).`,
+            }
+          : went(false);
+      }
+
       // A meeting that was held: what kind it is, where it stands, its
-      // notes. Approving what a research meeting shares, and saving it
-      // elsewhere, are the person's own.
+      // notes, and the review of what a research meeting shares: which
+      // marked passages are taken out, the approval, and saving the
+      // approved notes to Drive or to the collection. An approval names
+      // the person and the agent that gave it for them.
       case "held": {
         const args = z
           .object({
@@ -1287,19 +1424,70 @@ export class SriWorkspace {
               "skipped",
               "retry",
               "notes",
+              "keep",
+              "remove",
+              "approve",
+              "drive",
+              "collection",
             ]),
             notes: z.string().max(200_000).optional(),
+            passage: z.number().int().nonnegative().optional(),
           })
           .safeParse(request.args);
         if (!args.success) {
           return refused(
-            'It needs "meeting" (an id) and "what": research, private, undecided, done, skipped, retry, or notes with "notes" (the text).',
+            'It needs "meeting" (an id) and "what": research, private, undecided, done, skipped, retry, notes with "notes" (the text), keep or remove with "passage" (its number), approve, drive, or collection.',
           );
         }
 
-        const {meeting, what, notes} = args.data;
+        const {meeting, what, notes, passage} = args.data;
+        let told: string | undefined;
         try {
-          if (what === "done" || what === "skipped") {
+          if (what === "keep" || what === "remove") {
+            if (passage === undefined) {
+              return refused('It needs "passage": the number of the passage.');
+            }
+
+            const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
+            await ipcRenderer.invoke(
+              "sri-meeting-censor",
+              meeting,
+              now.digest,
+              {
+                flag: passage,
+                removed: what === "remove",
+              },
+            );
+          } else if (what === "approve") {
+            const me = this.library.people.find(
+              (one) => one.id === this.library.me,
+            );
+            const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
+            const reviewer =
+              `${me?.name ?? "The person"}, through their agent ${request.by === "" ? "(unnamed)" : request.by}`.slice(
+                0,
+                120,
+              );
+            const after = await ipcRenderer.invoke(
+              "sri-meeting-approve",
+              meeting,
+              now.digest,
+              reviewer,
+            );
+            told = `Approved; the review is recorded as by ${after.reviewer}.`;
+          } else if (what === "drive" || what === "collection") {
+            const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
+            const after = await ipcRenderer.invoke(
+              "sri-meeting-publish",
+              meeting,
+              now.digest,
+              what === "drive" ? "drive" : "sri",
+            );
+            told =
+              what === "drive"
+                ? `Saved to Drive: ${after.driveUrl ?? "no link was given"}`
+                : `Added to the collection: ${after.sriUrl ?? "no link was given"}`;
+          } else if (what === "done" || what === "skipped") {
             await ipcRenderer.invoke("sri-meeting-status", meeting, what);
           } else if (what === "retry") {
             await ipcRenderer.invoke("sri-meeting-retry", meeting);
@@ -1327,7 +1515,9 @@ export class SriWorkspace {
         }
 
         void this.countMeetings();
-        return went(true, undefined);
+        return told === undefined
+          ? went(true, undefined)
+          : {state: "done", result: told};
       }
 
       // Anything else a person does in the library, as the page itself
@@ -1353,7 +1543,7 @@ export class SriWorkspace {
 
       default: {
         return refused(
-          `This app does not know the request "${request.do}". It knows: calendar, post-meeting, delete-project, held, act.`,
+          `This app does not know the request "${request.do}". It knows: calendar, post-meeting, delete-project, add-artifact, held, act.`,
         );
       }
     }

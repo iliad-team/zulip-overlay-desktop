@@ -29,18 +29,15 @@ days.
 - For everything else, open **Agents** in SRI and tick **Everything in my
   SRI, not only the projects I share**. Your app then keeps your whole SRI
   on Iliad's server for you and your agents alone: your other projects,
-  questions outside projects, events and the sprint, what is said about
-  each artifact (not its file), and the meetings kept on your computer
-  with their notes and what was said. Unticked, it is taken off again.
+  questions outside projects, events and the sprint, your artifacts and the files of answers with their files, and the meetings kept on your computer with their notes and what was said. Unticked, it is taken off again.
 - Tick **Let them act through this app** as well, and the agent can ask
   your app to do what only your computer can: put a meeting in Google
   Calendar and invite, update or cancel the invitation, post a meeting in
-  Zulip as you, delete a project, mark a held meeting or change its notes.
+  Zulip as you, delete a project, add or remove an artifact, mark a held meeting or change its notes, and review a research meeting's shared notes as you would: approve them and save them to Drive or the collection.
   The app does it while it is open and lists what was asked on that page.
 - The agent acts as you: in the app its changes look like yours. The service
   records which agent made a change, and `sri changes PROJECT` shows it.
-- What stays yours whatever you tick: approving and publishing a research
-  meeting's shared notes, the files themselves, and these switches. And the
+- What stays yours whatever you tick: these switches, and signing in to Google and Zulip. And the
   agent has no way to anything else of yours on the service (votes,
   reactions).
 - You can work in the app while it works: neither writes over the other.

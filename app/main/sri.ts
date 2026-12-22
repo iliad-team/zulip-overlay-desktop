@@ -16,7 +16,7 @@ import process from "node:process";
 
 import {z} from "zod";
 
-import {isOverlayUrl} from "../common/overlay-config.ts";
+import {isOverlayUrl, overlayServiceUrl} from "../common/overlay-config.ts";
 import {
   type HeldMeeting,
   agentRequestSchema,
@@ -119,6 +119,145 @@ export function registerSri(window: BrowserWindow): void {
           revs: share.revs(),
         };
       }
+    }
+  });
+  // The library's files, for the person's agents: kept with the library's
+  // own place on the service, each under its artifact's id. The window
+  // asks for this in every bringing up to date; a few files go at a time,
+  // so that a library full of papers does not hold everything else up.
+  const filesAt = (space: string): string =>
+    `${overlayServiceUrl}/projects/${space}/files`;
+  ipcMain.handle("sri-files-mirror", async (event, token, limit) => {
+    authorize(event);
+    const sign = z.string().min(1).max(400).parse(token);
+    const most = z.number().int().positive().parse(limit);
+    const library = store.read();
+    const {space, see} = library.agents;
+    const done = {sent: 0, left: 0, tooLarge: 0, problem: ""};
+    if (!see || space === null) {
+      return done;
+    }
+
+    const headers = {Authorization: `Bearer ${sign}`};
+    try {
+      const listed = await fetch(filesAt(space), {headers});
+      const there = z
+        .object({
+          files: z.array(
+            z.object({id: z.string(), size: z.number(), updated: z.number()}),
+          ),
+        })
+        .safeParse(listed.ok ? await listed.json() : undefined);
+      if (!there.success) {
+        return {...done, problem: `the service's files (${listed.status})`};
+      }
+
+      const kept = new Map(there.data.files.map((file) => [file.id, file]));
+      const wanting = library.papers.filter(
+        (paper) => kept.get(paper.id)?.size !== paper.size,
+      );
+      done.tooLarge = wanting.filter((paper) => paper.size > most).length;
+      const sending = wanting.filter((paper) => paper.size <= most);
+      let bytes = 0;
+      for (const paper of sending) {
+        if (done.sent >= 4 || bytes > 60_000_000) {
+          break;
+        }
+
+        // eslint-disable-next-line no-await-in-loop
+        const body = await fs.promises.readFile(store.paperPath(paper.id));
+        // eslint-disable-next-line no-await-in-loop
+        const put = await fetch(`${filesAt(space)}/${paper.id}`, {
+          method: "PUT",
+          headers: {...headers, "Content-Type": "application/octet-stream"},
+          body,
+        });
+        if (!put.ok) {
+          done.problem = `a file was not taken (${put.status})`;
+          break;
+        }
+
+        done.sent += 1;
+        bytes += body.length;
+      }
+
+      done.left = sending.length - done.sent;
+      // Taken away there: the file of an artifact that is gone here, and
+      // what an agent put there a day ago and never asked to have added.
+      const papers = new Set(library.papers.map((paper) => paper.id));
+      for (const [id, file] of kept) {
+        if (
+          !papers.has(id) &&
+          (!id.startsWith("upload-") ||
+            file.updated < Date.now() / 1000 - 86_400)
+        ) {
+          // eslint-disable-next-line no-await-in-loop
+          await fetch(`${filesAt(space)}/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            headers,
+          });
+        }
+      }
+    } catch (error) {
+      done.problem = error instanceof Error ? error.message : "not reached";
+    }
+
+    return done;
+  });
+  ipcMain.handle("sri-file-add", async (event, token, file) => {
+    authorize(event);
+    const sign = z.string().min(1).max(400).parse(token);
+    const asked = z
+      .object({
+        upload: z.string().regex(/^upload-[\w.:\-]{1,70}$/v),
+        fileName: z.string().min(1).max(200),
+        projectId: z.uuid().nullable(),
+        ofAnswer: z.boolean(),
+      })
+      .parse(file);
+    const {space} = store.read().agents;
+    if (space === null) {
+      throw new Error("The library has no place on the service.");
+    }
+
+    const headers = {Authorization: `Bearer ${sign}`};
+    const address = `${filesAt(space)}/${asked.upload}`;
+    const got = await fetch(address, {headers});
+    if (!got.ok) {
+      throw new Error(
+        got.status === 404
+          ? "The file is not on the service: it has to be put there first."
+          : `The file could not be fetched (${got.status}).`,
+      );
+    }
+
+    // Under its own name, in a folder of its own, for the copying in to
+    // name the artifact after it and to check what kind of file it is.
+    const folder = await fs.promises.mkdtemp(
+      path.join(app.getPath("temp"), "sri-agent-file-"),
+    );
+    try {
+      const name = path.basename(asked.fileName.replaceAll("\\", "/"));
+      const arrived = path.join(folder, name);
+      await fs.promises.writeFile(
+        arrived,
+        Buffer.from(await got.arrayBuffer()),
+      );
+      const before = new Set(store.read().papers.map((paper) => paper.id));
+      const library = await store.importFiles(
+        [arrived],
+        asked.projectId,
+        asked.ofAnswer,
+      );
+      const added = library.papers.find((paper) => !before.has(paper.id));
+      if (!added) {
+        throw new Error("The file was not added.");
+      }
+
+      await fetch(address, {method: "DELETE", headers}).catch(() => undefined);
+      return {library, paper: added.id};
+    } finally {
+      await fs.promises.rm(folder, {recursive: true, force: true});
     }
   });
   ipcMain.handle("sri-agent-requests", (event, answer) => {
@@ -384,6 +523,12 @@ export function registerSri(window: BrowserWindow): void {
             approved: notes.approved,
             brief: notes.brief,
             driveUrl: notes.driveUrl,
+            censored: notes.censored,
+            approvable: notes.approvable,
+            reason: notes.reason,
+            reviewer: notes.reviewer,
+            locked: notes.locked,
+            sriUrl: notes.sriUrl,
             transcript: said.original,
             transcriptShared: said.shared,
           };
@@ -396,6 +541,12 @@ export function registerSri(window: BrowserWindow): void {
             approved: false,
             brief: null,
             driveUrl: null,
+            censored: [],
+            approvable: false,
+            reason: "",
+            reviewer: "",
+            locked: false,
+            sriUrl: null,
             transcript: "",
             transcriptShared: null,
           };

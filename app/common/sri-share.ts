@@ -636,7 +636,10 @@ export function applyDocs(
 // - A "request" is an agent asking this app to do what only it can (see
 //   `agentRequestSchema`). The app answers by writing the outcome into it.
 //
-// Files are not there: an artifact is its name and what is said about it.
+// The files themselves (an artifact's, an answer's) are kept with that
+// project on the service, each under its artifact's id: the main process
+// sends them (`sri-files-mirror` in app/main/sri.ts). A document of kind
+// "paper" says what is said about one, and which answer it is the file of.
 
 // A meeting that was held, as an agent is given it.
 export type HeldMeeting = {
@@ -653,6 +656,22 @@ export type HeldMeeting = {
   approved: boolean;
   brief: unknown;
   driveUrl: string | null;
+  // Where a research meeting's shared notes stand: each passage marked in
+  // what was said (taken out, or kept after all), whether the notes can be
+  // approved and why not, who approved them, whether they were saved
+  // elsewhere (and so cannot change), and where in the collection.
+  censored: Array<{
+    id: number;
+    quote: string;
+    category: string;
+    whole: boolean;
+    removed: boolean;
+  }>;
+  approvable: boolean;
+  reason: string;
+  reviewer: string;
+  locked: boolean;
+  sriUrl: string | null;
   transcript: string;
   // What was said as it is shared, for a research meeting.
   transcriptShared: string | null;
@@ -714,7 +733,12 @@ export function spaceDocs(
   }
 
   for (const {id, openedAt: _, ...paper} of library.papers) {
-    docs.set(shareKey("paper", id), paper);
+    docs.set(shareKey("paper", id), {
+      ...paper,
+      // The answer it is the file of, for one that is an answer's.
+      answerId:
+        library.answers.find((answer) => answer.paperId === id)?.id ?? null,
+    });
   }
 
   for (const meeting of held) {

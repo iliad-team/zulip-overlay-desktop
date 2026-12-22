@@ -617,6 +617,28 @@ Object.defineProperties(globalThis, {
           };
         }
 
+        // The main process's part in files, stood in for: nothing is sent,
+        // and a file an agent put on the service is one written here.
+        case "sri-files-mirror": {
+          return {sent: 0, left: 0, tooLarge: 0, problem: ""};
+        }
+
+        case "sri-file-add": {
+          const [file] = rest;
+          const arrived = path.join(directory, file.fileName);
+          await fs.writeFile(arrived, "# From an agent\n");
+          const before = new Set(store.read().papers.map((one) => one.id));
+          const library = await store.importFiles(
+            [arrived],
+            file.projectId,
+            file.ofAnswer,
+          );
+          return {
+            library,
+            paper: library.papers.find((one) => !before.has(one.id)).id,
+          };
+        }
+
         case "sri-agent-requests": {
           if (argument !== undefined) {
             share.answer(argument.id, argument.request);
@@ -4855,6 +4877,7 @@ test("agents: who is signed in as you, what they see, and what the app does for 
             base: 0,
             body: {
               do: what,
+              by: "Claude Code on a laptop",
               args,
               state: "asked",
               askedAt: new Date().toISOString(),
@@ -4923,6 +4946,52 @@ test("agents: who is signed in as you, what they see, and what the app does for 
     text(".sri-main"),
     /calendar .*Claude Code on a laptop · .* · done: In Google Calendar/v,
   );
+  // A file an agent put on the service becomes an artifact, with what the
+  // agent said about it.
+  zulipSays = (script) =>
+    script.startsWith("(async function zulipToken") ? "a-token" : undefined;
+  t.after(() => {
+    zulipSays = () => undefined;
+  });
+  ask("r-file", "add-artifact", {
+    upload: "upload-1",
+    fileName: "From an agent.md",
+    title: "The agent's notes",
+    kind: "context",
+    tags: ["agent"],
+  });
+  // And the review of a research meeting's shared notes is done as asked:
+  // a passage kept, the approval under the person's name through the
+  // agent, and the saving.
+  const calls = meetingCalls.length;
+  ask("r-keep", "held", {meeting: meetingNotes.id, what: "keep", passage: 1});
+  ask("r-approve", "held", {meeting: meetingNotes.id, what: "approve"});
+  ask("r-drive", "held", {meeting: meetingNotes.id, what: "drive"});
+  await tick("agents-act", true);
+  t.assert.match(answered("r-file").result, /Added as an artifact/v);
+  const added = library().papers.find(
+    (one) => one.title === "The agent's notes",
+  );
+  t.assert.deepStrictEqual(
+    [added.kind, added.tags, added.ofAnswer],
+    ["context", ["agent"], false],
+  );
+  const reviewed = meetingCalls
+    .slice(calls)
+    .filter(([kind]) => kind !== "notes");
+  t.assert.deepStrictEqual(
+    reviewed.map(([kind, , , more]) => [kind, more]),
+    [
+      ["censor", {flag: 1, removed: false}],
+      ["approve", "Ada Park, through their agent Claude Code on a laptop"],
+      ["publish", "drive"],
+    ],
+  );
+  t.assert.strictEqual(
+    answered("r-approve").result,
+    "Approved; the review is recorded as by Ada Park, through their agent Claude Code on a laptop.",
+  );
+  t.assert.match(answered("r-drive").result, /^Saved to Drive: https:/v);
   // The calendar is undone, for the tests after this one.
   ask("r-cancel", "calendar", {meeting: plan.id, what: "cancel"});
   await tick("agents-act", true);

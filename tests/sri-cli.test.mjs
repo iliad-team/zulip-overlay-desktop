@@ -1596,6 +1596,27 @@ test("everything else in the person's SRI, and the app acting for the agent", as
       notes: "- Ship the sweep.",
       notesShared: false,
       approved: false,
+      censored: [
+        {
+          id: 1,
+          quote: "my salary is low",
+          category: "personal",
+          whole: false,
+          removed: true,
+        },
+        {
+          id: 2,
+          quote: "the reviewer was rude",
+          category: "third party",
+          whole: true,
+          removed: false,
+        },
+      ],
+      approvable: true,
+      reason: "",
+      reviewer: "",
+      locked: false,
+      sriUrl: null,
       brief: {
         inShort: "The sweep ships.",
         decisions: [{text: "Ship the sweep", from: 1}],
@@ -1758,8 +1779,28 @@ test("everything else in the person's SRI, and the app acting for the agent", as
   );
   assert.match(
     await fresh.ok("artifact", "show", "toy"),
-    /Its file is on the person's computer/v,
+    /Its file \(toy\.pdf, 1 kB\): sri artifact get 88888888/v,
   );
+  // Its file: not there until the app has sent it; then saved here, and
+  // not over a file that is there.
+  const early = await fresh.sri("artifact", "get", "toy");
+  assert.match(early.stderr, /is not on the service yet/v);
+  const pdf = Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 1, 2, 250, 251, 252]);
+  service.request(
+    11,
+    "PUT",
+    `/projects/${space}/files/88888888-8888-4888-8888-888888888888`,
+    pdf,
+  );
+  const out = path.join(directory, "fetched", "toy.pdf");
+  assert.match(
+    await fresh.ok("artifact", "get", "toy", "--out", out),
+    /Saved the file of "Toy models" to .*toy\.pdf \(10 bytes\)/v,
+  );
+  assert.deepEqual(await fs.readFile(out), pdf);
+  const again = await fresh.sri("artifact", "get", "toy", "--out", out);
+  assert.match(again.stderr, /is there already/v);
+  await fresh.ok("artifact", "get", "toy", "--out", out, "--force");
   // A meeting that was held: its brief, notes and what was said.
   assert.match(
     await fresh.ok("held", "list"),
@@ -1862,6 +1903,42 @@ test("everything else in the person's SRI, and the app acting for the agent", as
   const carryOut = () => {
     app();
     for (const {id, request} of share.requests()) {
+      if (request.do === "add-artifact") {
+        // As the app does: the file is taken into the library under an id
+        // of its own, sent back under that id, and the upload removed.
+        const {upload, fileName, title, kind, answer} = request.args;
+        const bytes = service.request(
+          11,
+          "GET",
+          `/projects/${space}/files/${upload}`,
+        ).bytes;
+        const id = crypto.randomUUID();
+        store.change((draft) => {
+          draft.papers.push({
+            id,
+            title: title ?? fileName,
+            fileName: `${id}${path.extname(fileName)}`,
+            size: bytes.length,
+            tags: [],
+            projectId: null,
+            createdAt: new Date().toISOString(),
+            openedAt: null,
+            kind: kind ?? null,
+            description: "",
+            ofAnswer: answer !== undefined,
+          });
+          if (answer !== undefined) {
+            draft.answers.find((one) => one.id === answer).paperId = id;
+          }
+        });
+        service.request(11, "PUT", `/projects/${space}/files/${id}`, bytes);
+        service.request(11, "DELETE", `/projects/${space}/files/${upload}`);
+      }
+
+      if (request.do === "act") {
+        store.act(request.args.action);
+      }
+
       if (request.do === "delete-project") {
         // As the app's Delete does for a project that is the person's alone.
         service.request(
@@ -1880,7 +1957,13 @@ test("everything else in the person's SRI, and the app acting for the agent", as
             ? "In Google Calendar. Google tells those invited."
             : request.do === "delete-project"
               ? "Project deleted."
-              : "Not this.",
+              : request.do === "add-artifact"
+                ? "Added as an artifact."
+                : request.do === "held"
+                  ? `The app did: ${request.args.what}${request.args.passage === undefined ? "" : ` ${request.args.passage}`}, asked by ${request.by}.`
+                  : request.do === "act"
+                    ? "Artifact removed."
+                    : "Not this.",
         doneAt: new Date().toISOString(),
       });
     }
@@ -1929,6 +2012,90 @@ test("everything else in the person's SRI, and the app acting for the agent", as
   // A request says which agent asked, and a meeting is not posted where
   // its project has no channel.
   assert.match(await open.ok("requests"), /\[asked by Claude in a test\]/v);
+  // A file of this machine becomes an artifact of the person's, and comes
+  // back as it went.
+  const notes = path.join(directory, "Sweep notes.md");
+  await fs.writeFile(notes, "# Sweep\n\nWidth 65k is dead by 11%.\n");
+  assert.match(
+    await open.ok(
+      "artifact",
+      "add",
+      notes,
+      "--title",
+      "Sweep notes",
+      "--kind",
+      "own",
+    ),
+    /Adding Sweep notes\.md \(35 bytes\) to the person's artifacts: done by the app\. Added as an artifact\./v,
+  );
+  assert.match(
+    await open.ok("artifacts"),
+    /Sweep notes {2}\(.*\.md; self-made; in no project\)/v,
+  );
+  const back = path.join(directory, "back.md");
+  await open.ok("artifact", "get", "sweep notes", "--out", back);
+  assert.equal(
+    await fs.readFile(back, "utf8"),
+    "# Sweep\n\nWidth 65k is dead by 11%.\n",
+  );
+  const exe = path.join(directory, "tool.exe");
+  await fs.writeFile(exe, "x");
+  const refusedKind = await open.sri("artifact", "add", exe);
+  assert.match(refusedKind.stderr, /SRI keeps documents, data and figures/v);
+  // Removed only when said twice, and its file is kept here first.
+  const unsureFile = await open.sri("artifact", "rm", "sweep notes");
+  assert.match(unsureFile.stderr, /say it again with --yes/v);
+  const gone = await open.ok("artifact", "rm", "sweep notes", "--yes");
+  const keptAt = /Its file is kept at (?<file>\S+)\./v.exec(gone).groups.file;
+  assert.equal(
+    await fs.readFile(keptAt, "utf8"),
+    "# Sweep\n\nWidth 65k is dead by 11%.\n",
+  );
+  assert.doesNotMatch(await open.ok("artifacts"), /Sweep notes/v);
+  // An answer's own file: attached, and fetched.
+  await open.ok("answer", "attach", "in no project", notes);
+  const answerFile = path.join(directory, "answer.md");
+  assert.match(
+    await open.ok("answer", "file", "in no project", "--out", answerFile),
+    /Saved the answer's file/v,
+  );
+  assert.equal((await fs.readFile(answerFile, "utf8")).length, 35);
+
+  // The review of a research meeting's shared notes: what is marked, and
+  // each step of it asked of the app in the agent's name.
+  const review = await open.ok("held", "show", "weekly");
+  assert.doesNotMatch(review, /Review of what is shared/v);
+  share.held = (
+    (before) => () =>
+      before().map((one) => ({...one, research: true}))
+  )(share.held);
+  app();
+  const underReview = await (
+    await agent(t, {service})
+  ).ok("held", "show", "weekly");
+  for (const words of [
+    "## Review of what is shared",
+    '  1. taken out [personal]: "my salary is low"',
+    '  2. kept (the whole turn) [third party]: "the reviewer was rude"',
+    "Not approved yet; it can be: sri held set MEETING --approve",
+  ]) {
+    assert.ok(underReview.includes(words), `${words}\n---\n${underReview}`);
+  }
+
+  assert.match(
+    await open.ok("held", "set", "weekly", "--remove", "2"),
+    /Taking out passage 2 of the held meeting "Weekly sync": done by the app\. The app did: remove 2, asked by Claude in a test\./v,
+  );
+  assert.match(
+    await open.ok("held", "set", "weekly", "--approve"),
+    /Approving the shared notes of the held meeting "Weekly sync": done by the app\. The app did: approve/v,
+  );
+  assert.match(
+    await open.ok("held", "set", "weekly", "--collection"),
+    /Adding the approved notes of "Weekly sync" to the collection: done by the app/v,
+  );
+  const two = await open.sri("held", "set", "weekly", "--approve", "--drive");
+  assert.match(two.stderr, /Say one thing/v);
   // Deleting a project is asked for twice over.
   const unsure = await open.sri("project", "delete", "mine alone");
   assert.match(unsure.stderr, /say it again with --yes/v);

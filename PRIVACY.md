@@ -100,11 +100,8 @@ things reach beyond your computer:
 - **Your whole SRI, if you say so.** The Agents page of SRI has a box "Everything in my SRI,
   not only the projects I share", unticked until you tick it. Ticked, your whole SRI is kept
   on the service for you and your agents and for nobody else: your other projects, questions,
-  events, what you wrote about each artifact, and the meetings kept on your computer with
-  their notes and transcripts, which hold what other people said. The server's
-  administrators can read it. Unticking the box takes it off the server. Files are never
-  sent. A second box, "Let them act through this app", lets an agent have your app send a
-  calendar invitation or post in Zulip as you; the page lists what was asked.
+  events, your artifacts and the files of answers with the files themselves (up to 50 MB each), and the meetings kept on your computer with their notes and transcripts, which hold what other people said. The server's
+  administrators can read it. Unticking the box takes it off the server. The files are kept beside the service's database and are not in its backups. A second box, "Let them act through this app", lets an agent have your app send a calendar invitation, post in Zulip as you, and approve a research meeting's shared notes and save them to your Google Drive or the SRI collection, as you could; an approval is recorded as yours through that agent, and the page lists what was asked.
 
 Apart from shared projects, and your whole SRI where you ticked that box, none of this goes
 to Iliad's servers. `features.md` in this repository says for each feature what it keeps and

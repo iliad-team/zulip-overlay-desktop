@@ -693,8 +693,7 @@ it is kept).
     (`agentRequestSchema`) is never changed by the bringing up to date
     itself: `SriShare.requests()` gives those not answered, the window
     carries each out (`carryOut`, with `planEvent`, `postPlan`,
-    `deleteProject`, the meetings' calls or `send`, so that an agent
-    meets what a person meets) and hands the answer to `SriShare.answer`,
+    `deleteProject`, the meetings' calls up to `sri-meeting-approve` and `sri-meeting-publish`, or `send`, so that an agent meets what a person meets; an approval's reviewer is the person's name with "through their agent" and the agent's) and hands the answer to `SriShare.answer`,
     which keeps it in `share.json` until the service has it. An answered
     request is taken off the service after two weeks. A request is done
     at least once: if the app stops between doing and answering, it does
@@ -707,10 +706,23 @@ restore`), which the app then receives like any project the person
     is refused in words. Unticking the first box leaves the place and the
     projects kept for agents alone (`setAgents`), which deletes them on
     the service.
+  - **Files.** The service keeps files with a project (`/health` says how
+    large one may be; `fileLimit` in the window). In every bringing up to
+    date the window hands the main process the sign-in it reads from the
+    Zulip page (`zulipToken`), and `sri-files-mirror` puts the library's
+    files with the library's place, each under its artifact's id, four at
+    a time, and takes away those whose artifact is gone. They go from the
+    main process and not through the Zulip page because of their size. A
+    `paper` document says which answer a file is the file of (`answerId`).
+    An agent adds a file by putting it there under an id that begins
+    `upload-` and asking for `add-artifact`; `sri-file-add` fetches it,
+    copies it into the library with `importFiles` (so the kinds of file
+    are the app's own) and removes the upload; one never asked for is
+    removed after a day.
   - **What it cannot do**, and says so: delete a project by itself (the
     service refuses an agent that; it asks the app); put a meeting in
-    Google Calendar by itself; approve or publish a research meeting's
-    shared notes, ever; anything with the files themselves. An answer's file is on the
+    Google Calendar by itself; anything that needs the app while the app
+    is closed; a file larger than the service takes. An answer's file is on the
     person's computer and goes when the answer is removed; restoring the
     answer does not bring the file back.
   - To try it: `OVERLAY_DEV_AUTH=1 ... uv run python overlay_service.py`

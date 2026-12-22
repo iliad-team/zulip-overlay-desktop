@@ -650,8 +650,8 @@ function agentsPanel(view: View): Html {
         Your whole SRI is then kept on Iliad's server (the overlay service) for
         you and your agents, and for nobody else: every project (one that only
         you are in is kept there without being shared with anyone), the
-        questions that are in no project, events and the sprint, what is said
-        about each artifact (not its file), and the meetings kept on this
+        questions that are in no project, events and the sprint, your artifacts
+        with their files and the files of answers, and the meetings kept on this
         computer with their notes and what was said in them. The server's
         administrators can read what is kept there. Switched off, all of it is
         taken off the server again.
@@ -681,10 +681,12 @@ function agentsPanel(view: View): Html {
         An agent can then ask this app to do what only it can: put a planned
         meeting in Google Calendar, update or cancel its invitation (Google
         mails the people invited), post a meeting as a thread in Zulip as you,
-        delete a project, and mark a meeting that was held as research or
-        private, as done or skipped, or change its notes. The app does it while
-        it is open and lists it below. Approving a research meeting's shared
-        notes and saving them elsewhere stay yours.
+        delete a project, add or remove an artifact, and for a meeting that was
+        held: mark it as research or private, as done or skipped, change its
+        notes, and review a research meeting's shared notes as you would: keep
+        or take out a marked passage, approve them, and save them to Drive or
+        the collection. An approval is recorded as yours through that agent. The
+        app does each while it is open and lists it below.
       </p>
     </section>
     <section class="sri-section">

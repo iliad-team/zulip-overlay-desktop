@@ -93,6 +93,25 @@ export type MainCall = {
   "sri-plan-event": (id: string, what: "send" | "cancel") => SriLibrary;
   "sri-google-sign-in": (what: "again" | "copy" | "cancel") => boolean;
   "sri-share": (step: ShareStepAsked) => ShareStepDone;
+  // Sends the library's files to its own place on the overlay service,
+  // those that are not there yet, a few at a time, and takes away those
+  // whose artifact is gone. `token` is the sign-in to the service, from the
+  // Zulip page; `limit` the most bytes the service takes for a file.
+  "sri-files-mirror": (
+    token: string,
+    limit: number,
+  ) => {sent: number; left: number; tooLarge: number; problem: string};
+  // Takes a file an agent put in that place into the library, as an
+  // artifact or as an answer's file. `paper` is the id it has there.
+  "sri-file-add": (
+    token: string,
+    file: {
+      upload: string;
+      fileName: string;
+      projectId: string | null;
+      ofAnswer: boolean;
+    },
+  ) => {library: SriLibrary; paper: string};
   // What agents asked of the app through the library's own place on the
   // service and it has not answered yet; and, with an answer, the answer
   // to one of them, which the next bringing up to date sends.

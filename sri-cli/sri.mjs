@@ -123,12 +123,20 @@ function tunnel(proxy, url) {
 // `service` is its address: https://…, http://… or unix:/path/to/socket.
 export function transport(service, environ = process.env) {
   return async (method, address, body, token) => {
-    const payload = body === undefined ? undefined : JSON.stringify(body);
+    // A file goes as its bytes; everything else as JSON.
+    const payload =
+      body === undefined
+        ? undefined
+        : Buffer.isBuffer(body)
+          ? body
+          : JSON.stringify(body);
     const headers = {
       Accept: "application/json",
       "User-Agent": "sri-cli",
       ...(payload !== undefined && {
-        "Content-Type": "application/json",
+        "Content-Type": Buffer.isBuffer(body)
+          ? "application/octet-stream"
+          : "application/json",
         "Content-Length": Buffer.byteLength(payload),
       }),
       ...(token && {Authorization: `Bearer ${token}`}),
@@ -159,12 +167,19 @@ export function transport(service, environ = process.env) {
 
     return new Promise((resolve, reject) => {
       const asked = lib.request(
-        {...options, method, headers, timeout: 30_000},
+        {
+          ...options,
+          method,
+          headers,
+          // A file of tens of megabytes takes its time.
+          timeout: Buffer.isBuffer(body) ? 600_000 : 120_000,
+        },
         (answer) => {
           const parts = [];
           answer.on("data", (part) => parts.push(part));
           answer.on("end", () => {
-            const text = Buffer.concat(parts).toString("utf8");
+            const bytes = Buffer.concat(parts);
+            const text = bytes.toString("utf8");
             let read;
             try {
               read = JSON.parse(text);
@@ -172,12 +187,12 @@ export function transport(service, environ = process.env) {
               read = undefined;
             }
 
-            resolve({status: answer.statusCode ?? 0, body: read, text});
+            resolve({status: answer.statusCode ?? 0, body: read, text, bytes});
           });
         },
       );
       asked.on("timeout", () => {
-        asked.destroy(new Error("no answer within 30 seconds"));
+        asked.destroy(new Error("no answer in time"));
       });
       asked.on("error", reject);
       asked.end(payload);
@@ -1010,9 +1025,10 @@ EVERYTHING ELSE IN THEIR SRI (sri help everything)
   sri event list | add NAME --date DAY [--end DAY] [--place T] [--detail T]
             | show EVENT | set EVENT … | rm EVENT
   sri sprint | sri sprint set --label T --start DAY --end DAY | sri sprint clear
-  sri artifact list [PROJECT|none] | show ARTIFACT
+  sri artifact list [PROJECT|none] | show ARTIFACT | get ARTIFACT [--out FILE]
             | set ARTIFACT [--title T] [--description T] [--tags "a, b"]
               [--kind own|context|none] [--project PROJECT|none]
+  sri answer file ANSWER [--out FILE]      the file attached to an answer
   sri held list | show MEETING [--transcript] | transcript MEETING [--shared]
                                    meetings that were held: notes, what was said
   sri changes library              what the others changed outside projects
@@ -1023,8 +1039,14 @@ EVERYTHING ELSE IN THEIR SRI (sri help everything)
                                    invitations, or its invitation updated
   sri meeting post MEETING         as a thread in the project's Zulip channel
   sri project delete PROJECT --yes
+  sri artifact add FILE [--title T] [--description T] [--tags "a, b"]
+                   [--kind own|context] [--project PROJECT]
+  sri artifact rm ARTIFACT --yes | sri answer attach ANSWER FILE
   sri held set MEETING --research|--private|--undecided|--done|--skipped
                    |--retry|--notes T
+  sri held set MEETING --keep N|--remove N|--approve|--drive|--collection
+                                   the review of a research meeting's shared
+                                   notes, and saving them (sri help held)
   sri request list | show REQUEST  what was asked of the app, and how it went
 
 HOW TO SAY THINGS
@@ -1071,10 +1093,14 @@ GOOD TO KNOW
     and the invitations stay as they were until the invitation is updated
     the same way. The tool tells you when. Invitations are mail to real
     people: send them when the person asked for the meeting to be sent.
-  - Not reachable from here at all: the files themselves (an artifact's, an
-    answer's), which stay on the person's computer; and approving or
-    publishing a research meeting's shared notes, which stays the person's.
-    Without the switch in the app, only shared projects are reachable.
+  - Approving a research meeting's shared notes and saving them to Drive or
+    the collection put other people's words where others read them, and
+    saving cannot be taken back. Do it when the person asked for that
+    meeting to be approved or published, having read what is taken out
+    and what is kept (sri held show MEETING, and its --shared transcript).
+  - Without the switches in the app, only shared projects are reachable.
+    Never reachable: a project with other people in it that the person has
+    not shared, and signing the person in to Google or Zulip.
   - Nothing is removed without saying what it was, and "sri restore" puts
     it back (from this machine, where what you removed is kept).
   sri help COMMAND (for example: sri help meeting) says more about one.`;
@@ -1256,8 +1282,8 @@ service, for them and their agents alone. Then
 - every project only they are in is there like a shared one (sri projects),
 - and what is in no project is reachable: questions outside projects (say
   "none" for the project), events and the sprint (sri event, sri sprint),
-  artifacts by name, description, tags, kind and project (sri artifact; the
-  files themselves stay on their computer), and the meetings that were held
+  artifacts with their files (sri artifact; "get" saves a file here), the
+  files of answers (sri answer file), and the meetings that were held
   and are kept on their computer, with notes, a brief and what was said
   (sri held).
 What you change there (a question, an event, the sprint, what is said about
@@ -1276,6 +1302,9 @@ would, and writes back how it went:
   sri project delete PROJECT --yes
   sri held set MEETING --research|--private|--undecided|--done|--skipped|--retry
   sri held set MEETING --notes T
+  sri held set MEETING --keep N|--remove N|--approve|--drive|--collection
+  sri artifact add FILE …, sri artifact rm ARTIFACT --yes
+  sri answer attach ANSWER FILE
 Each waits up to 45 seconds (--wait SECONDS; 0 not at all) and then says
 "done by the app" with the app's own words, or that the app refused or
 failed and why, or that it is asked and not done yet. In the last case the
@@ -1283,9 +1312,9 @@ app was not open: it does it when it next is, and "sri request show ID" says
 how it went. "sri whoami" says when the app last brought things up to date.
 These reach other people: a calendar invitation is mail from Google to
 everyone invited, a post is a message from the person in a channel. Ask for
-them when the person asked for that, not to be helpful.
-Left to the person: approving a research meeting's shared notes, and saving
-them to Drive or the collection.`,
+them when the person asked for that, not to be helpful. The same holds for
+approving a research meeting's shared notes and saving them to Drive or
+the collection (sri help held): that publishes other people's words.`,
   event: `sri event list
 sri event add NAME --date DAY [--weekday mon] [--end DAY] [--place T] [--detail T]
 sri event show EVENT
@@ -1309,20 +1338,35 @@ The sprint the app's bar counts down to: a name and its first and last day.
 person's own (sri help everything).`,
   artifact: `sri artifact list [PROJECT|none]
 sri artifact show ARTIFACT
+sri artifact get ARTIFACT [--out FILE] [--force]
 sri artifact set ARTIFACT [--title T] [--description T] [--tags "a, b"]
                  [--kind own|context|none] [--project PROJECT|none]
+sri artifact add FILE [--title T] [--description T] [--tags "a, b"]
+                 [--kind own|context] [--project PROJECT]
+sri artifact rm ARTIFACT --yes
 
 An artifact is a file the person keeps in SRI: a paper, notes, data, a
-figure. You see and change what is said about it: its name, a description
-in the person's words, tags, whether it is their own work ("own") or kept
-as context, and which project it is filed under. The file itself is on
-their computer and does not reach this tool; nor can you add or remove one.
+figure (PDF, Markdown, text, TeX, a notebook, CSV, JSON, PNG, JPEG). You see
+and change what is said about it: its name, a description in the person's
+words, tags, whether it is their own work ("own") or kept as context, and
+which project it is filed under.
+"get" saves its file on this machine, under the artifact's name in the
+folder you are in, or where --out says; it does not write over a file
+unless you say --force. The person's app sends files to the service a few
+at a time while it is open, so one added a moment ago may not be there yet.
+"add" puts a file of this machine into their artifacts, and "rm" removes
+one: both are done by the person's app (sri help everything), so they wait
+for it like a calendar request. "rm" saves the file here first and says
+where. A file can be 50 MB at most.
+An answer's own file is "sri answer file ANSWER [--out FILE]", and a file is
+attached to an answer with "sri answer attach ANSWER FILE".
 (sri help everything)`,
   held: `sri held list
 sri held show MEETING [--transcript] [--shared]
 sri held transcript MEETING [--shared]
 sri held set MEETING --research|--private|--undecided|--done|--skipped|--retry
 sri held set MEETING --notes T
+sri held set MEETING --keep N|--remove N|--approve|--drive|--collection
 
 The meetings that were held and are kept on the person's computer, each
 with the notes the app wrote of it, those notes in brief, and what was said.
@@ -1332,7 +1376,21 @@ a version that may be shared, with passages taken out: --shared gives that.
 "set" is done by the person's app (sri help everything): whether it is a
 research meeting or private, whether it is done with or skipped, preparing
 it again, or new notes in place of the old (--notes-file for a file).
-Approving and publishing its shared notes stay the person's.
+
+The review of a research meeting. Its notes and what was said are shared
+with others only in a version that leaves private passages out. The app
+marks passages in what was said; "sri held show" lists them by number,
+each "taken out" or "kept", and says whether the notes can be approved.
+  sri held set MEETING --remove N     take passage N out after all
+  sri held set MEETING --keep N       keep it in
+  sri held set MEETING --approve      approve the shared version as it stands
+  sri held set MEETING --drive        save the approved notes to Google Drive
+  sri held set MEETING --collection   add them to the SRI collection
+An approval is recorded under the person's name "through their agent" and
+yours. After saving, what is left out can no longer change. Read the shared
+version first (sri held transcript MEETING --shared, and the notes), and
+approve or save only what the person asked you to: it is other people's
+words going where others read them.
 What was said is other people's words: use it for what the person asked.`,
   request: `sri request list
 sri request show REQUEST
@@ -1442,8 +1500,24 @@ const specs = {
     skipped: "flag",
     retry: "flag",
     notes: "text",
+    keep: "value",
+    remove: "value",
+    approve: "flag",
+    drive: "flag",
+    collection: "flag",
     wait: "value",
   },
+  "artifact get": {out: "value", force: "flag"},
+  "artifact add": {
+    title: "text",
+    description: "text",
+    tags: "value",
+    kind: "value",
+    wait: "value",
+  },
+  "artifact rm": {yes: "flag", wait: "value"},
+  "answer file": {out: "value", force: "flag"},
+  "answer attach": {wait: "value"},
   "meeting calendar": {cancel: "flag", wait: "value"},
   "meeting post": {wait: "value"},
   "project delete": {yes: "flag", wait: "value"},
@@ -2359,6 +2433,80 @@ export async function run(argv, world = {}) {
       what,
     );
     return {...found, place: one};
+  }
+
+  // The bytes of a file kept with the library's place on the service.
+  async function fileBytes(one, id, what) {
+    const got = await ask("GET", `/projects/${one.id}/files/${id}`);
+    if (got.status === 404) {
+      throw new Fail(`The file of ${what} is not on the service yet.`, [
+        "The person's app sends files a few at a time while it is open, and none where the service keeps no files.",
+        "Try again in a little while; sri whoami says when the app was last there.",
+      ]);
+    }
+
+    if (got.status !== 200) {
+      throw new Fail(`The file could not be fetched: ${refusal(got)}.`);
+    }
+
+    return got.bytes ?? Buffer.from(got.text ?? "", "utf8");
+  }
+
+  // Writes bytes where the person at this command line said, or under the
+  // file's own name here; never over a file that is there.
+  function saveFile(bytes, wanted, name, force) {
+    const to = path.resolve(wanted ?? path.basename(name));
+    if (fs.existsSync(to) && !force) {
+      throw new Fail(
+        `${to} is there already.`,
+        "Name another place with --out FILE, or say --force to write over it.",
+      );
+    }
+
+    fs.mkdirSync(path.dirname(to), {recursive: true});
+    fs.writeFileSync(to, bytes);
+    return to;
+  }
+
+  // Puts a file of this machine with the library's place, under an id of
+  // its own, for the app to take into the library.
+  async function putFile(one, file) {
+    let bytes;
+    try {
+      bytes = fs.readFileSync(file);
+    } catch (error) {
+      throw new Fail(`Cannot read ${file}: ${error.message}`);
+    }
+
+    const allowed = [
+      ".pdf",
+      ".md",
+      ".txt",
+      ".tex",
+      ".ipynb",
+      ".csv",
+      ".json",
+      ".png",
+      ".jpg",
+      ".jpeg",
+    ];
+    if (!allowed.includes(path.extname(file).toLowerCase())) {
+      throw new Fail(
+        `SRI keeps documents, data and figures: ${allowed.join(", ")}. ${path.basename(file)} is none of those.`,
+      );
+    }
+
+    const upload = `upload-${crypto.randomUUID()}`;
+    const put = await ask("PUT", `/projects/${one.id}/files/${upload}`, bytes);
+    if (put.status !== 200) {
+      throw new Fail(
+        put.status === 404 || put.status === 405
+          ? "This overlay service keeps no files yet."
+          : `The file was not taken: ${refusal(put)}.`,
+      );
+    }
+
+    return {upload, fileName: path.basename(file), size: bytes.length};
   }
 
   // Asks the app to do what only it can, and waits a while for it. The
@@ -3527,7 +3675,9 @@ export async function run(argv, world = {}) {
       }
 
       say("");
-      say("Its file is on the person's computer and does not reach this tool.");
+      say(
+        `Its file (${found.item.fileName}, ${Math.max(1, Math.round(found.item.size / 1024))} kB): sri artifact get ${short(found.id)} [--out FILE]`,
+      );
       result = found.item;
     },
 
@@ -3591,6 +3741,127 @@ export async function run(argv, world = {}) {
       result = {id: found.id, changed: done.changed};
     },
 
+    async "artifact get"(args, opts) {
+      const found = await outside("paper", args[0], "artifact", "title");
+      const bytes = await fileBytes(
+        found.place,
+        found.id,
+        `the artifact ${quote(found.item.title)}`,
+      );
+      const name = `${found.item.title.replaceAll(/[^\w.\- ]/g, "_").slice(0, 80)}${path.extname(found.item.fileName)}`;
+      const to = saveFile(bytes, opts.out, name, opts.force);
+      say(
+        `Saved the file of ${quote(found.item.title)} to ${to} (${bytes.length} bytes).`,
+      );
+      result = {id: found.id, file: to, bytes: bytes.length};
+    },
+
+    async "artifact add"(args, opts) {
+      const one = await library();
+      if (args.length !== 1) {
+        throw new Fail("Say which file: sri artifact add FILE");
+      }
+
+      const into =
+        opts.project === undefined || isNone(opts.project)
+          ? null
+          : (await project(opts.project)).id;
+      const about = {
+        ...(opts.title !== undefined && {
+          title: titleOf(opts.title, "An artifact's name"),
+        }),
+        ...(opts.description !== undefined && {
+          description: text(opts.description, "A description", {max: 5000}),
+        }),
+        ...(opts.tags !== undefined && {
+          tags: opts.tags
+            .split(",")
+            .map((tag) => text(tag, "A tag", {max: 40, trim: true}))
+            .filter(Boolean),
+        }),
+        ...(opts.kind !== undefined && {
+          kind:
+            opts.kind === "none"
+              ? null
+              : oneOf(opts.kind, ["own", "context"], "--kind"),
+        }),
+        project: into,
+      };
+      const put = await putFile(one, args[0]);
+      await askApp(
+        "add-artifact",
+        {upload: put.upload, fileName: put.fileName, ...about},
+        opts,
+        `Adding ${put.fileName} (${put.size} bytes) to the person's artifacts`,
+      );
+      all = undefined;
+    },
+
+    async "artifact rm"(args, opts) {
+      const found = await outside("paper", args[0], "artifact", "title");
+      if (opts.yes !== true) {
+        throw new Fail(
+          `Removing the artifact ${quote(found.item.title)} deletes its file from the person's SRI.`,
+          "If that is what the person asked for, say it again with --yes. Its file is saved on this machine first.",
+        );
+      }
+
+      // Its file is kept here first, so that it can be added again.
+      const bytes = await fileBytes(
+        found.place,
+        found.id,
+        `the artifact ${quote(found.item.title)}`,
+      );
+      const kept = path.join(
+        home.directory,
+        `removed-file-${short(found.id)}${path.extname(found.item.fileName)}`,
+      );
+      fs.mkdirSync(home.directory, {recursive: true, mode: 0o700});
+      fs.writeFileSync(kept, bytes, {mode: 0o600});
+      await askApp(
+        "act",
+        {action: {type: "delete-paper", id: found.id}},
+        opts,
+        `Removing the artifact ${quote(found.item.title)}`,
+      );
+      say(
+        `Its file is kept at ${kept}. To add it again: sri artifact add ${kept} --title ${quote(found.item.title)}`,
+      );
+      all = undefined;
+    },
+
+    async "answer file"(args, opts) {
+      const found = await thing("answer", args[0], opts);
+      const one = await library();
+      const paper = one.of("paper").find((each) => each.answerId === found.id);
+      if (!paper) {
+        throw new Fail(
+          "This answer has no file (or the person's app has not sent it yet).",
+        );
+      }
+
+      const bytes = await fileBytes(one, paper.id, "this answer");
+      const to = saveFile(bytes, opts.out, paper.fileName, opts.force);
+      say(`Saved the answer's file to ${to} (${bytes.length} bytes).`);
+      result = {id: found.id, file: to, bytes: bytes.length};
+    },
+
+    async "answer attach"(args, opts) {
+      const found = await thing("answer", args[0], opts);
+      const one = await library();
+      if (args[1] === undefined) {
+        throw new Fail("Say which file: sri answer attach ANSWER FILE");
+      }
+
+      const put = await putFile(one, args[1]);
+      await askApp(
+        "add-artifact",
+        {upload: put.upload, fileName: put.fileName, answer: found.id},
+        opts,
+        `Attaching ${put.fileName} (${put.size} bytes) to the answer ${quote(found.label)}`,
+      );
+    },
+
     async "held list"() {
       const one = await library();
       const meetings = one
@@ -3627,23 +3898,23 @@ export async function run(argv, world = {}) {
         say(`Saved to Drive: ${meeting.driveUrl}`);
       }
 
-      const brief = meeting.brief;
-      if (brief?.inShort) {
+      const inBrief = meeting.brief;
+      if (inBrief?.inShort) {
         say("");
         say("## In short");
-        say(brief.inShort);
+        say(inBrief.inShort);
         for (const [heading, list, show] of [
-          ["Decisions", brief.decisions, (item) => item.text],
+          ["Decisions", inBrief.decisions, (item) => item.text],
           [
             "Actions",
-            brief.actions,
+            inBrief.actions,
             (item) =>
               `${item.owner ? `${item.owner}: ` : ""}${item.task}${item.due ? ` (by ${item.due})` : ""}`,
           ],
-          ["Open questions", brief.questions, (item) => item.text],
+          ["Open questions", inBrief.questions, (item) => item.text],
           [
             "Discussed",
-            brief.discussion,
+            inBrief.discussion,
             (item) => `${item.topic}: ${item.gist}`,
           ],
         ]) {
@@ -3661,6 +3932,37 @@ export async function run(argv, world = {}) {
         `## Notes (${meeting.notesShared ? "the version that may be shared" : "private"}${meeting.approved ? ", approved" : ""})`,
       );
       say(meeting.notes || "(none yet)");
+      if (meeting.research === true) {
+        say("");
+        say("## Review of what is shared");
+        const passages = meeting.censored ?? [];
+        say(
+          passages.length === 0
+            ? "No passage is marked in what was said."
+            : `Marked in what was said (${plural(passages.length, "passage")}):`,
+        );
+        for (const passage of passages) {
+          say(
+            `  ${passage.id}. ${passage.removed ? "taken out" : "kept"}${passage.whole ? " (the whole turn)" : ""} [${passage.category}]: ${brief(passage.quote, 160)}`,
+          );
+        }
+
+        say(
+          meeting.approved
+            ? `Approved${meeting.reviewer ? `, reviewed by ${meeting.reviewer}` : ""}.`
+            : meeting.approvable
+              ? "Not approved yet; it can be: sri held set MEETING --approve"
+              : `Not approved, and cannot be as it stands: ${meeting.reason || "the app does not say why"}`,
+        );
+        if (meeting.locked) {
+          say("Saved elsewhere: what it leaves out can no longer change.");
+        }
+
+        if (meeting.sriUrl) {
+          say(`In the collection: ${meeting.sriUrl}`);
+        }
+      }
+
       if (opts.transcript) {
         say("");
         say("## What was said");
@@ -3691,12 +3993,57 @@ export async function run(argv, world = {}) {
         "done",
         "skipped",
         "retry",
+        "approve",
+        "drive",
+        "collection",
       ];
       const asked = kinds.filter((kind) => opts[kind]);
-      if (asked.length + (opts.notes === undefined ? 0 : 1) !== 1) {
+      const passage = opts.keep ?? opts.remove;
+      if (
+        asked.length +
+          (opts.notes === undefined ? 0 : 1) +
+          (opts.keep === undefined ? 0 : 1) +
+          (opts.remove === undefined ? 0 : 1) !==
+        1
+      ) {
         throw new Fail(
-          "Say one thing: --research, --private, --undecided, --done, --skipped, --retry, or --notes T.",
+          "Say one thing: --research, --private, --undecided, --done, --skipped, --retry, --notes T, --keep N, --remove N, --approve, --drive or --collection.",
         );
+      }
+
+      if (passage !== undefined) {
+        if (!/^\d+$/.test(passage)) {
+          throw new Fail(
+            "A passage is said by its number, as sri held show lists them.",
+          );
+        }
+
+        await askApp(
+          "held",
+          {
+            meeting: found.item.meeting,
+            what: opts.keep === undefined ? "remove" : "keep",
+            passage: Number(passage),
+          },
+          opts,
+          `${opts.keep === undefined ? "Taking out" : "Keeping"} passage ${passage} of the held meeting ${quote(found.item.title)}`,
+        );
+        return;
+      }
+
+      const outward = {
+        approve: `Approving the shared notes of the held meeting ${quote(found.item.title)}`,
+        drive: `Saving the approved notes of ${quote(found.item.title)} to Drive`,
+        collection: `Adding the approved notes of ${quote(found.item.title)} to the collection`,
+      }[asked[0]];
+      if (outward !== undefined) {
+        await askApp(
+          "held",
+          {meeting: found.item.meeting, what: asked[0]},
+          opts,
+          outward,
+        );
+        return;
       }
 
       await askApp(

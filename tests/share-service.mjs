@@ -55,6 +55,47 @@ export class FakeShareService {
 
     const members = () =>
       [...project.members].map(([id, role]) => ({user_id: id, role}));
+    // Files: bytes under an id, for the people in the project.
+    if (parts[2] === "files") {
+      project.files ??= new Map();
+      const listed = () => ({
+        files: [...project.files].map(([id, file]) => ({
+          id,
+          size: file.bytes.length,
+          updated: file.updated,
+          updated_by: file.by,
+          updated_via: file.via,
+        })),
+      });
+      const id =
+        parts[3] === undefined ? undefined : decodeURIComponent(parts[3]);
+      if (id === undefined && method === "GET") {
+        return answer(200, listed());
+      }
+
+      if (id !== undefined && method === "PUT") {
+        project.files.set(id, {
+          bytes: Buffer.from(body),
+          updated: Date.now() / 1000,
+          by: user,
+          via,
+        });
+        return answer(200, {id, size: body.length});
+      }
+
+      if (id !== undefined && method === "GET") {
+        const file = project.files.get(id);
+        return file
+          ? {status: 200, body: undefined, bytes: file.bytes}
+          : answer(404, {detail: "no such file in this project"});
+      }
+
+      if (id !== undefined && method === "DELETE") {
+        project.files.delete(id);
+        return answer(200, listed());
+      }
+    }
+
     if (parts.length === 2 && method === "GET") {
       const since = Number(url.searchParams.get("since") ?? 0);
       return answer(200, {

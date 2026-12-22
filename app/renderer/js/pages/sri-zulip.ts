@@ -184,6 +184,16 @@ export async function zulipService(request: {
   );
 }
 
+// The sign-in to the overlay service that the overlay's script holds in
+// the page, or null. The main process sends the library's files with it,
+// which are too large to go through the page.
+export async function zulipToken(): Promise<unknown> {
+  const page = globalThis as {
+    __zulipOverlay?: {state?: {token?: string}};
+  };
+  return page.__zulipOverlay?.state?.token ?? null;
+}
+
 // A function of this file as a script for the page, with its argument.
 export function zulipScript<Argument>(
   run: (argument: Argument) => Promise<unknown>,
