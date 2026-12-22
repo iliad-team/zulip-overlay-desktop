@@ -1549,6 +1549,41 @@ test("each Zulip account has a library of its own; the one from before goes to i
   );
   t.assert.strictEqual(new SriAccounts(base).directory(), noors);
 
+  // Someone whose own library holds nothing is told of the others on this
+  // computer, the one changed last first, and can take a copy of one: the
+  // files come along, and the other library stays as it is.
+  store.use(accounts.use(13));
+  const others = accounts.others();
+  t.assert.deepStrictEqual(
+    others.map((one) => [one.id, one.owner, one.projects, one.artifacts]),
+    [
+      [12, "", 1, 0],
+      [11, "Ada Park", 1, 1],
+    ],
+  );
+  t.assert.throws(() => accounts.adopt(13), /not there/v);
+  t.assert.throws(() => accounts.adopt(99), /not there/v);
+  accounts.adopt(11);
+  const copy = store.read();
+  t.assert.deepStrictEqual(
+    copy.projects.map((project) => project.title),
+    ["Ada's"],
+  );
+  await fs.access(store.paperPath(copy.papers[0].id));
+  // Only into a library that holds nothing; and whoever has something is
+  // not offered anyone else's.
+  t.assert.throws(() => accounts.adopt(12), /not empty/v);
+  store.act({type: "create-project", title: "Thirteen's", description: ""});
+  store.use(accounts.use(11));
+  t.assert.deepStrictEqual(
+    store.read().projects.map((project) => project.title),
+    ["Ada's"],
+  );
+  // Signed out, there is nobody to take one.
+  accounts.use(null);
+  t.assert.throws(() => accounts.adopt(11), /Nobody is signed in/v);
+  store.use(accounts.use(12));
+
   // A library that says nothing of whose it is goes to whoever signs in
   // first.
   const {library: other, store: plain} = await fixture(t);

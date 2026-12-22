@@ -584,6 +584,16 @@ Object.defineProperties(globalThis, {
           return structuredClone(meetingList);
         }
 
+        case "sri-other-libraries": {
+          return store.signedOut() ? [] : accounts.others();
+        }
+
+        case "sri-adopt-library": {
+          accounts.adopt(argument);
+          store.use(accounts.directory());
+          return store.read();
+        }
+
         case "sri-account": {
           accountsTold.push(argument);
           store.use(accounts.use(argument));
@@ -4682,6 +4692,48 @@ test("SRI is the library of whoever is signed in to Zulip, and nobody's when sig
     store.read().projects.map((project) => project.title),
     ["Noor's own"],
   );
+
+  // A third account has nothing of its own. Its overview says that there
+  // are other libraries on this computer, whose and how much they hold,
+  // so that what someone made under another account is found again; a
+  // copy of one can be taken, and the other stays as it is.
+  meSays = () => ({id: 13});
+  await look();
+  t.assert.strictEqual(text(".sri-title"), "Overview");
+  t.assert.match(
+    text(".sri-other-libraries"),
+    /Looking for your projects\?.*Nothing was deleted/v,
+  );
+  const offered = $$(".sri-other-libraries .sri-row").map((row) =>
+    row.textContent.replaceAll(/\s+/gv, " ").trim(),
+  );
+  t.assert.strictEqual(offered.length, 2);
+  // (Noor's says nothing of whose it is: Zulip was not asked who is who
+  // while she was signed in. It is named by its account's number.)
+  t.assert.match(offered[0], /^The library of Zulip account 12 1 project · /v);
+  t.assert.match(
+    offered[1],
+    new RegExp(
+      `^The library of Ada Park ${hers.length} projects · .* Use a copy for this account$`,
+      "v",
+    ),
+  );
+  await click(
+    $$(".sri-other-libraries .sri-row")[1].querySelector(
+      '[data-act="adopt-library"]',
+    ),
+  );
+  await flush();
+  t.assert.match(store.where(), /accounts[\/\\]13$/v);
+  t.assert.deepStrictEqual(
+    store.read().projects.map((project) => project.title),
+    hers,
+  );
+  t.assert.match(text(".sri-status"), /now has a copy of that library/v);
+  t.assert.strictEqual($(".sri-other-libraries"), null);
+  // With something in its library, nothing is offered any more.
+  await look();
+  t.assert.strictEqual($(".sri-other-libraries"), null);
 
   // Ada back, her things are as she left them, and Noor's are not among
   // them.

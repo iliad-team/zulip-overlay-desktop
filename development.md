@@ -208,7 +208,13 @@ it is kept).
   last is kept in `sri/account.json`, so the app opens on their library.
   The library from before accounts were told apart is moved to the
   account it says it is of (its `me`), or else to the first account that
-  signs in. Meetings with a transcript and the Google sign-in are not
+  signs in. An account whose library holds nothing (`libraryIsEmpty`) is
+  shown, on its overview, the other libraries on the computer that hold
+  something, and can take a copy of one (`SriAccounts.others` and
+  `adopt`, `sri-other-libraries`, `sri-adopt-library`): that is how
+  someone finds what they made under another account, or what the move of
+  an old library filed elsewhere. Nothing here deletes a library.
+  Meetings with a transcript and the Google sign-in are not
   part of this: they are kept under the home folder and are this
   computer's.
 - **Overview** is the start page, kept to three short lists: what waits

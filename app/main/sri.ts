@@ -65,6 +65,18 @@ export function registerSri(window: BrowserWindow): void {
 
     return who !== null;
   });
+  // The other libraries on this computer, for someone whose own is empty,
+  // and taking a copy of one of them for the account that is signed in.
+  ipcMain.handle("sri-other-libraries", (event) => {
+    authorize(event);
+    return store.signedOut() ? [] : accounts.others();
+  });
+  ipcMain.handle("sri-adopt-library", (event, id) => {
+    authorize(event);
+    accounts.adopt(z.number().int().positive().nullable().parse(id));
+    store.use(accounts.directory());
+    return store.read();
+  });
   ipcMain.handle("sri-read", (event) => {
     authorize(event);
     if (store.signedOut()) {

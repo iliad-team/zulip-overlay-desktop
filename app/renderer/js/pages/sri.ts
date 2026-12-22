@@ -26,6 +26,7 @@ import {
   type SriMeeting,
   type SriMeetingDownload,
   type SriMeetingsStep,
+  type SriOtherLibrary,
   type SriPlan,
   type SriProject,
   type SriProjectDraft,
@@ -38,6 +39,7 @@ import {
   eventText,
   isZone,
   knownPeople,
+  libraryIsEmpty,
   localZone,
   parseThreads,
   personNamed,
@@ -233,6 +235,9 @@ export class SriWorkspace {
   // Who is signed in to Zulip, as far as Zulip has said: their number;
   // null, nobody, and then SRI shows nothing; undefined before it said.
   private account: number | null | undefined;
+  // Other libraries on this computer that hold something, looked for while
+  // the library of whoever is signed in holds nothing.
+  private otherLibraries: SriOtherLibrary[] = [];
   // Shared projects. Whether the overlay service keeps them, once it has
   // said; how the last bringing up to date went, in words; and that one is
   // under way, is asked for again meanwhile, or has changed the library
@@ -555,6 +560,23 @@ export class SriWorkspace {
     },
     "delete-project": (id) => {
       void this.deleteProject(id);
+    },
+    // A copy of another library on this computer becomes this account's.
+    "adopt-library": (id) => {
+      void this.run(async () => {
+        this.library = await ipcRenderer.invoke(
+          "sri-adopt-library",
+          id === "old" ? null : Number(id),
+        );
+        this.otherLibraries = [];
+        this.peopleAsked = 0;
+        this.changed();
+        this.notify(
+          "This account now has a copy of that library. The other one is as it was.",
+        );
+        void this.syncPeople();
+        void this.syncShared();
+      });
     },
     "share-project": (id) => {
       void this.shareProject(id);
@@ -3221,6 +3243,7 @@ export class SriWorkspace {
       questionId: this.questionId,
       planId: this.planId,
       planBusy: this.planBusy,
+      otherLibraries: this.otherLibraries,
       channelMembers: this.channelMembers,
       shareState: this.shareState,
       shareable: this.shareable,
@@ -4689,6 +4712,11 @@ export class SriWorkspace {
     await this.whoIsSignedIn();
     await this.run(async () => {
       this.library = await ipcRenderer.invoke("sri-read");
+      // An empty library may mean that what the person made is filed under
+      // another account on this computer: the overview then says so.
+      this.otherLibraries = libraryIsEmpty(this.library)
+        ? await ipcRenderer.invoke("sri-other-libraries").catch(() => [])
+        : [];
       this.changed();
     });
     void this.syncPeople();
