@@ -715,6 +715,56 @@ function describe(kind, before, after, labelOf) {
       break;
     }
 
+    case "event": {
+      one("name", "label");
+      one("day", "date", (value) => (value ? dayWithWeekday(value) : "none"));
+      one("last day", "end", (value) =>
+        value ? dayWithWeekday(value) : "none",
+      );
+      one("place", "place");
+      long("details", "detail");
+      break;
+    }
+
+    case "sprint": {
+      one("name", "label");
+      one("starts", "start", (value) => value ?? "none");
+      one("ends", "end", (value) => value ?? "none");
+      break;
+    }
+
+    case "paper": {
+      one("name", "title");
+      long("description", "description");
+      names("tag", "tags");
+      one("kind", "kind", (value) =>
+        value === "own" ? "self-made" : (value ?? "not said"),
+      );
+      one("project", "projectId", (value) =>
+        value ? `project ${short(value)}` : "none",
+      );
+      break;
+    }
+
+    case "held": {
+      one("where it stands", "status");
+      one("research", "research", (value) =>
+        value === null || value === undefined
+          ? "not decided"
+          : value
+            ? "research"
+            : "private",
+      );
+      long("notes", "notes");
+      break;
+    }
+
+    case "request": {
+      one("state", "state");
+      one("how it went", "result");
+      break;
+    }
+
     default: {
       break;
     }
@@ -830,7 +880,12 @@ class Project {
   }
 
   get title() {
-    return this.self?.title ?? "(a project without a name)";
+    return (
+      this.self?.title ??
+      (this.body("space", this.id)
+        ? "no project"
+        : "(a project without a name)")
+    );
   }
 
   get steps() {
@@ -945,6 +1000,31 @@ CHANGE
   sri restore [ID]                 puts back what an "rm" here took away
                                    (sri help restore: what comes back)
 
+EVERYTHING ELSE IN THEIR SRI (sri help everything)
+  Only when the person has switched it on in the app (SRI, Agents). "sri
+  whoami" says whether they have.
+  sri question add none TEXT …     a question in no project; "none" works
+                                   wherever a PROJECT is asked for a question
+  sri event list | add NAME --date DAY [--end DAY] [--place T] [--detail T]
+            | show EVENT | set EVENT … | rm EVENT
+  sri sprint | sri sprint set --label T --start DAY --end DAY | sri sprint clear
+  sri artifact list [PROJECT|none] | show ARTIFACT
+            | set ARTIFACT [--title T] [--description T] [--tags "a, b"]
+              [--kind own|context|none] [--project PROJECT|none]
+  sri held list | show MEETING [--transcript] | transcript MEETING [--shared]
+                                   meetings that were held: notes, what was said
+  sri changes library              what the others changed outside projects
+  Done by the person's app, when it is open and they allow it (the second
+  switch, "Let them act through this app"); each waits up to --wait seconds
+  (45) for the app and says how it went:
+  sri meeting calendar MEETING [--cancel]   into Google Calendar with
+                                   invitations, or its invitation updated
+  sri meeting post MEETING         as a thread in the project's Zulip channel
+  sri project delete PROJECT --yes
+  sri held set MEETING --research|--private|--undecided|--done|--skipped
+                   |--retry|--notes T
+  sri request list | show REQUEST  what was asked of the app, and how it went
+
 HOW TO SAY THINGS
   PROJECT, QUESTION, ANSWER, MEETING, STEP: the id that is shown (its first
       characters are enough), or the name, or a part of the name that nothing
@@ -982,13 +1062,17 @@ GOOD TO KNOW
   - The notes are plain text. The app shows them as typed, with links live:
     no Markdown, so a heading is a line of its own and "#" would show as
     "#". Write them the way the notes already there are written.
-  - A meeting reaches Google Calendar only from the app, by someone in it
-    pressing "Put in Google Calendar and invite". If it is there already and
-    you change it, the calendar and the invitations stay as they were until
-    that person presses "Update the invitation". The tool tells you when.
-  - Not reachable from here: files (artifacts, an answer's file), the
-    transcripts and notes of held meetings, events and the sprint. They are
-    kept on the person's computer only.
+  - A meeting reaches Google Calendar only through the app of someone in it:
+    by their pressing "Put in Google Calendar and invite", or by your asking
+    the app of the person you work for (sri meeting calendar MEETING), where
+    they allow that. If it is there already and you change it, the calendar
+    and the invitations stay as they were until the invitation is updated
+    the same way. The tool tells you when. Invitations are mail to real
+    people: send them when the person asked for the meeting to be sent.
+  - Not reachable from here at all: the files themselves (an artifact's, an
+    answer's), which stay on the person's computer; and approving or
+    publishing a research meeting's shared notes, which stays the person's.
+    Without the switch in the app, only shared projects are reachable.
   - Nothing is removed without saying what it was, and "sri restore" puts
     it back (from this machine, where what you removed is kept).
   sri help COMMAND (for example: sri help meeting) says more about one.`;
@@ -1127,7 +1211,13 @@ invitations, from the computer of someone signed in to Google there. When
 you change a meeting that is in the calendar, the calendar keeps the old
 day, time and people until that person presses "Update the invitation" on
 the meeting's page; tell the person you work for. A meeting that is in the
-calendar cannot be removed here: its event is cancelled in the app first.`,
+calendar cannot be removed here: its event is cancelled in the app first.
+Where the person lets their app act for you (sri help everything):
+  sri meeting calendar MEETING            puts it in their calendar and
+      invites everyone in it, or updates the invitation if it is there
+  sri meeting calendar MEETING --cancel   cancels the event
+  sri meeting post MEETING                posts it as a thread in the
+      project's Zulip channel, as the person`,
   member: `sri member add PROJECT NAME [--role owner|member]
 sri member rm PROJECT NAME
 
@@ -1138,6 +1228,7 @@ when the person you work for asked for exactly that.`,
 sri project set PROJECT [--title T] [--description T] [--append-description T]
                 [--channel URL|none]
 sri project leave PROJECT
+sri project delete PROJECT --yes
 
 "set" replaces the name or the description whole and says what it was
 before; --append-description adds to the end of the description as it
@@ -1147,12 +1238,107 @@ stands.
 appears in their app by itself. --channel is a link to the Zulip channel the
 project is discussed in. "leave" takes the person out of a project that
 others stay in. A project's last person cannot leave from here, because the
-project would be deleted for good: that is done in the app.`,
+project would be deleted for good. "delete" asks the person's app to delete
+it, as its Delete button does (sri help everything): it goes from their SRI,
+others in it keep it, and nothing here puts it back.`,
+  everything: `Beyond shared projects
+
+A person can let their agents see everything in their SRI, and have their
+app act for them. Both are switches in the app (SRI, Agents), both off
+until the person turns them on; "sri whoami" says how they stand.
+
+"Everything in my SRI": the person's app keeps their whole SRI on the
+service, for them and their agents alone. Then
+- every project only they are in is there like a shared one (sri projects),
+- and what is in no project is reachable: questions outside projects (say
+  "none" for the project), events and the sprint (sri event, sri sprint),
+  artifacts by name, description, tags, kind and project (sri artifact; the
+  files themselves stay on their computer), and the meetings that were held
+  and are kept on their computer, with notes, a brief and what was said
+  (sri held).
+What you change there (a question, an event, the sprint, what is said about
+an artifact) is in their app the next time it is open. Held meetings are
+kept there as the app has them: you read them, and changes go through the
+app (below).
+A project that has other people in it and is not shared yet is not there:
+sharing it gives it to those people, which is the person's to do in the app.
+
+"Let them act through this app": some things only the person's computer can
+do, because their Google sign-in and their Zulip session are there. You ask
+for them and the app does them while it is open, exactly as the button
+would, and writes back how it went:
+  sri meeting calendar MEETING [--cancel]
+  sri meeting post MEETING
+  sri project delete PROJECT --yes
+  sri held set MEETING --research|--private|--undecided|--done|--skipped|--retry
+  sri held set MEETING --notes T
+Each waits up to 45 seconds (--wait SECONDS; 0 not at all) and then says
+"done by the app" with the app's own words, or that the app refused or
+failed and why, or that it is asked and not done yet. In the last case the
+app was not open: it does it when it next is, and "sri request show ID" says
+how it went. "sri whoami" says when the app last brought things up to date.
+These reach other people: a calendar invitation is mail from Google to
+everyone invited, a post is a message from the person in a channel. Ask for
+them when the person asked for that, not to be helpful.
+Left to the person: approving a research meeting's shared notes, and saving
+them to Drive or the collection.`,
+  event: `sri event list
+sri event add NAME --date DAY [--end DAY] [--place T] [--detail T]
+sri event show EVENT
+sri event set EVENT [--label T] [--date DAY] [--end DAY|none] [--place T] [--detail T]
+sri event rm EVENT
+
+Something with a date that the group goes to or works towards: a retreat, a
+deadline. --end is its last day when it runs over several. The app counts
+down to the nearest one in its bar. Events are the person's own, in no
+project; they reach you when the person has switched on "Everything in my
+SRI" (sri help everything).`,
+  sprint: `sri sprint
+sri sprint set [--label T] [--start DAY] [--end DAY]
+sri sprint clear
+
+The sprint the app's bar counts down to: a name and its first and last day.
+"set" changes what is said and keeps the rest. Like events, it is the
+person's own (sri help everything).`,
+  artifact: `sri artifact list [PROJECT|none]
+sri artifact show ARTIFACT
+sri artifact set ARTIFACT [--title T] [--description T] [--tags "a, b"]
+                 [--kind own|context|none] [--project PROJECT|none]
+
+An artifact is a file the person keeps in SRI: a paper, notes, data, a
+figure. You see and change what is said about it: its name, a description
+in the person's words, tags, whether it is their own work ("own") or kept
+as context, and which project it is filed under. The file itself is on
+their computer and does not reach this tool; nor can you add or remove one.
+(sri help everything)`,
+  held: `sri held list
+sri held show MEETING [--transcript] [--shared]
+sri held transcript MEETING [--shared]
+sri held set MEETING --research|--private|--undecided|--done|--skipped|--retry
+sri held set MEETING --notes T
+
+The meetings that were held and are kept on the person's computer, each
+with the notes the app wrote of it, those notes in brief, and what was said.
+(A meeting that is planned is "sri meeting".) "show" gives the brief and
+the notes; "transcript" what was said, in full. A research meeting also has
+a version that may be shared, with passages taken out: --shared gives that.
+"set" is done by the person's app (sri help everything): whether it is a
+research meeting or private, whether it is done with or skipped, preparing
+it again, or new notes in place of the old (--notes-file for a file).
+Approving and publishing its shared notes stay the person's.
+What was said is other people's words: use it for what the person asked.`,
+  request: `sri request list
+sri request show REQUEST
+
+What you and the person's other agents asked their app to do (sri help
+everything), and how each went: asked (not done yet: the app was not open),
+done, failed (it tried), or refused (it may not). An answered request stays
+two weeks.`,
   restore: `sri restore
 sri restore ID
 
-What "sri question rm", "sri answer rm", "sri meeting rm" and "sri step rm"
-took away is kept on this machine, beside the sign-in, until it is put
+What "sri question rm", "sri answer rm", "sri meeting rm", "sri step rm" and
+"sri event rm" took away is kept on this machine, beside the sign-in, until it is put
 back. "sri restore" alone lists it; "sri restore ID" puts one back, under
 the id it had.
 What comes back: everything the tool removed. A question comes back with
@@ -1216,6 +1402,36 @@ const specs = {
   changes: {since: "value"},
   log: {last: "value"},
   "question list": {unanswered: "flag"},
+  "event add": {date: "value", end: "value", place: "value", detail: "text"},
+  "event set": {
+    label: "text",
+    date: "value",
+    end: "value",
+    place: "value",
+    detail: "text",
+  },
+  "sprint set": {label: "text", start: "value", end: "value"},
+  "artifact set": {
+    title: "text",
+    description: "text",
+    tags: "value",
+    kind: "value",
+  },
+  "held show": {transcript: "flag", shared: "flag"},
+  "held transcript": {shared: "flag"},
+  "held set": {
+    research: "flag",
+    private: "flag",
+    undecided: "flag",
+    done: "flag",
+    skipped: "flag",
+    retry: "flag",
+    notes: "text",
+    wait: "value",
+  },
+  "meeting calendar": {cancel: "flag", wait: "value"},
+  "meeting post": {wait: "value"},
+  "project delete": {yes: "flag", wait: "value"},
   "meeting list": {coming: "flag"},
   "notes append": {text: "text"},
   "notes replace": {old: "text", new: "text", all: "flag"},
@@ -1302,6 +1518,11 @@ const groups = [
   "answer",
   "meeting",
   "member",
+  "event",
+  "sprint",
+  "artifact",
+  "held",
+  "request",
   "agents",
 ];
 
@@ -1639,15 +1860,41 @@ export async function run(argv, world = {}) {
     return one;
   }
 
+  // Besides the projects: the library's own place on the service, where
+  // the person lets their agents see all of their SRI (it is a project
+  // that only they are in, marked by a document of kind "space"). It holds
+  // what is in no project, and what agents ask the app to do.
   let all;
+  let place;
   async function projects() {
     if (!all) {
       const listed = (await call("GET", "/projects")).projects;
-      all = await Promise.all(listed.map(async (one) => load(one.id)));
+      const loaded = await Promise.all(listed.map(async (one) => load(one.id)));
+      place = loaded.find((one) => one.body("space", one.id));
+      all = loaded.filter((one) => one !== place);
     }
 
     return all;
   }
+
+  async function library() {
+    await projects();
+    if (!place) {
+      throw new Fail(
+        "Only the projects the person shares reach you: they have not let their agents see the rest of their SRI.",
+        [
+          'They switch it on in the app: SRI, Agents, "Everything in my SRI, not only the projects I share".',
+          "sri help everything says what is there then.",
+        ],
+      );
+    }
+
+    return place;
+  }
+
+  // "none" where a project is asked for: what is in no project.
+  const isNone = (ref) =>
+    ["none", "no project", "-"].includes(String(ref).trim().toLowerCase());
 
   async function project(ref) {
     if (ref === undefined) {
@@ -1664,10 +1911,17 @@ export async function run(argv, world = {}) {
 
   // The projects a thing is looked for in: the one named with --project, or
   // every one.
-  async function scope(opts) {
-    return opts.project === undefined
-      ? projects()
-      : [await project(opts.project)];
+  async function scope(opts, withPlace = false) {
+    if (opts.project === undefined) {
+      const every = await projects();
+      return withPlace && place ? [...every, place] : every;
+    }
+
+    return [
+      withPlace && isNone(opts.project)
+        ? await library()
+        : await project(opts.project),
+    ];
   }
 
   // A question, answer, meeting or step by what was typed, with its project.
@@ -1677,7 +1931,10 @@ export async function run(argv, world = {}) {
     }
 
     const items = [];
-    for (const one of await scope(opts)) {
+    for (const one of await scope(
+      opts,
+      kind === "question" || kind === "answer",
+    )) {
       const listed =
         kind === "question"
           ? one.questions.map((item) => ({id: item.id, label: item.text}))
@@ -1754,6 +2011,10 @@ export async function run(argv, world = {}) {
       if (refused.length === 0) {
         if (all) {
           all = all.map((one) => (one.id === current.id ? current : one));
+        }
+
+        if (place?.id === current.id) {
+          place = current;
         }
 
         // This agent knows what it changed itself.
@@ -2059,9 +2320,87 @@ export async function run(argv, world = {}) {
   const stepLine = (step) =>
     `[${step.done ? "x" : " "}] ${short(step.id)}  ${step.text}`;
 
-  // The projects a list is of: the one named, or all of them.
-  async function listed(ref) {
-    return ref === undefined ? projects() : [await project(ref)];
+  // The projects a list is of: the one named, or all of them; `withPlace`
+  // where what is in no project counts too.
+  async function listed(ref, withPlace = false) {
+    return scope({project: ref}, withPlace);
+  }
+
+  // One thing of the library's own place, by what was typed for it.
+  async function outside(kind, ref, what, label) {
+    if (ref === undefined) {
+      throw new Fail(`Say which ${what}.`);
+    }
+
+    const one = await library();
+    const found = pick(
+      one.of(kind).map((item) => ({
+        id: kind === "held" ? item.meeting : item.id,
+        key: item.id,
+        label: String(item[label] ?? ""),
+        item,
+      })),
+      ref,
+      what,
+    );
+    return {...found, place: one};
+  }
+
+  // Asks the app to do what only it can, and waits a while for it. The
+  // app does it when it is open, as the person pressing the button would.
+  async function askApp(what, args, opts, doing) {
+    const one = await library();
+    const about = one.body("space", one.id);
+    if (!about.act) {
+      throw new Fail(
+        `${doing} is done by the person's app, and they have not let agents act through it.`,
+        'They switch it on in the app: SRI, Agents, "Let them act through this app".',
+      );
+    }
+
+    const wait = opts.wait === undefined ? 45 : Number(opts.wait);
+    if (!Number.isFinite(wait) || wait < 0 || wait > 600) {
+      throw new Fail("--wait is a number of seconds, at most 600.");
+    }
+
+    const id = crypto.randomUUID();
+    await commit(one, async () => [
+      {
+        kind: "request",
+        id,
+        body: {
+          do: what,
+          args,
+          state: "asked",
+          askedAt: now().toISOString(),
+          result: "",
+          doneAt: "",
+        },
+      },
+    ]);
+    const until = now().getTime() + wait * 1000;
+    let answer = {state: "asked", result: ""};
+    while (answer.state === "asked" && now().getTime() < until) {
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(4000);
+      // eslint-disable-next-line no-await-in-loop
+      answer = (await load(one.id)).body("request", id) ?? answer;
+    }
+
+    result = {request: id, state: answer.state, result: answer.result};
+    if (answer.state === "done") {
+      say(`${doing}: done by the app. ${answer.result}`.trim());
+    } else if (answer.state === "asked") {
+      say(
+        `${doing}: asked of the app (request ${short(id)}), and not done yet. The app does it when it is open on the person's computer; it last brought things up to date around ${String(about.seenAt).slice(11, 16)} UTC on ${String(about.seenAt).slice(0, 10)}. How it went: sri request show ${short(id)}`,
+      );
+    } else {
+      throw new Fail(
+        `${doing}: the app ${answer.state === "refused" ? "refused" : "tried and it did not go through"}. ${answer.result}`.trim(),
+      );
+    }
+
+    return answer;
   }
 
   // The notes of a project as they were last read here, for "notes set".
@@ -2320,7 +2659,21 @@ export async function run(argv, world = {}) {
       say(
         `${name} (Zulip number ${me.user_id})${me.agent ? `, as their agent ${quote(me.agent)}` : ""}, at ${serviceAddress()}.`,
       );
-      result = {...me, name, service: serviceAddress()};
+      await projects();
+      const about = place?.body("space", place.id);
+      say(
+        about
+          ? `You see everything in their SRI, not only shared projects. ${about.act ? "The app acts for you when asked (calendar, Zulip posts, deleting)" : 'The app does not act for you: that is "Let them act through this app", under Agents in SRI'}. It last brought things up to date around ${String(about.seenAt).slice(11, 16)} UTC on ${String(about.seenAt).slice(0, 10)}.`
+          : 'You see the projects they share, and nothing else of their SRI: that is "Everything in my SRI", under Agents in the app.',
+      );
+      result = {
+        ...me,
+        name,
+        service: serviceAddress(),
+        everything: Boolean(about),
+        act: Boolean(about?.act),
+        appSeen: about?.seenAt,
+      };
     },
 
     async agents(args) {
@@ -2403,6 +2756,28 @@ export async function run(argv, world = {}) {
         }
       }
 
+      if (place) {
+        const sprint = place.body("sprint", "sprint");
+        say("");
+        say(
+          `Outside projects: ${[
+            plural(place.of("event").length, "event"),
+            sprint ? `the sprint ${quote(sprint.label)}` : "no sprint",
+            plural(place.questions.length, "question"),
+            plural(
+              place.of("paper").filter((paper) => !paper.ofAnswer).length,
+              "artifact",
+            ),
+            plural(place.of("held").length, "meeting held", "meetings held"),
+          ].join(", ")}. (sri help everything)`,
+        );
+      } else {
+        say("");
+        say(
+          'Only shared projects are listed: the rest of their SRI (other projects, events, artifacts, held meetings) reaches you when the person switches on "Everything in my SRI" under Agents in the app.',
+        );
+      }
+
       result = {
         projects: listed.map((one) => ({
           id: one.id,
@@ -2410,6 +2785,7 @@ export async function run(argv, world = {}) {
           role: one.role,
           rev: one.rev,
         })),
+        everything: Boolean(place),
       };
     },
 
@@ -2525,7 +2901,10 @@ export async function run(argv, world = {}) {
     },
 
     async changes(args, opts) {
-      const one = await project(args[0]);
+      const one =
+        isNone(args[0] ?? "") || args[0] === "library"
+          ? await library()
+          : await project(args[0]);
       const self = await me();
       const when = (doc) =>
         `${new Date(doc.updated * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -2561,7 +2940,17 @@ export async function run(argv, world = {}) {
                 ? `meeting ${short(id)} ${brief(body(kind, id)?.title, 60)}`
                 : kind === "person"
                   ? `what is kept about ${body(kind, id)?.name ?? `Zulip user ${id}`}`
-                  : `${kind} ${id}`;
+                  : kind === "event"
+                    ? `event ${short(id)} ${brief(body(kind, id)?.label, 60)}`
+                    : kind === "sprint"
+                      ? "the sprint"
+                      : kind === "paper"
+                        ? `artifact ${short(id)} ${brief(body(kind, id)?.title, 60)}`
+                        : kind === "held"
+                          ? `the held meeting ${brief(body(kind, id)?.title, 60)}`
+                          : kind === "request"
+                            ? `request ${short(id)} to the app (${body(kind, id)?.do ?? ""})`
+                            : `${kind} ${id}`;
 
       if (opts.since !== undefined) {
         // Everything that changed after a state, whoever did it: the
@@ -2627,7 +3016,12 @@ export async function run(argv, world = {}) {
         const before = mind.docs[key];
         const doc = one.docs.get(key);
         const after = doc?.body ?? undefined;
-        if (same(before, after) || (kind === "person" && !before)) {
+        if (
+          same(before, after) ||
+          (kind === "person" && !before) ||
+          // Kept by the app as it goes: no news.
+          ["space", "transcript", "transcript-shared"].includes(kind)
+        ) {
           continue;
         }
 
@@ -2832,7 +3226,7 @@ export async function run(argv, world = {}) {
 
     async "question list"(args, opts) {
       const questions = [];
-      for (const one of await listed(args[0])) {
+      for (const one of await listed(args[0], true)) {
         const wanted = one.questions.filter(
           (question) =>
             !opts.unanswered || one.answers(question.id).length === 0,
@@ -2869,6 +3263,464 @@ export async function run(argv, world = {}) {
       }
 
       result = {meetings};
+    },
+
+    // ------------------------------------------------- outside projects
+
+    async "event list"() {
+      const one = await library();
+      const events = one
+        .of("event")
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      const today = now().toISOString().slice(0, 10);
+      for (const event of events) {
+        say(eventLine(event, today));
+      }
+
+      if (events.length === 0) {
+        say("No events.");
+      }
+
+      const sprint = one.body("sprint", "sprint");
+      say(
+        sprint
+          ? `The sprint: ${sprint.label}, ${dayWithWeekday(sprint.start)} to ${dayWithWeekday(sprint.end)}.`
+          : "No sprint is set.",
+      );
+      result = {events, sprint: sprint ?? null};
+    },
+
+    async "event show"(args) {
+      const found = await outside("event", args[0], "event", "label");
+      const today = now().toISOString().slice(0, 10);
+      say(eventLine(found.item, today));
+      if (found.item.detail) {
+        say("");
+        say(found.item.detail);
+      }
+
+      result = found.item;
+    },
+
+    async "event add"(args, opts) {
+      const one = await library();
+      if (args.length !== 1 || opts.date === undefined) {
+        throw new Fail(
+          "An event is a name and a day: sri event add NAME --date DAY",
+        );
+      }
+
+      const id = crypto.randomUUID();
+      const body = eventOf(
+        {
+          label: "",
+          date: "",
+          end: null,
+          place: "",
+          detail: "",
+          dismissed: false,
+        },
+        {...opts, label: args[0]},
+      );
+      await commit(one, async () => [{kind: "event", id, body}]);
+      say(
+        `Added the event ${short(id)}: ${eventLine({id, ...body}, "").slice(10)}`,
+      );
+      result = {id, ...body};
+    },
+
+    async "event set"(args, opts) {
+      const found = await outside("event", args[0], "event", "label");
+      if (Object.keys(opts).every((key) => key in everywhere)) {
+        throw new Fail("Say what to change.", [
+          "",
+          details.event.split("\n\n")[0],
+        ]);
+      }
+
+      const done = await commitDoc(found.place, "event", found.id, (body) => {
+        Object.assign(body, eventOf(body, opts));
+      });
+      say(
+        done.changed
+          ? `Changed the event ${short(found.id)} ${quote(done.project.body("event", found.id).label)}:${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      sayChanged("event", found.id, done);
+      result = {id: found.id, changed: done.changed};
+    },
+
+    async "event rm"(args) {
+      const found = await outside("event", args[0], "event", "label");
+      const was = found.place.body("event", found.id);
+      await commit(found.place, async () => [
+        {kind: "event", id: found.id, body: null},
+      ]);
+      say(`Removed the event ${short(found.id)} ${quote(was.label)}.`);
+      keepRemoved(found.id, {
+        what: "event",
+        label: was.label,
+        project: found.place.id,
+        docs: [{kind: "event", id: found.id, body: was}],
+      });
+      result = {id: found.id, removed: was};
+    },
+
+    async "sprint show"() {
+      const one = await library();
+      const sprint = one.body("sprint", "sprint");
+      say(
+        sprint
+          ? `The sprint: ${sprint.label}, ${dayWithWeekday(sprint.start)} to ${dayWithWeekday(sprint.end)}.`
+          : "No sprint is set.",
+      );
+      result = {sprint: sprint ?? null};
+    },
+
+    async "sprint set"(args, opts) {
+      const one = await library();
+      const before = one.body("sprint", "sprint");
+      const body = {
+        label: text(opts.label ?? before?.label ?? "", "The sprint's name", {
+          min: 1,
+          max: 80,
+          trim: true,
+        }),
+        start: dayOf(opts.start ?? before?.start ?? "", "--start"),
+        end: dayOf(opts.end ?? before?.end ?? "", "--end"),
+      };
+      if (body.start > body.end) {
+        throw new Fail("The sprint ends on or after the day it starts.");
+      }
+
+      const done = await commit(one, async () => [
+        {kind: "sprint", id: "sprint", body},
+      ]);
+      say(
+        done.changed
+          ? `The sprint is ${body.label}, ${dayWithWeekday(body.start)} to ${dayWithWeekday(body.end)}.`
+          : "It was so already; nothing changed.",
+      );
+      result = {sprint: body, changed: done.changed};
+    },
+
+    async "sprint clear"() {
+      const one = await library();
+      const done = await commit(one, async () => [
+        {kind: "sprint", id: "sprint", body: null},
+      ]);
+      say(done.changed ? "There is no sprint now." : "There was none.");
+      result = {sprint: null, changed: done.changed};
+    },
+
+    async "artifact list"(args) {
+      const one = await library();
+      const every = await projects();
+      const wanted =
+        args[0] === undefined
+          ? undefined
+          : isNone(args[0])
+            ? null
+            : (await project(args[0])).id;
+      const listedHere = one
+        .of("paper")
+        .filter(
+          (paper) =>
+            !paper.ofAnswer &&
+            (wanted === undefined || (paper.projectId ?? null) === wanted),
+        );
+      for (const paper of listedHere) {
+        say(artifactLine(paper, every));
+      }
+
+      if (listedHere.length === 0) {
+        say("No artifacts.");
+      }
+
+      result = {artifacts: listedHere};
+    },
+
+    async "artifact show"(args) {
+      const found = await outside("paper", args[0], "artifact", "title");
+      say(artifactLine(found.item, await projects()));
+      if (found.item.description) {
+        say("");
+        say(found.item.description);
+      }
+
+      say("");
+      say("Its file is on the person's computer and does not reach this tool.");
+      result = found.item;
+    },
+
+    async "artifact set"(args, opts) {
+      const found = await outside("paper", args[0], "artifact", "title");
+      if (Object.keys(opts).every((key) => key in everywhere)) {
+        throw new Fail("Say what to change.", [
+          "",
+          details.artifact.split("\n\n")[0],
+        ]);
+      }
+
+      const into =
+        opts.project === undefined
+          ? undefined
+          : isNone(opts.project)
+            ? null
+            : (await project(opts.project)).id;
+      const done = await commitDoc(found.place, "paper", found.id, (body) => {
+        if (opts.title !== undefined) {
+          body.title = titleOf(opts.title, "An artifact's name");
+        }
+
+        if (opts.description !== undefined) {
+          body.description = text(opts.description, "A description", {
+            max: 5000,
+          });
+        }
+
+        if (opts.tags !== undefined) {
+          body.tags = [
+            ...new Set(
+              opts.tags
+                .split(",")
+                .map((tag) => text(tag, "A tag", {max: 40, trim: true}))
+                .filter(Boolean),
+            ),
+          ];
+          if (body.tags.length > 30) {
+            throw new Fail("An artifact has at most 30 tags.");
+          }
+        }
+
+        if (opts.kind !== undefined) {
+          body.kind =
+            opts.kind === "none"
+              ? null
+              : oneOf(opts.kind, ["own", "context"], "--kind");
+        }
+
+        if (into !== undefined) {
+          body.projectId = into;
+        }
+      });
+      say(
+        done.changed
+          ? `Changed the artifact ${short(found.id)} ${quote(done.project.body("paper", found.id).title)}:${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      sayChanged("paper", found.id, done);
+      result = {id: found.id, changed: done.changed};
+    },
+
+    async "held list"() {
+      const one = await library();
+      const meetings = one
+        .of("held")
+        .sort((a, b) => String(b.start).localeCompare(String(a.start)));
+      for (const meeting of meetings) {
+        say(heldLine(meeting));
+      }
+
+      if (meetings.length === 0) {
+        say(
+          "No meetings with notes are kept on the person's computer (or the app has not sent them yet).",
+        );
+      }
+
+      result = {
+        meetings: meetings.map(({notes, brief, ...rest}) => rest),
+      };
+    },
+
+    async "held show"(args, opts) {
+      const found = await outside("held", args[0], "held meeting", "title");
+      const meeting = found.item;
+      say(`# ${meeting.title}`);
+      say(heldLine(meeting));
+      say(
+        `Who was there: ${(meeting.participants ?? []).join(", ") || "not known"}`,
+      );
+      if (meeting.problem) {
+        say(`Could not be prepared: ${meeting.problem}`);
+      }
+
+      if (meeting.driveUrl) {
+        say(`Saved to Drive: ${meeting.driveUrl}`);
+      }
+
+      const brief = meeting.brief;
+      if (brief?.inShort) {
+        say("");
+        say("## In short");
+        say(brief.inShort);
+        for (const [heading, list, show] of [
+          ["Decisions", brief.decisions, (item) => item.text],
+          [
+            "Actions",
+            brief.actions,
+            (item) =>
+              `${item.owner ? `${item.owner}: ` : ""}${item.task}${item.due ? ` (by ${item.due})` : ""}`,
+          ],
+          ["Open questions", brief.questions, (item) => item.text],
+          [
+            "Discussed",
+            brief.discussion,
+            (item) => `${item.topic}: ${item.gist}`,
+          ],
+        ]) {
+          if ((list ?? []).length > 0) {
+            say(`${heading}:`);
+            for (const item of list) {
+              say(`- ${show(item)}`);
+            }
+          }
+        }
+      }
+
+      say("");
+      say(
+        `## Notes (${meeting.notesShared ? "the version that may be shared" : "private"}${meeting.approved ? ", approved" : ""})`,
+      );
+      say(meeting.notes || "(none yet)");
+      if (opts.transcript) {
+        say("");
+        say("## What was said");
+        say(heldSaid(found.place, meeting, opts.shared));
+      } else {
+        say("");
+        say(
+          `(What was said, ${meeting.transcriptParts ? "in full" : "none kept"}: sri held transcript ${quote(meeting.title)}${meeting.transcriptSharedParts === null ? "" : "; --shared for the version that may be shared"})`,
+        );
+      }
+
+      result = {...meeting, id: meeting.meeting};
+    },
+
+    async "held transcript"(args, opts) {
+      const found = await outside("held", args[0], "held meeting", "title");
+      const said = heldSaid(found.place, found.item, opts.shared);
+      say(said);
+      result = {id: found.item.meeting, transcript: said};
+    },
+
+    async "held set"(args, opts) {
+      const found = await outside("held", args[0], "held meeting", "title");
+      const kinds = [
+        "research",
+        "private",
+        "undecided",
+        "done",
+        "skipped",
+        "retry",
+      ];
+      const asked = kinds.filter((kind) => opts[kind]);
+      if (asked.length + (opts.notes === undefined ? 0 : 1) !== 1) {
+        throw new Fail(
+          "Say one thing: --research, --private, --undecided, --done, --skipped, --retry, or --notes T.",
+        );
+      }
+
+      await askApp(
+        "held",
+        opts.notes === undefined
+          ? {meeting: found.item.meeting, what: asked[0]}
+          : {meeting: found.item.meeting, what: "notes", notes: opts.notes},
+        opts,
+        opts.notes === undefined
+          ? `Marking the held meeting ${quote(found.item.title)} as ${asked[0]}`
+          : `Changing the notes of the held meeting ${quote(found.item.title)}`,
+      );
+    },
+
+    async "request list"() {
+      const one = await library();
+      const requests = one
+        .of("request")
+        .sort((a, b) => String(a.askedAt).localeCompare(String(b.askedAt)));
+      for (const request of requests) {
+        say(
+          `${short(request.id)}  ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC  ${request.do} ${JSON.stringify(request.args).slice(0, 120)}  ${request.state}${request.result ? `: ${request.result}` : ""}`,
+        );
+      }
+
+      if (requests.length === 0) {
+        say(
+          "Nothing was asked of the app (answered requests go after two weeks).",
+        );
+      }
+
+      result = {requests};
+    },
+
+    async "request show"(args) {
+      const found = await outside("request", args[0], "request", "do");
+      const request = found.item;
+      say(
+        `Request ${short(request.id)}, asked ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC: ${request.do} ${JSON.stringify(request.args)}`,
+      );
+      say(
+        request.state === "asked"
+          ? "Not done yet: the app does it when it is open on the person's computer."
+          : `${request.state}${request.doneAt ? `, ${String(request.doneAt).slice(0, 16).replace("T", " ")} UTC` : ""}: ${request.result}`,
+      );
+      result = request;
+    },
+
+    async "meeting calendar"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const plan = found.project.body("plan", found.id);
+      if (!opts.cancel && (!plan.date || !plan.time)) {
+        throw new Fail(
+          "The meeting needs a day and a time before it can be put in the calendar: sri meeting set MEETING --date … --time … --zone …",
+        );
+      }
+
+      if (opts.cancel && !plan.event) {
+        throw new Fail(
+          "This meeting is not in Google Calendar: nothing to cancel.",
+        );
+      }
+
+      await askApp(
+        "calendar",
+        {meeting: found.id, what: opts.cancel ? "cancel" : "send"},
+        opts,
+        opts.cancel
+          ? `Cancelling the calendar event of ${quote(plan.title)}`
+          : plan.event
+            ? `Updating the invitation of ${quote(plan.title)}`
+            : `Putting ${quote(plan.title)} in Google Calendar and inviting`,
+      );
+    },
+
+    async "meeting post"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const plan = found.project.body("plan", found.id);
+      await askApp(
+        "post-meeting",
+        {meeting: found.id},
+        opts,
+        `Posting ${quote(plan.title)} as a thread in the project's Zulip channel`,
+      );
+    },
+
+    async "project delete"(args, opts) {
+      const one = await project(args[0]);
+      if (opts.yes !== true) {
+        throw new Fail(
+          `Deleting ${quote(one.title)} takes it out of the person's SRI with its notes, next steps, questions, answers and meetings${one.members.length > 1 ? `; the other ${plural(one.members.length - 1, "person", "people")} in it keep it` : ", for good"}. This tool cannot put a project back.`,
+          "If that is what the person asked for, say it again with --yes.",
+        );
+      }
+
+      await askApp(
+        "delete-project",
+        {project: one.id},
+        opts,
+        `Deleting the project ${quote(one.title)}`,
+      );
+      all = undefined;
     },
 
     async "notes show"(args) {
@@ -3076,7 +3928,9 @@ export async function run(argv, world = {}) {
     },
 
     async "question add"(args, opts) {
-      const one = await project(args[0]);
+      const one = isNone(args[0] ?? "")
+        ? await library()
+        : await project(args[0]);
       if (args.length > 2) {
         throw new Fail(
           "A question is one text: put it in quotation marks. Its longer statement goes in --detail.",
@@ -3891,7 +4745,10 @@ export async function run(argv, world = {}) {
       args[0],
       "removed thing",
     ).one;
-    const start = (await projects()).find((one) => one.id === found.project);
+    await projects();
+    const start = [...all, ...(place ? [place] : [])].find(
+      (one) => one.id === found.project,
+    );
     if (!start) {
       throw new Fail(
         "The project it was in is no longer one the person is in.",
@@ -4001,6 +4858,107 @@ export async function run(argv, world = {}) {
         [verb === "rm" ? "removed" : "done"]: verb !== "undone",
       };
     };
+  }
+
+  // An event in a line: its day or days with the day of the week, where it
+  // is, and how far off.
+  function eventLine(event, today) {
+    const days =
+      event.end && event.end !== event.date
+        ? `${dayWithWeekday(event.date)} to ${dayWithWeekday(event.end)}`
+        : dayWithWeekday(event.date);
+    return `${short(event.id)}  ${days}  ${event.label}${event.place ? `, ${event.place}` : ""}${today !== "" && (event.end ?? event.date) < today ? "  (past)" : ""}`;
+  }
+
+  // An event as it is after what was said, checked as the app checks it.
+  function eventOf(before, opts) {
+    const after = {
+      label: before.label,
+      date: before.date,
+      end: before.end ?? null,
+      place: before.place ?? "",
+      detail: before.detail ?? "",
+      // Changed, it is announced in the app's bar again.
+      dismissed: false,
+    };
+    if (opts.label !== undefined) {
+      after.label = text(opts.label, "An event's name", {
+        min: 1,
+        max: 80,
+        trim: true,
+      });
+    }
+
+    if (opts.date !== undefined) {
+      after.date = dayOf(opts.date, "--date");
+    }
+
+    if (opts.end !== undefined) {
+      after.end = dayOrNone(opts.end, "--end");
+    }
+
+    if (opts.place !== undefined) {
+      after.place = text(opts.place, "A place", {max: 200, trim: true});
+    }
+
+    if (opts.detail !== undefined) {
+      after.detail = text(opts.detail, "An event's details", {max: 5000});
+    }
+
+    if (after.end !== null && after.end < after.date) {
+      throw new Fail("An event ends on or after the day it starts.");
+    }
+
+    return after;
+  }
+
+  function artifactLine(paper, every) {
+    const of = every.find((one) => one.id === paper.projectId);
+    return `${short(paper.id)}  ${paper.title}  (${[
+      paper.fileName,
+      paper.kind === "own"
+        ? "self-made"
+        : paper.kind === "context"
+          ? "context"
+          : "kind not said",
+      of ? `in ${quote(of.title)}` : "in no project",
+      ...((paper.tags ?? []).length > 0
+        ? [`tags: ${paper.tags.join(", ")}`]
+        : []),
+    ].join("; ")})`;
+  }
+
+  const heldLine = (meeting) =>
+    `${short(String(meeting.meeting))}  ${String(meeting.start).slice(0, 16).replace("T", " ")} UTC  ${meeting.title}  (${[
+      meeting.status,
+      meeting.research === null || meeting.research === undefined
+        ? "research or private: not decided"
+        : meeting.research
+          ? "research"
+          : "private",
+      plural((meeting.participants ?? []).length, "person", "people"),
+    ].join("; ")})`;
+
+  // What was said in a held meeting, put together from its parts.
+  function heldSaid(one, meeting, shared) {
+    const count = shared
+      ? meeting.transcriptSharedParts
+      : meeting.transcriptParts;
+    if (shared && count === null) {
+      throw new Fail(
+        "This meeting has no version that may be shared: it is private, or not a research meeting.",
+      );
+    }
+
+    const said = Array.from(
+      {length: count ?? 0},
+      (_, at) =>
+        one.body(
+          shared ? "transcript-shared" : "transcript",
+          `${meeting.id}.${at + 1}`,
+        )?.text ?? "",
+    ).join("");
+    return said === "" ? "(nothing is kept of what was said)" : said;
   }
 
   // Names as plain text, each once whatever its case.
@@ -4133,6 +5091,11 @@ export async function run(argv, world = {}) {
     ) {
       name = "projects";
       words.shift();
+    } else if (
+      ["events", "artifacts", "requests"].includes(name) ||
+      (name === "sprint" && (words.length === 0 || words[0].startsWith("--")))
+    ) {
+      name = name === "sprint" ? "sprint show" : `${name.slice(0, -1)} list`;
     } else if (groups.includes(name) && name !== "agents") {
       const verb = words.shift();
       const known = Object.keys(commands)

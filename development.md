@@ -677,10 +677,35 @@ it is kept).
   - **What it removed** is kept there too (`removed-<id>.json`) until
     `sri restore` puts it back, and what it changed is written down as it
     was said (`log.json`, `sri log`).
-  - **What it cannot do**, and says so: delete a project (the service
-    refuses an agent that); put a meeting in Google Calendar or change
-    its event there; anything with files, events, the sprint or meetings
-    with a transcript, which are not shared. An answer's file is on the
+  - **Everything else, and the app acting** (feature S14). Where the
+    person ticks "Everything in my SRI" on the Agents page
+    (`library.agents.see`), the window makes the library a place of its
+    own on the service (`keepForAgents`: a project whose id is
+    `agents.space`, with only the person in it) and begins to keep every
+    project only they are in there too. `SriShare` treats the place as a
+    project whose documents are `spaceDocs(library, held, seenAt)`:
+    a `space` document that marks it (and says whether the app acts, and
+    when it was last there, to the quarter hour); `event`, `sprint`,
+    `question`, `answer` and `paper`, which go both ways
+    (`applySpaceDocs`); `held`, `transcript` and `transcript-shared`,
+    which go one way, since the app writes its own over whatever an
+    agent wrote; and `request`, which is an agent's. A request
+    (`agentRequestSchema`) is never changed by the bringing up to date
+    itself: `SriShare.requests()` gives those not answered, the window
+    carries each out (`carryOut`, with `planEvent`, `postPlan`,
+    `deleteProject`, the meetings' calls or `send`, so that an agent
+    meets what a person meets) and hands the answer to `SriShare.answer`,
+    which keeps it in `share.json` until the service has it. An answered
+    request is taken off the service after two weeks. A request is done
+    at least once: if the app stops between doing and answering, it does
+    it again. With "Let them act through this app" unticked every request
+    is refused in words. Unticking the first box leaves the place and the
+    projects kept for agents alone (`setAgents`), which deletes them on
+    the service.
+  - **What it cannot do**, and says so: delete a project by itself (the
+    service refuses an agent that; it asks the app); put a meeting in
+    Google Calendar by itself; approve or publish a research meeting's
+    shared notes, ever; anything with the files themselves. An answer's file is on the
     person's computer and goes when the answer is removed; restoring the
     answer does not bring the file back.
   - To try it: `OVERLAY_DEV_AUTH=1 ... uv run python overlay_service.py`

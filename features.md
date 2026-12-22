@@ -919,10 +919,15 @@ meets. None of them has a switch.
   the person sends it to the overlay's bot in Zulip as a direct message.
   What the agent changes shows in the app of everyone in the project like
   any other change, and what they change the agent sees at its next
-  command. The agent cannot delete a project, cannot put a meeting in
-  Google Calendar or change its event there (the tool says when a changed
-  meeting is in someone's calendar and who has to update the invitation),
-  and reaches nothing of the person's on the service but projects.
+  command. By itself the agent reaches shared projects only, cannot delete
+  a project, and cannot put a meeting in Google Calendar or change its
+  event there (the tool says when a changed meeting is in someone's
+  calendar and who has to update the invitation). Where the person
+  switches it on in the app (S14), it also reaches everything else in
+  their SRI (events, the sprint, questions outside projects, artifacts by
+  what is said about them, held meetings with what was said) and asks the
+  app to do what only the app can. It reaches nothing of the person's on
+  the service but that.
   `sri changes` tells the agent what the others changed since it last
   asked, thing by thing; `sri log` what it changed itself; `sri restore`
   puts back what it removed. `sri agents` lists the agents signed in as
@@ -959,9 +964,9 @@ meets. None of them has a switch.
   agent read them. S10: a meeting the tool plans is not in any calendar
   until someone presses the button in the app, and one that is there is
   not removed by the tool. S9: people are named by Zulip number and name,
-  as the app does. S3, S4, S6: meetings with a transcript, files, events
-  and the sprint are on the person's computer only and are out of its
-  reach. It needs a version of the overlay service with agents (its
+  as the app does. S14: without its switches, meetings with a transcript,
+  artifacts, events and the sprint are out of its reach; files always
+  are. It needs a version of the overlay service with agents (its
   `/health` says `"agents": true`); against one without, it says so.
 - **Code:** `sri-cli/sri.mjs`, one file without dependencies;
   `sri-cli/README.md`. The service's side (the sign-in, the mark, what an
@@ -971,6 +976,84 @@ meets. None of them has a switch.
   with the app's own code, and beside a library kept up to date as the
   window does. Tried by hand against the service's test copy, with the app
   open on the same project, and by Claudes that knew only the README.
+- **Since:** Not released. Needs a version of the overlay service that
+  lets agents sign in.
+
+### S14 · Agents: the whole library, and the app acting for them
+
+- **Does:** A page **Agents** in SRI lists the agents signed in as the
+  person (S13) with when each signed in and was last active, and signs one
+  out. It holds two switches, both off until the person turns them on.
+  **Everything in my SRI, not only the projects I share**: the person's
+  whole SRI is then kept on the overlay service for them and their agents
+  alone. Every project that only they are in is kept there, shared with
+  nobody; and the library gets a place of its own there with what is in
+  no project: events, the sprint, questions outside projects with their
+  answers, what is said about each artifact (not its file), and the
+  meetings kept on this computer with their notes, the notes in brief and
+  what was said. An agent changes the events, the sprint, those questions
+  and answers and what is said about an artifact, and the app takes that
+  in like a change to a shared project. Switched off, the place and those
+  projects are taken off the service again; what is on the computer stays.
+  **Let them act through this app**: an agent asks the app to do what only
+  it can, and the app does it while it is open, with the code of the
+  button a person would press, and writes back how it went: put a planned
+  meeting in Google Calendar, update or cancel its invitation, post a
+  meeting as a thread in Zulip, delete a project, mark a held meeting as
+  research or private, done or skipped, prepare it again or change its
+  notes, or any other change to the library. The page lists what was
+  asked since the app was opened, by which agent, and how it went.
+  Approving a research meeting's shared notes, saving them to Drive or the
+  collection, and changing these switches are never done for an agent.
+- **Where:** Desktop app, SRI side: the last item of the left column.
+- **Switch:** The two boxes on the page, each off at first; acting needs
+  seeing. An agent that is signed out can do nothing. Where the overlay
+  service does not let agents sign in, the page says so and the boxes do
+  nothing useful.
+- **Data:** With the first box ticked, the overlay service keeps, for the
+  person alone: every project only they are in, as S11 keeps a shared
+  one; and in the library's own place the events, the sprint, the
+  questions outside projects and their answers, each artifact's name,
+  file name, size, tags, kind, description and project, and each meeting
+  kept on this computer with its title, time, who was there, notes, brief
+  and transcript (and the shared version of the transcript where there is
+  one). That is text of meetings, which is other people's words too, on
+  Iliad's server, readable by its administrators. Files are not sent. A
+  project with other people in it that is not shared is not sent either.
+  Requests from agents and the app's answers are kept in the same place
+  for two weeks. The library file keeps the two switches and the id of the
+  place (`agents`); `share.json` keeps the answers until the service has
+  them. With the second box ticked, an agent's request can make the app
+  send a calendar invitation (Google mails the people invited) or post a
+  message in Zulip as the person.
+- **Meets:** S11, whose bringing up to date it rides: the library's place
+  is a project on the service that only the person is in, marked by a
+  document of kind "space", kept up to date in the same round, by the same
+  merging. An app from before this change sees that project and finds
+  nothing in it to show. S13, whose agents it serves: the tool reads the
+  place and writes requests into it. S10: the calendar and the post are
+  the page's own (`planEvent`, `postPlan`), so every refusal a person
+  would meet (no day or time, not signed in to Google, someone else's
+  event, no channel) is what the agent is told. S5: deleting goes through
+  `deleteProject`, which leaves a shared project to the others and does
+  not delete a project with a meeting in the calendar. S3: held meetings
+  are read through `Meetings` once a minute at most; they are this
+  computer's, whoever is signed in to Zulip (see S12), so with two
+  accounts on one computer each one's agents are given the same meetings
+  the app shows that account. S12: the switches and the place belong to
+  the account's library. S9: a project is "only theirs" by its members.
+- **Code:** `app/common/sri.ts` (`agents`, the action of that name);
+  `app/common/sri-share.ts` (`spaceDocs`, `applySpaceDocs`,
+  `agentRequestSchema`); `app/main/sri-share.ts` (`docs`, `requests`,
+  `answer`); `app/main/sri.ts` (`share.held`, `sri-agent-requests`);
+  `app/renderer/js/pages/sri.ts` (`keepForAgents`, `answerAgents`,
+  `carryOut`, `setAgents`, `loadAgents`);
+  `app/renderer/js/pages/sri-views.ts` (`agentsPanel`).
+- **Checked by:** `tests/sri-share.test.mjs` (the place both ways, held
+  meetings one way, the cycle of a request), `tests/sri-ui.test.mjs` (the
+  page, the switches, requests carried out and refused, taking it all off
+  again) and `tests/sri-cli.test.mjs` (the tool against the same code),
+  run by the pull-request checks.
 - **Since:** Not released. Needs a version of the overlay service that
   lets agents sign in.
 

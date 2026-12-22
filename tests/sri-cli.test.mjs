@@ -1538,3 +1538,351 @@ test("the app and the agent work in one project at the same time", async (t) => 
   assert.match(await ok("show", "together"), /\[x\] \w{8} {2}From the agent/);
   assert.ok(question.id);
 });
+
+test("everything else in the person's SRI, and the app acting for the agent", async (t) => {
+  // The person's computer, with the library, and its app bringing things
+  // up to date as the window does.
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-all-"));
+  t.after(async () => fs.rm(directory, {recursive: true, force: true}));
+  const store = new SriStore(directory);
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: zulip.map((one) => ({
+      zulipId: one.user_id,
+      name: one.name,
+      email: `user${one.user_id}@zulip.invalid`,
+    })),
+  });
+  const share = new SriShare(store);
+  const {service, world, sri, ok, json} = await agent(t);
+  const library = () => store.read();
+  store.act({type: "create-project", title: "Mine alone", description: ""});
+  const [project] = library().projects;
+  store.act({type: "ask", text: "In no project?", detail: "", projectId: null});
+  store.act({
+    type: "save-event",
+    id: null,
+    label: "Retreat",
+    date: "2027-02-01",
+    end: "2027-02-05",
+    place: "Lisbon",
+    detail: "Bring slides.",
+  });
+  store.change((draft) => {
+    draft.papers.push({
+      id: "88888888-8888-4888-8888-888888888888",
+      title: "Toy models",
+      fileName: "toy.pdf",
+      size: 1000,
+      tags: ["sae"],
+      projectId: null,
+      createdAt: new Date().toISOString(),
+      openedAt: null,
+      kind: null,
+      description: "",
+      ofAnswer: false,
+    });
+  });
+  share.held = () => [
+    {
+      id: "2026-12-20 weekly",
+      title: "Weekly sync",
+      start: "2026-12-20T15:00:00Z",
+      status: "prepared",
+      participants: ["Ada Park", "Noor Haddad"],
+      research: null,
+      problem: "",
+      notes: "- Ship the sweep.",
+      notesShared: false,
+      approved: false,
+      brief: {
+        inShort: "The sweep ships.",
+        decisions: [{text: "Ship the sweep", from: 1}],
+        actions: [{owner: "Noor", task: "Run it", due: "Friday", from: 0}],
+        questions: [],
+        discussion: [],
+      },
+      driveUrl: null,
+      transcript: "Ada: shall we ship?\nNoor: yes.",
+      transcriptShared: null,
+    },
+  ];
+  const sync = (id) => {
+    const pulled = service.request(
+      11,
+      "GET",
+      `/projects/${id}?since=${share.revs()[id] ?? 0}`,
+    );
+    let step = share.pulled(id, pulled.body);
+    for (let round = 0; round < 4 && step.changes.length > 0; round++) {
+      const sent = step.changes;
+      const pushed = service.request(11, "POST", `/projects/${id}/docs`, {
+        changes: sent,
+      });
+      step = share.pushed(id, sent, pushed.body);
+    }
+  };
+
+  // Until the person says so, the agent has shared projects and no more.
+  assert.match(await ok("whoami"), /nothing else of their SRI/v);
+  assert.match(await ok("projects"), /Only shared projects are listed/v);
+  const unseen = await sri("event", "list");
+  assert.match(
+    unseen.stderr,
+    /have not let their agents see the rest[\s\S]*Everything in my SRI/v,
+  );
+
+  // The person switches it on: the app keeps the library's place and the
+  // project that is theirs alone on the service.
+  store.act({type: "agents", see: true, act: false});
+  const {space} = library().agents;
+  service.request(11, "POST", "/projects", {id: space});
+  share.begin(space);
+  service.request(11, "POST", "/projects", {id: project.id});
+  share.begin(project.id);
+  const app = () => {
+    sync(space);
+    sync(project.id);
+  };
+
+  app();
+  const fresh = await agent(t, {service});
+  assert.match(
+    await fresh.ok("whoami"),
+    /You see everything in their SRI[\s\S]*does not act for you/v,
+  );
+  const listed = await fresh.ok("projects");
+  assert.match(listed, /Mine alone/v);
+  assert.doesNotMatch(listed, /no project {2}\(/v);
+  assert.match(
+    listed,
+    /Outside projects: 1 event, no sprint, 1 question, 1 artifact, 1 meeting held/v,
+  );
+
+  // Events and the sprint.
+  assert.match(
+    await fresh.ok("events"),
+    /Mon 2027-02-01 to Fri 2027-02-05 {2}Retreat, Lisbon\nNo sprint is set\./v,
+  );
+  await fresh.ok(
+    "event",
+    "add",
+    "Deadline",
+    "--date",
+    "2027-03-01",
+    "--detail",
+    "Abstracts.",
+  );
+  assert.match(
+    await fresh.ok(
+      "event",
+      "set",
+      "retreat",
+      "--place",
+      "Porto",
+      "--end",
+      "2027-02-06",
+    ),
+    /last day: Fri 2027-02-05 → Sat 2027-02-06\n {2}place: "Lisbon" → "Porto"/v,
+  );
+  const badEvent = await fresh.sri(
+    "event",
+    "set",
+    "retreat",
+    "--end",
+    "2027-01-01",
+  );
+  assert.match(badEvent.stderr, /ends on or after the day it starts/v);
+  await fresh.ok(
+    "sprint",
+    "set",
+    "--label",
+    "Sprint 4",
+    "--start",
+    "2027-01-04",
+    "--end",
+    "2027-01-29",
+  );
+  assert.match(
+    await fresh.ok("sprint"),
+    /Sprint 4, Mon 2027-01-04 to Fri 2027-01-29/v,
+  );
+  // A question in no project, and an answer to the one that was there.
+  await fresh.ok("question", "add", "none", "The agent's, outside?");
+  await fresh.ok(
+    "answer",
+    "add",
+    "in no project",
+    "--text",
+    "Answered outside.",
+  );
+  assert.match(
+    await fresh.ok("question", "list", "none"),
+    /no project \(\w{8}\): 2 questions\n {2}\w{8} {2}In no project\? {2}\(1 answer, no verdict\)/v,
+  );
+  // What is said about an artifact.
+  assert.match(
+    await fresh.ok("artifacts"),
+    /Toy models {2}\(toy\.pdf; kind not said; in no project; tags: sae\)/v,
+  );
+  assert.match(
+    await fresh.ok(
+      "artifact",
+      "set",
+      "toy",
+      "--kind",
+      "context",
+      "--project",
+      "mine alone",
+      "--description",
+      "The superposition paper.",
+      "--tags",
+      "sae, toy",
+    ),
+    /tag added: toy\n {2}kind: not said → context/v,
+  );
+  assert.match(
+    await fresh.ok("artifact", "show", "toy"),
+    /Its file is on the person's computer/v,
+  );
+  // A meeting that was held: its brief, notes and what was said.
+  assert.match(
+    await fresh.ok("held", "list"),
+    /2026-12-20 15:00 UTC {2}Weekly sync {2}\(prepared; research or private: not decided; 2 people\)/v,
+  );
+  const shown = await fresh.ok("held", "show", "weekly");
+  for (const words of [
+    "## In short\nThe sweep ships.",
+    "- Ship the sweep",
+    "- Noor: Run it (by Friday)",
+    "## Notes (private)\n- Ship the sweep.",
+  ]) {
+    assert.ok(shown.includes(words), `${words}\n---\n${shown}`);
+  }
+
+  assert.equal(
+    await fresh.ok("held", "transcript", "weekly"),
+    "Ada: shall we ship?\nNoor: yes.\n",
+  );
+  const noShared = await fresh.sri("held", "transcript", "weekly", "--shared");
+  assert.match(noShared.stderr, /no version that may be shared/v);
+
+  // The app is opened again: what the agent changed is in the library.
+  app();
+  assert.deepEqual(
+    library()
+      .events.map((one) => [one.label, one.place, one.end])
+      .toSorted(),
+    [
+      ["Deadline", "", null],
+      ["Retreat", "Porto", "2027-02-06"],
+    ],
+  );
+  assert.equal(library().schedule.sprint.label, "Sprint 4");
+  assert.deepEqual(
+    library()
+      .questions.filter((one) => one.projectId === null)
+      .map((one) => one.text)
+      .toSorted(),
+    ["In no project?", "The agent's, outside?"],
+  );
+  assert.equal(library().answers[0].text, "Answered outside.");
+  assert.deepEqual(
+    [
+      library().papers[0].kind,
+      library().papers[0].projectId,
+      library().papers[0].tags,
+      library().papers[0].description,
+    ],
+    ["context", project.id, ["sae", "toy"], "The superposition paper."],
+  );
+  // And what the person changes meanwhile is news to the agent.
+  store.act({
+    type: "ask",
+    text: "Theirs, outside?",
+    detail: "",
+    projectId: null,
+  });
+  app();
+  const news = await fresh.ok("changes", "library");
+  assert.match(
+    news,
+    /New: question \w{8} "Theirs, outside\?" \(by Ada Park, in the app/v,
+  );
+  assert.doesNotMatch(news, /Deadline|space|transcript/v);
+
+  // What only the app can do. Not allowed yet: said before anything is asked.
+  await fresh.ok(
+    "meeting",
+    "add",
+    "mine alone",
+    "Sync",
+    "--date",
+    "2027-01-07",
+    "--time",
+    "16:00",
+    "--zone",
+    "Europe/London",
+  );
+  const notAllowed = await fresh.sri("meeting", "calendar", "sync");
+  assert.match(
+    notAllowed.stderr,
+    /they have not let agents act through it[\s\S]*Let them act through this app/v,
+  );
+  store.act({type: "agents", see: true, act: true});
+  app();
+  // The app is closed: the request waits, and the agent is told so.
+  const later = await agent(t, {service});
+  later.world.sleep = async () => {};
+  const waiting = await later.ok("meeting", "calendar", "sync", "--wait", "0");
+  assert.match(
+    waiting,
+    /asked of the app \(request \w{8}\), and not done yet/v,
+  );
+  assert.match(await later.ok("requests"), /calendar .* asked/v);
+  // The app opens and does it; asked again, the agent learns how it went.
+  const carryOut = () => {
+    app();
+    for (const {id, request} of share.requests()) {
+      share.answer(id, {
+        ...request,
+        state: request.do === "calendar" ? "done" : "refused",
+        result:
+          request.do === "calendar"
+            ? "In Google Calendar. Google tells those invited."
+            : "Not this.",
+        doneAt: new Date().toISOString(),
+      });
+    }
+
+    app();
+  };
+
+  carryOut();
+  assert.match(
+    await later.ok("request", "show", "calendar"),
+    /done, .* UTC: In Google Calendar\. Google tells those invited\./v,
+  );
+  // With the app open, the answer comes while the tool waits.
+  const open = await agent(t, {service});
+  open.world.sleep = async () => carryOut();
+  assert.match(
+    await open.ok("meeting", "calendar", "sync"),
+    /Putting "Sync" in Google Calendar and inviting: done by the app\. In Google Calendar\./v,
+  );
+  const refused = await open.sri("meeting", "post", "sync");
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /the app refused\. Not this\./v);
+  // Deleting a project is asked for twice over.
+  const unsure = await open.sri("project", "delete", "mine alone");
+  assert.match(unsure.stderr, /say it again with --yes/v);
+  assert.match(
+    await open.ok("log"),
+    /Putting "Sync" in Google Calendar and inviting: done by the app/v,
+  );
+  assert.match(
+    await ok("help", "everything"),
+    /Let them act through this app/v,
+  );
+});

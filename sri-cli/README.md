@@ -24,24 +24,33 @@ consent and the proof of who you are, so the agent cannot do it for you. Send
 it only when you asked an agent of yours to sign in. The sign-in lasts 90
 days.
 
-- Only **shared** projects reach the agent. A project that is only on your
-  computer becomes shared with **Share with the people in it** under its name
-  in the app (it can be shared with nobody but yourself).
+- By itself the agent reaches the projects you **share**. A project becomes
+  shared with **Share with the people in it** under its name in the app.
+- For everything else, open **Agents** in SRI and tick **Everything in my
+  SRI, not only the projects I share**. Your app then keeps your whole SRI
+  on Iliad's server for you and your agents alone: your other projects,
+  questions outside projects, events and the sprint, what is said about
+  each artifact (not its file), and the meetings kept on your computer
+  with their notes and what was said. Unticked, it is taken off again.
+- Tick **Let them act through this app** as well, and the agent can ask
+  your app to do what only your computer can: put a meeting in Google
+  Calendar and invite, update or cancel the invitation, post a meeting in
+  Zulip as you, delete a project, mark a held meeting or change its notes.
+  The app does it while it is open and lists what was asked on that page.
 - The agent acts as you: in the app its changes look like yours. The service
   records which agent made a change, and `sri changes PROJECT` shows it.
-- The agent can do in your projects what you can, with three exceptions: it
-  cannot delete a project, it cannot put a meeting in Google Calendar or
-  change its event there (the app does that, from your computer), and it has
-  no way to anything else of yours on the service (votes, reactions).
+- What stays yours whatever you tick: approving and publishing a research
+  meeting's shared notes, the files themselves, and these switches. And the
+  agent has no way to anything else of yours on the service (votes,
+  reactions).
 - You can work in the app while it works: neither writes over the other.
   It can tell you what you changed meanwhile (`sri changes PROJECT`) and
   what it changed itself (`sri log`), and put back what it removed
   (`sri restore`).
 - On the machine it runs on, the tool keeps its sign-in and a copy of your
   shared projects (to tell what changed and to undo), in `~/.config/sri-cli`.
-- `sri agents` lists the agents signed in as you; `sri agents revoke ID` ends
-  one's sign-in at once. Any agent of yours can run them for you. The app
-  has no page for this yet.
+- The **Agents** page lists the agents signed in as you and signs one out;
+  `sri agents` and `sri agents revoke ID` do the same from the tool.
 
 ## For the agent
 
