@@ -1145,6 +1145,12 @@ export class SriWorkspace {
         if (made.status === 200 || made.status === 409) {
           // eslint-disable-next-line no-await-in-loop
           await this.shareStep({step: "begin", id: project.id});
+          // Remembered as there for agents, to be taken off with them.
+          // eslint-disable-next-line no-await-in-loop
+          this.library = await ipcRenderer.invoke("sri-action", {
+            type: "agents-keep",
+            id: project.id,
+          });
         }
       }
     }
@@ -1425,7 +1431,13 @@ export class SriWorkspace {
       }
 
       for (const project of this.library.projects) {
-        if (project.shared && project.members.length <= 1) {
+        // Those that were there for agents alone; one the person shared
+        // themselves stays shared.
+        if (
+          project.shared &&
+          project.members.length <= 1 &&
+          before.kept.includes(project.id)
+        ) {
           // eslint-disable-next-line no-await-in-loop
           const left = await this.service(
             "PUT",

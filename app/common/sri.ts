@@ -268,14 +268,17 @@ export const sriPlanSchema = z.object({
 // whole library is kept on the overlay service for them, in a place of its
 // own whose id is `space`. `act`: this app does for them what only it can
 // (the calendar, a post in Zulip, deleting a project). Both are off until
-// the person says otherwise.
+// the person says otherwise. `kept` are the projects that are on the
+// service for agents alone, by `see` and not by the person's sharing them:
+// those are taken off again when `see` is switched off.
 const agents = z
   .object({
     see: z.boolean().default(false),
     act: z.boolean().default(false),
     space: z.uuid().nullable().default(null),
+    kept: z.array(z.uuid()).max(5000).default([]),
   })
-  .default({see: false, act: false, space: null});
+  .default({see: false, act: false, space: null, kept: []});
 
 // Questions, answers and the schedule were added after the first libraries
 // were written, so a file without them is still a valid library. A null
@@ -417,6 +420,8 @@ export const sriActionSchema = z.discriminatedUnion("type", [
   z.object({type: z.literal("delete-plan"), id: z.uuid()}),
   // What the person's agents may see and have done (see `agents` above).
   z.object({type: z.literal("agents"), see: z.boolean(), act: z.boolean()}),
+  // A project was put on the service for agents alone.
+  z.object({type: z.literal("agents-keep"), id: z.uuid()}),
   z.object({type: z.literal("visit-project"), id: z.uuid()}),
   z.object({type: z.literal("delete-project"), id: z.uuid()}),
   z.object({
@@ -815,7 +820,7 @@ export function emptyLibrary(): SriLibrary {
     plans: [],
     sampled: false,
     sampleRound: 0,
-    agents: {see: false, act: false, space: null},
+    agents: {see: false, act: false, space: null, kept: []},
   };
 }
 

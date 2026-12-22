@@ -777,7 +777,18 @@ export class SriStore {
           act: action.see && action.act,
           space:
             library.agents.space ?? (action.see ? crypto.randomUUID() : null),
+          // Seeing switched off, the window has taken them off the service.
+          kept: action.see ? library.agents.kept : [],
         };
+        break;
+      }
+
+      case "agents-keep": {
+        find(library.projects, action.id, "Project");
+        if (!library.agents.kept.includes(action.id)) {
+          library.agents.kept.push(action.id);
+        }
+
         break;
       }
 

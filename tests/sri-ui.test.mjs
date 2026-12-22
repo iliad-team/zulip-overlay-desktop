@@ -4769,6 +4769,7 @@ test("agents: who is signed in as you, what they see, and what the app does for 
     see: false,
     act: false,
     space: null,
+    kept: [],
   });
   const alone = library().projects.filter(
     (project) => !project.shared && project.members.length <= 1,

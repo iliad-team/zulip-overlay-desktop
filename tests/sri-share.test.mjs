@@ -452,6 +452,7 @@ test("the whole library is kept on the service for the person's agents, and what
     see: false,
     act: false,
     space: null,
+    kept: [],
   });
   store.act({type: "agents", see: true, act: false});
   const {space} = library().agents;
@@ -726,7 +727,12 @@ test("the whole library is kept on the service for the person's agents, and what
 
   // Seeing switched off, nothing of the library is said there any more.
   store.act({type: "agents", see: false, act: true});
-  t.assert.deepStrictEqual(library().agents, {see: false, act: false, space});
+  t.assert.deepStrictEqual(library().agents, {
+    see: false,
+    act: false,
+    space,
+    kept: [],
+  });
   const before = service.request(11, "GET", `/projects/${space}`).body.rev;
   sync(service, ada, space);
   t.assert.strictEqual(
