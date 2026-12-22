@@ -14,6 +14,7 @@ import {
   type SriMeetingNotes,
   type SriMeetingTranscript,
   type SriMeetings,
+  type SriOtherLibrary,
   type SriPaper,
   type SriPerson,
   type SriPlan,
@@ -66,6 +67,9 @@ export type View = {
   // once Zulip has said; undefined before, and where there is no channel.
   channelMembers: ReadonlySet<number> | undefined;
   planBusy: boolean; // Google is being asked about its calendar event
+  // Other libraries on this computer that hold something, while this
+  // account's own holds nothing.
+  otherLibraries: SriOtherLibrary[];
   // How bringing the shared projects up to date last went, in words, and
   // whether the overlay service keeps projects at all, once it has said.
   shareState: string;
@@ -234,6 +238,69 @@ function projectName(view: View, id: string | null): string | undefined {
   return view.library.projects.find((item) => item.id === id)?.title;
 }
 
+// Shown while the library of whoever is signed in holds nothing and
+// another library on this computer holds something: each Zulip account
+// has its own, so what someone made under another account, or before
+// accounts were told apart, is not lost but filed there. A copy of it can
+// be taken for this account.
+function otherLibraries(view: View): Html {
+  if (view.otherLibraries.length === 0) {
+    return none;
+  }
+
+  return html`<section
+    class="sri-section sri-section-first sri-other-libraries"
+  >
+    <div class="sri-section-head">
+      <h2 class="sri-heading">Looking for your projects?</h2>
+    </div>
+    <p class="sri-setup-lede">
+      SRI keeps a library for each Zulip account, and the account signed in now
+      has nothing in its own yet. This computer has
+      ${view.otherLibraries.length === 1 ? "another library" : "other libraries"}
+      with things in ${view.otherLibraries.length === 1 ? "it" : "them"}.
+      Nothing was deleted: you can take a copy for this account, and the other
+      stays as it is.
+    </p>
+    <ul class="sri-rows">
+      ${join(
+        view.otherLibraries.map(
+          (other) =>
+            html`<li class="sri-row">
+              <span class="sri-row-main">
+                <span class="sri-row-title"
+                  >${
+                    other.id === null
+                      ? "The library from before accounts were told apart"
+                      : other.owner === ""
+                        ? `The library of Zulip account ${other.id}`
+                        : `The library of ${other.owner}`
+                  }</span
+                >
+                <span class="sri-row-meta"
+                  >${[
+                    plural(other.projects, "project"),
+                    plural(other.meetings, "planned meeting"),
+                    plural(other.questions, "question"),
+                    plural(other.artifacts, "artifact"),
+                    `last changed ${ago(other.changed)}`,
+                  ].join(" · ")}</span
+                >
+              </span>
+              <button
+                class="sri-button sri-primary"
+                data-act="adopt-library"
+                data-id="${other.id ?? "old"}"
+              >
+                Use a copy for this account
+              </button>
+            </li>`,
+        ),
+      )}
+    </ul>
+  </section>`;
+}
+
 // The start page, kept short: what waits for the person, what is coming up
 // and what was touched last. Every line leads to where it is dealt with;
 // the column of panels beside it already says how much each panel holds.
@@ -314,6 +381,7 @@ function homePanel(view: View): Html {
     .slice(0, 5);
   return html`
     <div class="sri-head"><h1 class="sri-title">Overview</h1></div>
+    ${otherLibraries(view)}
     <section class="sri-section sri-section-first">
       <div class="sri-section-head">
         <h2 class="sri-heading">Waiting for you</h2>

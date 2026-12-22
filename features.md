@@ -869,7 +869,10 @@ meets. None of them has a switch.
   planned meetings of whoever is signed in to Zulip in the app. Signed
   out of Zulip, SRI shows nothing and says so; when someone else signs
   in, they get a library of their own, and the first one's is there
-  again when they are back.
+  again when they are back. An account whose library holds nothing is
+  told on its overview of the other libraries on the computer that hold
+  something (another account's, or the one from before accounts were told
+  apart), and can take a copy of one.
 - **Where:** Desktop app, SRI side.
 - **Switch:** None.
 - **Data:** Asks the Zulip page of the overlay's organization who is
@@ -885,7 +888,11 @@ meets. None of them has a switch.
   they keep in the library, so all of it changes hands together,
   including what was last seen of shared projects. A library from before
   accounts were told apart goes to the account it says it is of, or else
-  to whoever signs in first; it is moved, not copied. S3 is the
+  to whoever signs in first; it is moved, not copied. Where that guess
+  files it under another account than the person is signed in as now, the
+  overview's offer of the other libraries is how they get it back: a copy,
+  files included, into a library that holds nothing; nothing is ever
+  deleted or taken from the other account. S3 is the
   exception: meetings with a transcript and the Google sign-in are this
   computer's, whoever is signed in to Zulip, because they are kept under
   the home folder and are shared with the command-line SRI tool. The

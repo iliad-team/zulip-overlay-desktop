@@ -506,6 +506,31 @@ export const sriProjectDraftSchema = z.object({
 });
 export type SriProjectDraft = z.infer<typeof sriProjectDraftSchema>;
 
+// Another library on this computer than the one of whoever is signed in:
+// that of another Zulip account (`id`), or the one from before accounts
+// were told apart (`id` null). `owner` is who it says it is of, "" if it
+// does not say.
+export type SriOtherLibrary = {
+  id: number | null;
+  owner: string;
+  projects: number;
+  meetings: number;
+  questions: number;
+  artifacts: number;
+  changed: string;
+};
+
+// Whether a library holds nothing a person put there: the examples it
+// starts with do not count.
+export function libraryIsEmpty(library: SriLibrary): boolean {
+  return (
+    library.projects.length === 0 &&
+    library.plans.length === 0 &&
+    library.papers.length === 0 &&
+    library.questions.every((question) => question.sample)
+  );
+}
+
 export type SriPerson = z.infer<typeof sriPersonSchema>;
 export type SriPlan = z.infer<typeof sriPlanSchema>;
 export type SriPaper = z.infer<typeof sriPaperSchema>;

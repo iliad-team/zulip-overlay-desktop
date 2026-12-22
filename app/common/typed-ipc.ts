@@ -11,6 +11,7 @@ import type {
   SriMeetingTranscript,
   SriMeetings,
   SriMeetingsStep,
+  SriOtherLibrary,
   SriProjectDraft,
   SriQuestionDraft,
 } from "./sri.ts";
@@ -43,6 +44,8 @@ export type MainMessage = {
 export type MainCall = {
   "sri-read": () => SriLibrary;
   "sri-account": (id: number | null) => boolean;
+  "sri-other-libraries": () => SriOtherLibrary[];
+  "sri-adopt-library": (id: number | null) => SriLibrary;
   "sri-action": (action: SriAction) => SriLibrary;
   // Copies files into the library; with no paths, asks which. With
   // `forAnswer` it is one file, to be an answer's and no artifact.

@@ -20,6 +20,8 @@ import path from "node:path";
 
 import {z} from "zod";
 
+import type {SriOtherLibrary} from "../common/sri.ts";
+
 const noteSchema = z.object({id: z.number().int().positive().nullable()});
 
 // What the library's own folder holds, for moving it.
@@ -117,5 +119,112 @@ export class SriAccounts {
     fs.writeFileSync(temporary, JSON.stringify({id}), {mode: 0o600});
     fs.renameSync(temporary, path.join(this.base, "account.json"));
     return this.directory();
+  }
+
+  // What a library holds, read without minding its exact form: how much is
+  // in it, whose it says it is, and when it was last written. Undefined if
+  // there is none there.
+  private summary(directory: string): Omit<SriOtherLibrary, "id"> | undefined {
+    try {
+      const file = path.join(directory, "library.json");
+      const library = z
+        .looseObject({
+          me: z.string().nullable().catch(null),
+          people: z
+            .array(z.looseObject({id: z.string(), name: z.string()}))
+            .catch([]),
+          projects: z.array(z.unknown()).catch([]),
+          plans: z.array(z.unknown()).catch([]),
+          papers: z.array(z.unknown()).catch([]),
+          questions: z
+            .array(z.looseObject({sample: z.boolean().catch(false)}))
+            .catch([]),
+        })
+        .parse(JSON.parse(fs.readFileSync(file, "utf8")));
+      return {
+        owner: library.people.find((one) => one.id === library.me)?.name ?? "",
+        projects: library.projects.length,
+        meetings: library.plans.length,
+        questions: library.questions.filter((one) => !one.sample).length,
+        artifacts: library.papers.length,
+        changed: fs.statSync(file).mtime.toISOString(),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private static holds(
+    summary: Omit<SriOtherLibrary, "id"> | undefined,
+  ): boolean {
+    return (
+      summary !== undefined &&
+      summary.projects +
+        summary.meetings +
+        summary.questions +
+        summary.artifacts >
+        0
+    );
+  }
+
+  // The other libraries on this computer that hold something: those of
+  // other Zulip accounts, and the one from before accounts were told apart
+  // if it is still where it was (`id` null). For someone whose own library
+  // is empty to find what they made under another account.
+  others(): SriOtherLibrary[] {
+    const mine = this.last();
+    const found: SriOtherLibrary[] = [];
+    const old = this.summary(this.base);
+    if (mine !== undefined && SriAccounts.holds(old)) {
+      found.push({id: null, ...old!});
+    }
+
+    let ids: string[] = [];
+    try {
+      ids = fs.readdirSync(path.join(this.base, "accounts"));
+    } catch {}
+
+    for (const name of ids) {
+      const id = Number(name);
+      const summary = this.summary(path.join(this.base, "accounts", name));
+      if (Number.isInteger(id) && id !== mine && SriAccounts.holds(summary)) {
+        found.push({id, ...summary!});
+      }
+    }
+
+    return found.toSorted((a, b) => b.changed.localeCompare(a.changed));
+  }
+
+  // Gives the account that is signed in a copy of another library on this
+  // computer (see `others`), files and all. Only into a library that holds
+  // nothing, and the other one stays as it is.
+  adopt(from: number | null): void {
+    const own = this.directory();
+    const mine = this.last();
+    if (own === undefined || mine === undefined || mine === null) {
+      throw new Error("Nobody is signed in to Zulip.");
+    }
+
+    if (SriAccounts.holds(this.summary(own))) {
+      throw new Error("This account's library is not empty.");
+    }
+
+    const source =
+      from === null
+        ? this.base
+        : path.join(this.base, "accounts", String(from));
+    if (from === mine || !SriAccounts.holds(this.summary(source))) {
+      throw new Error("That library is not there.");
+    }
+
+    fs.mkdirSync(own, {recursive: true});
+    for (const name of kept) {
+      if (fs.existsSync(path.join(source, name))) {
+        fs.rmSync(path.join(own, name), {recursive: true, force: true});
+        fs.cpSync(path.join(source, name), path.join(own, name), {
+          recursive: true,
+        });
+      }
+    }
   }
 }

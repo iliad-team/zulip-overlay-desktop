@@ -903,6 +903,12 @@ body {
   margin-top: 0;
 }
 
+/* The offer of the other libraries on this computer stands above what is
+   otherwise the first section of the overview. */
+.sri-other-libraries + .sri-section-first {
+  margin-top: 26px;
+}
+
 .sri-file-group > .sri-section-head {
   padding-inline: 6px;
 }
