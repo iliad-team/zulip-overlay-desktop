@@ -1175,7 +1175,7 @@ export class SriWorkspace {
       });
       this.agentLog.unshift({
         at,
-        via,
+        via: via === "" ? request.by : via,
         what:
           request.about === ""
             ? `${request.do} ${JSON.stringify(request.args).slice(0, 160)}`

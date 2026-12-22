@@ -1614,6 +1614,10 @@ test("everything else in the person's SRI, and the app acting for the agent", as
       "GET",
       `/projects/${id}?since=${share.revs()[id] ?? 0}`,
     );
+    if (pulled.status !== 200) {
+      return; // Deleted, or not the person's any more.
+    }
+
     let step = share.pulled(id, pulled.body);
     for (let round = 0; round < 4 && step.changes.length > 0; round++) {
       const sent = step.changes;
@@ -1686,6 +1690,16 @@ test("everything else in the person's SRI, and the app acting for the agent", as
     ),
     /last day: Fri 2027-02-05 → Sat 2027-02-06\n {2}place: "Lisbon" → "Porto"/v,
   );
+  const wrongDay = await fresh.sri(
+    "event",
+    "add",
+    "Report",
+    "--date",
+    "2027-01-31",
+    "--weekday",
+    "friday",
+  );
+  assert.match(wrongDay.stderr, /2027-01-31 is a Sun, not a Fri/v);
   const badEvent = await fresh.sri(
     "event",
     "set",
@@ -1840,18 +1854,33 @@ test("everything else in the person's SRI, and the app acting for the agent", as
     waiting,
     /asked of the app \(request \w{8}\), and not done yet/v,
   );
-  assert.match(await later.ok("requests"), /Putting "Sync" in Google Calendar and inviting {2}asked/v);
+  assert.match(
+    await later.ok("requests"),
+    /Putting "Sync" in Google Calendar and inviting {2}\[asked by Claude in a test\] {2}asked/v,
+  );
   // The app opens and does it; asked again, the agent learns how it went.
   const carryOut = () => {
     app();
     for (const {id, request} of share.requests()) {
+      if (request.do === "delete-project") {
+        // As the app's Delete does for a project that is the person's alone.
+        service.request(
+          11,
+          "PUT",
+          `/projects/${request.args.project}/members/11`,
+          {role: null},
+        );
+      }
+
       share.answer(id, {
         ...request,
-        state: request.do === "calendar" ? "done" : "refused",
+        state: request.do === "post-meeting" ? "refused" : "done",
         result:
           request.do === "calendar"
             ? "In Google Calendar. Google tells those invited."
-            : "Not this.",
+            : request.do === "delete-project"
+              ? "Project deleted."
+              : "Not this.",
         doneAt: new Date().toISOString(),
       });
     }
@@ -1871,12 +1900,58 @@ test("everything else in the person's SRI, and the app acting for the agent", as
     await open.ok("meeting", "calendar", "sync"),
     /Putting "Sync" in Google Calendar and inviting: done by the app\. In Google Calendar\./v,
   );
+  const nowhere = await open.sri("meeting", "post", "sync");
+  assert.match(
+    nowhere.stderr,
+    /has no Zulip channel, so there is nowhere to post/v,
+  );
+  await open.ok(
+    "project",
+    "set",
+    "mine alone",
+    "--channel",
+    "https://chat.invalid/#narrow/channel/5-mine",
+  );
   const refused = await open.sri("meeting", "post", "sync");
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /the app refused\. Not this\./v);
+  // What is coming up, in one list across projects and outside them.
+  const coming = await open.ok("coming");
+  assert.match(
+    coming,
+    /Thu 2027-01-07 16:00 Europe\/London \(16:00 UTC\), 60 min {2}Sync {2}\(meeting \w{8} in "Mine alone", not in Google Calendar\)/v,
+  );
+  assert.match(
+    coming,
+    /Mon 2027-01-04 to Fri 2027-01-29 {2}Sprint 4 {2}\(the sprint\)/v,
+  );
+  assert.match(coming, /Mon 2027-03-01 {2}Deadline/v);
+  // A request says which agent asked, and a meeting is not posted where
+  // its project has no channel.
+  assert.match(await open.ok("requests"), /\[asked by Claude in a test\]/v);
   // Deleting a project is asked for twice over.
   const unsure = await open.sri("project", "delete", "mine alone");
   assert.match(unsure.stderr, /say it again with --yes/v);
+  // Deleted by the app, it is said what it held, and it can be made again.
+  const deleted = await open.ok("project", "delete", "mine alone", "--yes");
+  assert.match(
+    deleted,
+    /Deleting the project "Mine alone": done by the app\. Project deleted\.\nIt held 0 next steps, 0 questions, 0 answers, 1 meeting, 0 lines of notes\.\nTo put it back: sri restore \w{8}/v,
+  );
+  assert.ok(!service.projects.has(project.id));
+  assert.doesNotMatch(await open.ok("projects"), /Mine alone/v);
+  assert.match(
+    await open.ok("restore", "mine alone"),
+    /Put back the project "Mine alone" with all it held/v,
+  );
+  assert.deepEqual(
+    [...service.projects.get(project.id).members],
+    [[11, "owner"]],
+  );
+  assert.match(
+    await open.ok("show", "mine alone"),
+    /## Meetings \(1\)\n\w{8} {2}Thu 2027-01-07/v,
+  );
   assert.match(
     await open.ok("log"),
     /Putting "Sync" in Google Calendar and inviting: done by the app/v,

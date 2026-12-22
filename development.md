@@ -698,7 +698,12 @@ it is kept).
     which keeps it in `share.json` until the service has it. An answered
     request is taken off the service after two weeks. A request is done
     at least once: if the app stops between doing and answering, it does
-    it again. With "Let them act through this app" unticked every request
+    it again. It says in words what is asked (`about`) and which agent
+    asks (`by`), since after the app's answer the service names the
+    person as who wrote the document last. The tool keeps what a deleted
+    project held and can make the project again under its id (`sri
+restore`), which the app then receives like any project the person
+    was put in. With "Let them act through this app" unticked every request
     is refused in words. Unticking the first box leaves the place and the
     projects kept for agents alone (`setAgents`), which deletes them on
     the service.

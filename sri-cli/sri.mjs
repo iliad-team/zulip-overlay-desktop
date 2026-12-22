@@ -944,6 +944,8 @@ READ
   sri show PROJECT [--all]         one project: people, next steps, questions,
                                    meetings, notes. --all adds every question's
                                    detail and answers and every meeting in full
+  sri coming                       what is coming up: meetings in every project,
+                                   and events and the sprint where you see them
   sri question show QUESTION       a question with its answers and meetings
   sri meeting show MEETING         a meeting in full
   sri notes show PROJECT           the notes alone, exactly as they are
@@ -1239,8 +1241,10 @@ appears in their app by itself. --channel is a link to the Zulip channel the
 project is discussed in. "leave" takes the person out of a project that
 others stay in. A project's last person cannot leave from here, because the
 project would be deleted for good. "delete" asks the person's app to delete
-it, as its Delete button does (sri help everything): it goes from their SRI,
-others in it keep it, and nothing here puts it back.`,
+it, as its Delete button does (sri help everything): it goes from their SRI
+and others in it keep it. What it held is kept on this machine, and "sri
+restore" makes it again as the person's own project; who else was in it is
+not put back, nor are files or a calendar event.`,
   everything: `Beyond shared projects
 
 A person can let their agents see everything in their SRI, and have their
@@ -1283,13 +1287,16 @@ them when the person asked for that, not to be helpful.
 Left to the person: approving a research meeting's shared notes, and saving
 them to Drive or the collection.`,
   event: `sri event list
-sri event add NAME --date DAY [--end DAY] [--place T] [--detail T]
+sri event add NAME --date DAY [--weekday mon] [--end DAY] [--place T] [--detail T]
 sri event show EVENT
-sri event set EVENT [--label T] [--date DAY] [--end DAY|none] [--place T] [--detail T]
+sri event set EVENT [--label T] [--date DAY] [--weekday mon] [--end DAY|none]
+              [--place T] [--detail T]
 sri event rm EVENT
 
 Something with a date that the group goes to or works towards: a retreat, a
-deadline. --end is its last day when it runs over several. The app counts
+deadline. --end is its last day when it runs over several. --weekday is the
+day of the week the person named for its first day: a date that falls on
+another day is refused, as for a meeting. The app counts
 down to the nearest one in its bar. Events are the person's own, in no
 project; they reach you when the person has switched on "Everything in my
 SRI" (sri help everything).`,
@@ -1338,7 +1345,8 @@ two weeks.`,
 sri restore ID
 
 What "sri question rm", "sri answer rm", "sri meeting rm", "sri step rm" and
-"sri event rm" took away is kept on this machine, beside the sign-in, until it is put
+"sri event rm" took away, and a project that "sri project delete" had the app
+delete, is kept on this machine, beside the sign-in, until it is put
 back. "sri restore" alone lists it; "sri restore ID" puts one back, under
 the id it had.
 What comes back: everything the tool removed. A question comes back with
@@ -1402,10 +1410,17 @@ const specs = {
   changes: {since: "value"},
   log: {last: "value"},
   "question list": {unanswered: "flag"},
-  "event add": {date: "value", end: "value", place: "value", detail: "text"},
+  "event add": {
+    date: "value",
+    weekday: "value",
+    end: "value",
+    place: "value",
+    detail: "text",
+  },
   "event set": {
     label: "text",
     date: "value",
+    weekday: "value",
     end: "value",
     place: "value",
     detail: "text",
@@ -2371,6 +2386,7 @@ export async function run(argv, world = {}) {
         body: {
           do: what,
           about: doing,
+          by: (await me()).agent,
           args,
           state: "asked",
           askedAt: now().toISOString(),
@@ -2801,9 +2817,7 @@ export async function run(argv, world = {}) {
         say(`Description: ${self.description}`);
       }
 
-      if (self.channel) {
-        say(`Channel: ${self.channel}`);
-      }
+      say(`Zulip channel: ${self.channel || "none"}`);
 
       say(`People: ${await membersLine(one)}`);
       const last = [...one.docs.values()].sort(
@@ -3268,6 +3282,65 @@ export async function run(argv, world = {}) {
 
     // ------------------------------------------------- outside projects
 
+    // Everything with a day that is still to come, in one list: events,
+    // the sprint, and the meetings planned in every project.
+    async coming() {
+      const every = await projects();
+      const today = now().toISOString().slice(0, 10);
+      const rows = [];
+      for (const one of every) {
+        for (const plan of one.meetings) {
+          if (!plan.held && (plan.date ?? "9999") >= today) {
+            rows.push({
+              day: plan.date ?? "9999",
+              at: plan.time ?? "",
+              line: `${meetingWhen(plan)}  ${plan.title}  (meeting ${short(plan.id)} in ${quote(one.title)}${plan.event ? ", in Google Calendar" : ", not in Google Calendar"})`,
+            });
+          }
+        }
+      }
+
+      if (place) {
+        for (const event of place.of("event")) {
+          if ((event.end ?? event.date) >= today) {
+            rows.push({
+              day: event.date,
+              at: "",
+              line: eventLine(event, "").slice(10),
+            });
+          }
+        }
+
+        const sprint = place.body("sprint", "sprint");
+        if (sprint && sprint.end >= today) {
+          rows.push({
+            day: sprint.start,
+            at: "",
+            line: `${dayWithWeekday(sprint.start)} to ${dayWithWeekday(sprint.end)}  ${sprint.label}  (the sprint)`,
+          });
+        }
+      }
+
+      rows.sort(
+        (a, b) => a.day.localeCompare(b.day) || a.at.localeCompare(b.at),
+      );
+      for (const row of rows) {
+        say(row.line);
+      }
+
+      if (rows.length === 0) {
+        say("Nothing with a day is coming up.");
+      }
+
+      if (!place) {
+        say(
+          '(Meetings of shared projects only: events and the sprint reach you when the person switches on "Everything in my SRI" under Agents in the app.)',
+        );
+      }
+
+      result = {coming: rows.map((row) => row.line)};
+    },
+
     async "event list"() {
       const one = await library();
       const events = one
@@ -3327,6 +3400,10 @@ export async function run(argv, world = {}) {
       say(
         `Added the event ${short(id)}: ${eventLine({id, ...body}, "").slice(10)}`,
       );
+      if (body.detail) {
+        say(`  details: ${brief(body.detail, 200)}`);
+      }
+
       result = {id, ...body};
     },
 
@@ -3641,7 +3718,7 @@ export async function run(argv, world = {}) {
         .sort((a, b) => String(a.askedAt).localeCompare(String(b.askedAt)));
       for (const request of requests) {
         say(
-          `${short(request.id)}  ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC  ${request.about || `${request.do} ${JSON.stringify(request.args).slice(0, 120)}`}  ${request.state}${request.result ? `: ${request.result}` : ""}`,
+          `${short(request.id)}  ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC  ${request.about || `${request.do} ${JSON.stringify(request.args).slice(0, 120)}`}${request.by ? `  [asked by ${request.by}]` : ""}  ${request.state}${request.result ? `: ${request.result}` : ""}`,
         );
       }
 
@@ -3658,7 +3735,7 @@ export async function run(argv, world = {}) {
       const found = await outside("request", args[0], "request", "about");
       const request = found.item;
       say(
-        `Request ${short(request.id)}, asked ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC: ${request.about || `${request.do} ${JSON.stringify(request.args)}`}`,
+        `Request ${short(request.id)}, asked ${String(request.askedAt).slice(0, 16).replace("T", " ")} UTC${request.by ? ` by the agent ${quote(request.by)}` : ""}: ${request.about || `${request.do} ${JSON.stringify(request.args)}`}`,
       );
       say(
         request.state === "asked"
@@ -3698,6 +3775,13 @@ export async function run(argv, world = {}) {
     async "meeting post"(args, opts) {
       const found = await thing("meeting", args[0], opts);
       const plan = found.project.body("plan", found.id);
+      if (!found.project.self?.channel) {
+        throw new Fail(
+          `The project ${quote(found.project.title)} has no Zulip channel, so there is nowhere to post the meeting.`,
+          "Give it one, where the person told you which: sri project set PROJECT --channel URL (a link to the channel).",
+        );
+      }
+
       await askApp(
         "post-meeting",
         {meeting: found.id},
@@ -3710,18 +3794,45 @@ export async function run(argv, world = {}) {
       const one = await project(args[0]);
       if (opts.yes !== true) {
         throw new Fail(
-          `Deleting ${quote(one.title)} takes it out of the person's SRI with its notes, next steps, questions, answers and meetings${one.members.length > 1 ? `; the other ${plural(one.members.length - 1, "person", "people")} in it keep it` : ", for good"}. This tool cannot put a project back.`,
+          `Deleting ${quote(one.title)} takes it out of the person's SRI with its notes, next steps, questions, answers and meetings${one.members.length > 1 ? `; the other ${plural(one.members.length - 1, "person", "people")} in it keep it` : ""}. "sri restore" can make it again from this machine, without its files.`,
           "If that is what the person asked for, say it again with --yes.",
         );
       }
 
-      await askApp(
+      const held = [...one.docs.values()].filter((doc) => doc.body !== null);
+      const done = await askApp(
         "delete-project",
         {project: one.id},
         opts,
         `Deleting the project ${quote(one.title)}`,
       );
       all = undefined;
+      if (done.state !== "refused" && done.state !== "failed") {
+        say(
+          `It held ${[
+            plural(one.steps.length, "next step"),
+            plural(one.questions.length, "question"),
+            plural(one.answers().length, "answer"),
+            plural(one.meetings.length, "meeting"),
+            plural(
+              (one.self?.notes ?? "").split("\n").filter(Boolean).length,
+              "line of notes",
+              "lines of notes",
+            ),
+          ].join(", ")}.`,
+        );
+        keepRemoved(one.id, {
+          what: "project",
+          label: one.title,
+          project: one.id,
+          whole: true,
+          docs: held.map((doc) => ({
+            kind: doc.kind,
+            id: doc.id,
+            body: doc.body,
+          })),
+        });
+      }
     },
 
     async "notes show"(args) {
@@ -4747,6 +4858,30 @@ export async function run(argv, world = {}) {
       "removed thing",
     ).one;
     await projects();
+    if (found.whole) {
+      // A whole project: made again under its id, with all it held. It
+      // is the person's alone then; who else was in it is not put back.
+      const made = await ask("POST", "/projects", {id: found.project});
+      if (made.status === 409) {
+        throw new Fail(
+          `The project ${quote(found.label)} is still on the service: the others in it kept it, or the app has not deleted it yet. An owner of it puts the person back in.`,
+        );
+      }
+
+      if (made.status !== 200) {
+        throw new Fail(`It could not be made again: ${refusal(made)}.`);
+      }
+
+      await commit(await load(found.project), async () => found.docs);
+      all = undefined;
+      home.remove(`removed-${found.id}.json`);
+      say(
+        `Put back the project ${quote(found.label)} with all it held. It is the person's alone now; it appears in their app by itself.`,
+      );
+      result = {id: found.id, restored: true};
+      return;
+    }
+
     const start = [...all, ...(place ? [place] : [])].find(
       (one) => one.id === found.project,
     );
@@ -4861,6 +4996,36 @@ export async function run(argv, world = {}) {
     };
   }
 
+  // The day of the week a person named with a date: refused where the date
+  // falls on another, with the dates that fall on that one.
+  function checkWeekday(named, date) {
+    const said = named.trim().slice(0, 3).toLowerCase();
+    const at = weekdays.findIndex((day) => day.toLowerCase() === said);
+    if (at === -1) {
+      throw new Fail(
+        `--weekday is a day of the week, such as Thursday or thu; ${quote(named)} is not.`,
+      );
+    }
+
+    const day = new Date(`${date}T00:00:00Z`);
+    if (day.getUTCDay() !== at) {
+      const near = (offset) =>
+        dayWithWeekday(
+          new Date(day.getTime() + offset * 86_400_000)
+            .toISOString()
+            .slice(0, 10),
+        );
+      const back = (day.getUTCDay() - at + 7) % 7;
+      throw new Fail(
+        `${date} is a ${dayWithWeekday(date).slice(0, 3)}, not a ${weekdays[at]}. Nothing was changed.`,
+        [
+          `The ${weekdays[at]} before it is ${near(-back)}, the one after it ${near(7 - back)}.`,
+          "The person may have the day of the week wrong, or the date: if you cannot ask, say in your report which you took.",
+        ],
+      );
+    }
+  }
+
   // An event in a line: its day or days with the day of the week, where it
   // is, and how far off.
   function eventLine(event, today) {
@@ -4904,6 +5069,10 @@ export async function run(argv, world = {}) {
 
     if (opts.detail !== undefined) {
       after.detail = text(opts.detail, "An event's details", {max: 5000});
+    }
+
+    if (opts.weekday !== undefined) {
+      checkWeekday(opts.weekday, after.date);
     }
 
     if (after.end !== null && after.end < after.date) {
@@ -5022,35 +5191,11 @@ export async function run(argv, world = {}) {
     }
 
     if (opts.weekday !== undefined) {
-      const said = opts.weekday.trim().slice(0, 3).toLowerCase();
-      const at = weekdays.findIndex((day) => day.toLowerCase() === said);
-      if (at === -1) {
-        throw new Fail(
-          `--weekday is a day of the week, such as Thursday or thu; ${quote(opts.weekday)} is not.`,
-        );
-      }
-
       if (after.date === null) {
         throw new Fail("--weekday checks a day: say --date as well.");
       }
 
-      const day = new Date(`${after.date}T00:00:00Z`);
-      if (day.getUTCDay() !== at) {
-        const near = (offset) =>
-          dayWithWeekday(
-            new Date(day.getTime() + offset * 86_400_000)
-              .toISOString()
-              .slice(0, 10),
-          );
-        const back = (day.getUTCDay() - at + 7) % 7;
-        throw new Fail(
-          `${after.date} is a ${dayWithWeekday(after.date).slice(0, 3)}, not a ${weekdays[at]}. Nothing was changed.`,
-          [
-            `The ${weekdays[at]} before it is ${near(-back)}, the one after it ${near(7 - back)}.`,
-            "The person may have the day of the week wrong, or the date: if you cannot ask, say in your report which you took.",
-          ],
-        );
-      }
+      checkWeekday(opts.weekday, after.date);
     }
 
     if (after.date === null) {

@@ -65,6 +65,10 @@ is the manual: what there is, how to sign in, every command. In short:
     node sri.mjs show PROJECT
     node sri.mjs changes PROJECT     # what the others did since you last asked
     node sri.mjs log                 # what you did
+    node sri.mjs coming              # meetings, events and the sprint ahead
+    node sri.mjs help everything     # beyond shared projects: events, the
+                                     # sprint, artifacts, held meetings, and
+                                     # asking the person's app to act
 
 The sign-in is kept in `~/.config/sri-cli` (`SRI_HOME` names another place).
 `HTTPS_PROXY` is honoured. `sri login` signs in to the overlay service at

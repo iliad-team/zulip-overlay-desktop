@@ -889,6 +889,9 @@ export const agentRequestSchema = z.object({
   do: z.string().max(40),
   // What is asked, in the agent's words, for the person to read.
   about: z.string().max(300).default(""),
+  // Which agent asks, as it calls itself: kept through the app's answer,
+  // after which the service names the person as who wrote last.
+  by: z.string().max(80).default(""),
   args: z.record(z.string(), z.unknown()).default({}),
   state: z.enum(["asked", "done", "failed", "refused"]).default("asked"),
   askedAt: z.string().max(40).default(""),
