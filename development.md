@@ -615,6 +615,62 @@ it is kept).
     changed in Google Calendar itself is not read back.
     A sign-in from before the app asked for the calendar cannot do any of
     this and says so: Google has to be disconnected and connected again.
+- **The follow-up of a meeting.** On the page of a planned meeting that
+  was held, "After the meeting" has Muse draft what follows from it, as
+  cards (`follow` on the plan, `SriFollowCard`): what was agreed on a
+  question of the agenda, a to-do with whose it is, an answer to a
+  question, a meeting to follow, a summary for the thread. Nothing changes
+  until a person says yes to a card (`follow-accept` in the store, which
+  does what the card says as a person would by hand); a card can be
+  changed first (`follow-card`), said no to and put back. The cards are
+  part of the plan, so in a project on the service everyone in it sees
+  and decides them. People are named in a card, not pointed at, so a card
+  reads the same on every computer. A summary is posted in Zulip inside
+  the labelled spoiler block that a model's words get there
+  (`followPost`, the same block as the overlay's `museBlock`).
+  - **What Muse reads** is chosen by the person and is only notes a
+    person has reviewed: the approved shared notes of a research meeting
+    kept on this computer (`sri-meeting-notes`, used only if `shared` and
+    `approved`), or notes typed into the page. Never a transcript.
+  - **What the app needs of Muse's service** is all in
+    `app/common/sri-follow.ts`, and is one more address of Muse's compose
+    API (`museComposeUrl`), reached like Ask Muse: through the Zulip page,
+    with the overlay's sign-in as the bearer token (`zulipMuse`).
+    - `POST /follow-up` with the body `followRequestSchema`: `version` 1;
+      `today`; `meeting` (`title`, `project`, `date`, `time`, `zone`,
+      `lead`, `people` as `{name, role}`, `agenda` as `{id, question,
+goal, success, owner, agreed}`); `notes`, up to 60 000 characters;
+      `people`, the names that may own a to-do or be in a meeting;
+      `questions`, the project's questions as `{id, text}`. No other
+      field is sent. The body can reach about 250 KiB, more than the
+      64 KiB the compose API takes for a question. Ids are the library's
+      own: Muse hands them back unchanged and reads nothing from Zulip or
+      anywhere else for this, since everything it may use is in the body.
+    - The answer is `202 {"id", "status": "queued"}` and then
+      `GET /requests/<id>` as for `/ask`, with `status` queued, running,
+      done, failed or expired; or `200` with the result at once. Done, it
+      carries `cards`: a list of proposals, each one of
+      `followProposalSchema`:
+      `{"kind": "outcome", "question": <agenda id>, "text", "source"}`,
+      `{"kind": "todo", "text", "owner": <one of people, or "">, "source"}`,
+      `{"kind": "answer", "question": <a question's id>, "text", "source"}`,
+      `{"kind": "meeting", "title", "date": "YYYY-MM-DD" | null, "time":
+"HH:MM" | null, "questions": [ids], "people": [{"name", "role"}],
+"source"}`, `{"kind": "post", "text", "source"}`. `source` is the
+      words of the notes a card rests on, quoted, up to 1000 characters;
+      a day and time are in the meeting's `zone`. A proposal the app
+      cannot read, or that names a question it was not told of, is left
+      out; the rest stand (`followCards`).
+    - A refusal carries `{"error": "..."}` like the compose API's others
+      and is shown to the person; 404 and 405 read as "does not draft
+      follow-ups yet".
+    - Who may call it: whoever may call `/ask`, by the same token. A test
+      build signs in to the test copy of the overlay service, so Muse has
+      to accept that copy's tokens as well, or a test build is refused.
+  - `tools/muse-follow-up-stand-in.mjs` answers as Muse's service is
+    meant to, with cards made up from the request and no model, for trying
+    the app's side: start it and the app with
+    `ZULIP_OVERLAY_MUSE=http://127.0.0.1:8393`.
 - **Shared projects.** Every project is kept on the overlay service for
   the people in it, from when it is made: a project that is neither
   `shared` nor `left` is put there at the next bringing up to date

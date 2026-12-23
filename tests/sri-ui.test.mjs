@@ -10,6 +10,7 @@ import {setImmediate, setTimeout as wait} from "node:timers/promises";
 
 import {JSDOM} from "jsdom";
 
+import {followPost} from "../app/common/sri-follow.ts";
 import {
   addDays,
   emptyLibrary,
@@ -46,13 +47,14 @@ registerHooks({
 });
 
 const {mountSri} = await import("../app/renderer/js/pages/sri.ts");
-const {foldSections, foldedAtFirst, panels, projectColor} =
+const {foldSections, foldedAtFirst, followSources, panels, projectColor} =
   await import("../app/renderer/js/pages/sri-views.ts");
 const {
   zulipChannelMembers,
   zulipChannelPeople,
   zulipColors,
   zulipCreateChannel,
+  zulipMuse,
   zulipPeople,
   zulipPost,
   zulipScript,
@@ -142,6 +144,11 @@ let serviceSays = () => undefined;
 // Who Zulip says is signed in: nothing, as with no Zulip page open, until a
 // test says.
 let meSays = () => undefined;
+// What Muse's compose API answers when SRI asks it something through the
+// Zulip page, and what it was asked: nothing, as with no Zulip page open,
+// until a test says.
+const museAsked = [];
+let museSays = () => undefined;
 // Google Calendar as the main process would reach it: what it was asked,
 // and why it refuses, if it does.
 const calendarAsked = [];
@@ -864,6 +871,15 @@ test("the bar counts down to the event and the sprint, over Zulip too", async (t
       // Who is signed in to Zulip is asked at every look.
       if (script.startsWith("(async function zulipMe")) {
         return meSays();
+      }
+
+      // What is asked of Muse goes to its stand-in, which answers as the
+      // overlay's relay to Muse would: {status, body}.
+      const toMuse = `(${zulipMuse.toString()})(`;
+      if (script.startsWith(toMuse)) {
+        const request = JSON.parse(script.slice(toMuse.length, -1));
+        museAsked.push(request);
+        return museSays(request);
       }
 
       zulipAsked.push([origin, script]);
@@ -7693,6 +7709,1679 @@ test("SRI is the library of whoever is signed in to Zulip, and nobody's when sig
   );
   await click('.sri-nav-item[data-go="projects"]');
   t.assert.doesNotMatch(text(".sri-main"), /Noor's own/v);
+});
+
+// ------------------------------------------------ what follows a meeting
+
+// The meeting that was held, which the tests below are about: its id once
+// the first of them has planned it, and how it is in the store.
+const followed = {id: ""};
+const followedPlan = () =>
+  store.read().plans.find((one) => one.id === followed.id);
+// Its page, opened from the Meetings page.
+const openFollowed = async () => {
+  await click('.sri-nav-item[data-go="meetings"]');
+  await click(`[data-act="show-plan"][data-id="${followed.id}"]`);
+  await flush();
+};
+
+// Notes typed into the box on that page, and Muse asked to draft from them.
+const draftFrom = async (notes) => {
+  if ($(".sri-follow-source-choice").value !== "paste") {
+    await change(".sri-follow-source-choice", "paste");
+  }
+
+  fill(".sri-follow-notes", notes);
+  await click('.sri-follow [data-act="follow-draft"]');
+};
+
+// A card of the draft by its words: in the store, and its row on the page.
+const followCard = (words) =>
+  followedPlan().follow.cards.find((one) => one.text === words);
+const followRow = (words) =>
+  $$(".sri-follow-card").find(
+    (row) => row.querySelector(".sri-follow-text").textContent === words,
+  );
+const squashed = (element) =>
+  element.textContent.replaceAll(/\s+/gv, " ").trim();
+// The cards as the page shows them: whether each is decided, what kind it
+// is, the question it is about, what it says, what goes with that (whose a
+// to-do is, when a meeting is), the words of the notes it rests on, and
+// what can be done about it or was.
+const followShown = () =>
+  $$(".sri-follow-card").map((row) => {
+    const part = (selector) => {
+      const found = row.querySelector(`.sri-follow-what ${selector}`);
+      return found ? squashed(found) : null;
+    };
+
+    return [
+      row.dataset.state,
+      row.dataset.kind,
+      squashed(row.querySelector(".sri-kind")),
+      part(".sri-follow-about"),
+      part(".sri-follow-text"),
+      part(".sri-row-meta:not(.sri-follow-about)"),
+      part(".sri-follow-source"),
+      [...row.querySelector(".sri-follow-actions").children].map((one) =>
+        squashed(one),
+      ),
+    ];
+  });
+// A button of a card's row is pressed.
+const followPress = async (words, act) => {
+  await click(followRow(words).querySelector(`[data-act="${act}"]`));
+};
+
+// A day as a card of a follow-up meeting shows it.
+const fullDay = (year, month, day) =>
+  new Date(year, month - 1, day).toLocaleDateString(undefined, {
+    weekday: "short",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+// What saying yes can have made, counted.
+const followMade = () => {
+  const library = store.read();
+  return [
+    library.projects.reduce((sum, one) => sum + one.tasks.length, 0),
+    library.answers.length,
+    library.plans.length,
+  ];
+};
+
+const notApproved =
+  "The notes of that meeting are not approved yet. Approve its shared notes on the meeting's own page first, or paste notes here.";
+const noThread =
+  "The summary goes into the meeting's thread: post the meeting as a thread first, with the button at the foot of this page.";
+
+test("a meeting that was held has a place for what follows from it, which Muse is asked to draft", async (t) => {
+  const library = () => store.read();
+  const project = library().projects.find((one) =>
+    one.title.startsWith("Probe study"),
+  );
+  const [every, seed] = library().questions.filter(
+    (one) => one.projectId === project.id,
+  );
+  t.assert.deepStrictEqual(
+    [every.text, seed.text],
+    ["Every width?", "Is seed 3 special?"],
+  );
+  const noor = library().people.find((one) => one.name === "Noor Haddad");
+  t.after(() => {
+    museSays = () => undefined;
+  });
+
+  // What is run in the Zulip page to ask Muse: the overlay's own relay to
+  // Muse, with the overlay's sign-in. With no relay, or not signed in to
+  // the overlay service, it says so.
+  const page = globalThis;
+  const ask = {method: "POST", path: "/follow-up", body: {version: 1}};
+  t.assert.deepStrictEqual(await zulipMuse(ask), {status: -1, body: undefined});
+  page.__zulipOverlay = {state: {token: "tok"}};
+  t.assert.deepStrictEqual(await zulipMuse(ask), {status: -1, body: undefined});
+  const relayed = [];
+  page.zulip_overlay = {
+    async muse(...asked) {
+      relayed.push(asked);
+      return {status: 202, body: {id: "r1", status: "queued"}};
+    },
+  };
+  t.assert.deepStrictEqual(await zulipMuse(ask), {
+    status: 202,
+    body: {id: "r1", status: "queued"},
+  });
+  await zulipMuse({method: "GET", path: "/requests/r1", body: null});
+  t.assert.deepStrictEqual(relayed, [
+    ["POST", "/follow-up", {version: 1}, "tok"],
+    ["GET", "/requests/r1", undefined, "tok"],
+  ]);
+  page.__zulipOverlay = {state: {}};
+  t.assert.deepStrictEqual(await zulipMuse(ask), {status: -1, body: undefined});
+  t.assert.strictEqual(relayed.length, 2);
+  delete page.__zulipOverlay;
+  delete page.zulip_overlay;
+
+  // The notes Muse can be given to read for a meeting: those of the
+  // research meetings with a transcript that are kept here, the nearest to
+  // the meeting's day first and no more than eight, and last what is typed
+  // in by hand. A meeting that is not research, or whose notes are not
+  // there, is not among them.
+  const kept = (name, day, more = {}) => ({
+    id: `records/${name}/transcripts/1`,
+    title: `Call ${name}`,
+    // Noon where the test runs, so that its day is the same there.
+    start: new Date(`${day}T12:00:00`).toISOString(),
+    status: "prepared",
+    participants: [],
+    research: {value: true, by: "model", reason: ""},
+    problem: "",
+    ...more,
+  });
+  const meetings = [
+    kept("far", "2026-10-20"),
+    kept("d", "2026-11-02"),
+    kept("f", "2026-10-31"),
+    kept("b", "2026-11-04", {status: "published"}),
+    kept("not", "2026-11-05", {research: {value: false, by: "person"}}),
+    kept("unknown", "2026-11-05", {research: unknown}),
+    kept("preparing", "2026-11-05", {status: "preparing"}),
+    kept("failed", "2026-11-05", {status: "preparation_failed"}),
+    kept("skipped", "2026-11-05", {status: "skipped"}),
+    kept("a", "2026-11-05"),
+    kept("i", "2026-11-13"),
+    kept("c", "2026-11-07"),
+    kept("e", "2026-11-09"),
+    kept("h", "2026-10-29"),
+    kept("g", "2026-11-11"),
+  ];
+  const onTheFifth = {date: "2026-11-05"};
+  const typedIn = {id: "paste", label: "Notes typed or pasted here"};
+  const nearest = [
+    ["a", 11, 5],
+    ["b", 11, 4],
+    ["c", 11, 7],
+    ["d", 11, 2],
+    ["e", 11, 9],
+    ["f", 10, 31],
+    ["g", 11, 11],
+    ["h", 10, 29],
+  ].map(([name, month, day]) => ({
+    id: `records/${name}/transcripts/1`,
+    label: `The approved notes of Call ${name} (${shortDay(2026, month, day)})`,
+  }));
+  t.assert.deepStrictEqual(
+    followSources({meetings: {state: "ready", meetings}}, onTheFifth),
+    [...nearest, typedIn],
+  );
+  // Until the meetings are known, or with none of them, the notes are typed.
+  for (const none of [
+    undefined,
+    {state: "error", message: "No"},
+    {state: "ready", meetings: []},
+  ]) {
+    t.assert.deepStrictEqual(followSources({meetings: none}, onTheFifth), [
+      typedIn,
+    ]);
+  }
+
+  // A meeting with no day yet is taken to be about now.
+  const today = toDay(new Date());
+  const lately = [
+    kept("old", toDay(addDays(new Date(), -40))),
+    kept("now", today),
+  ];
+  t.assert.deepStrictEqual(
+    followSources(
+      {meetings: {state: "ready", meetings: lately}},
+      {date: null},
+    ).map((one) => one.id),
+    ["records/now/transcripts/1", "records/old/transcripts/1", "paste"],
+  );
+
+  // A meeting of the project about its two questions, led by Noor, which
+  // was held; for now no meeting with a transcript is research.
+  for (const meeting of meetingList) {
+    meeting.research = unknown;
+  }
+
+  store.act({
+    type: "plan-meeting",
+    projectId: project.id,
+    questionId: every.id,
+    title: "Seeds",
+  });
+  followed.id = library().plans.at(-1).id;
+  const {id} = followed;
+  store.act({type: "plan-question", id, questionId: seed.id, on: true});
+  store.act({
+    type: "save-plan",
+    id,
+    title: "Seeds",
+    date: "2026-11-05",
+    time: "14:00",
+    minutes: 30,
+    zone: "Europe/Amsterdam",
+  });
+  store.act({type: "plan-person", id, name: "Noor Haddad"});
+  store.act({type: "plan-role", id, personId: noor.id, role: "Lead"});
+  store.act({
+    type: "plan-item",
+    id,
+    questionId: every.id,
+    goal: "Agree on the widths.",
+    success: "A list of three widths.",
+    ownerId: noor.id,
+  });
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+
+  // While it is only planned, its page says nothing of what follows from
+  // it; nor does another meeting's that was not held.
+  await openFollowed();
+  t.assert.strictEqual(text(".sri-title"), "Seeds");
+  t.assert.strictEqual($(".sri-follow"), null);
+  t.assert.deepStrictEqual(
+    $$(".sri-main .sri-heading").map((heading) => heading.textContent),
+    ["Agenda", "To-dos", "To read beforehand", "Google Calendar"],
+  );
+
+  // Held, it has "After the meeting" between its agenda and its to-dos.
+  await click('[data-act="plan-held"]');
+  await flush();
+  t.assert.strictEqual(followedPlan().held, true);
+  t.assert.deepStrictEqual(
+    $$(".sri-main .sri-heading").map((heading) => heading.textContent),
+    [
+      "Agenda",
+      "After the meeting",
+      "To-dos",
+      "To read beforehand",
+      "Google Calendar",
+    ],
+  );
+  t.assert.strictEqual(
+    $("section.sri-plan-agenda").nextElementSibling,
+    $("section.sri-follow"),
+  );
+  t.assert.strictEqual(
+    $("section.sri-follow").nextElementSibling,
+    $("section.sri-plan-todos"),
+  );
+  // With nothing drafted it says what Muse would do and what is sent to
+  // it for that; nothing is counted and there are no cards.
+  t.assert.strictEqual(followedPlan().follow, null);
+  t.assert.strictEqual(
+    text(".sri-follow-lede"),
+    " Muse can draft what follows from this meeting: what was agreed on each question, the to-dos and whose they are, an answer where the meeting gave one, a meeting to follow this one, and a summary for its thread. You say yes or no to each. For that, the notes you choose here, this meeting's agenda and the names of the project's people and questions are sent to Muse's service. ",
+  );
+  t.assert.strictEqual($(".sri-follow .sri-count"), null);
+  t.assert.strictEqual($(".sri-follow-cards"), null);
+  t.assert.strictEqual($(".sri-follow-again"), null);
+  t.assert.strictEqual($('[data-act="follow-all"]'), null);
+  t.assert.strictEqual($('[data-act="follow-clear"]'), null);
+  // With no research meeting kept here, the notes are typed or pasted in.
+  const choice = () => $(".sri-follow-source-choice");
+  t.assert.strictEqual(choice().dataset.change, "follow-source");
+  t.assert.deepStrictEqual(
+    [...choice().options].map((option) => [
+      option.value,
+      option.textContent.trim(),
+    ]),
+    [["paste", "Notes typed or pasted here"]],
+  );
+  t.assert.strictEqual(choice().value, "paste");
+  t.assert.notStrictEqual($("textarea.sri-follow-notes"), null);
+  t.assert.strictEqual($(".sri-follow-notes").value, "");
+  const draft = () => $('.sri-follow [data-act="follow-draft"]');
+  t.assert.deepStrictEqual(
+    [draft().textContent.trim(), draft().dataset.id, draft().disabled],
+    ["Draft the follow-up", id, false],
+  );
+  t.assert.strictEqual(text(".sri-follow-busy"), "");
+
+  // With no notes, Muse is not asked.
+  const asked = museAsked.length;
+  await click(draft());
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Type or paste the notes of the meeting into the box first.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  await draftFrom("  \n ");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Type or paste the notes of the meeting into the box first.",
+  );
+  t.assert.strictEqual(museAsked.length, asked);
+
+  // Not held after all, the place for what follows is gone again.
+  await click('[data-act="plan-unheld"]');
+  await flush();
+  t.assert.strictEqual($(".sri-follow"), null);
+  await click('[data-act="plan-held"]');
+  await flush();
+  t.assert.notStrictEqual($(".sri-follow"), null);
+
+  // The meeting that is planned and was not held has no such place.
+  const ahead = library().plans.find((one) => !one.held);
+  await click('.sri-nav-item[data-go="meetings"]');
+  await click(`[data-act="show-plan"][data-id="${ahead.id}"]`);
+  await flush();
+  t.assert.strictEqual(text(".sri-title"), ahead.title);
+  t.assert.strictEqual($(".sri-follow"), null);
+  t.assert.strictEqual($('[data-act="follow-draft"]'), null);
+});
+
+test("Muse says why it drafts nothing, and then nothing is put on the meeting", async (t) => {
+  t.after(() => {
+    museSays = () => undefined;
+  });
+  const notes = "Ada: we rerun 32, 64 and 128.\nNoor: I will do it.";
+  const before = JSON.stringify(store.read());
+  await openFollowed();
+
+  // Each way of not getting an answer is said in words; the meeting has no
+  // draft afterwards and Muse can be asked again.
+  const why = [
+    // No Zulip page of the organization is open to ask through.
+    [
+      () => undefined,
+      "open the organization in the Zulip tab and sign in there",
+    ],
+    [
+      () => "nonsense",
+      "open the organization in the Zulip tab and sign in there",
+    ],
+    [
+      () => ({status: -2, body: undefined}),
+      "open the organization in the Zulip tab and sign in there",
+    ],
+    // The overlay is not signed in to its service, or the sign-in is old.
+    [
+      () => ({status: -1, body: undefined}),
+      "the app is not signed in to the overlay service yet",
+    ],
+    [
+      () => ({status: 401, body: {detail: "Token expired"}}),
+      "the app is not signed in to the overlay service yet",
+    ],
+    // Nothing answers.
+    [() => ({status: 0, body: undefined}), "Muse cannot be reached"],
+    [
+      () => {
+        throw new Error("The page went away");
+      },
+      "Muse cannot be reached",
+    ],
+    // A Muse from before it drafted follow-ups.
+    [
+      () => ({status: 404, body: {detail: "Not Found"}}),
+      "Muse's service does not draft follow-ups yet",
+    ],
+    [
+      () => ({status: 405, body: {detail: "Method Not Allowed"}}),
+      "Muse's service does not draft follow-ups yet",
+    ],
+    // Anything else it refuses, in its own words where it has any: Muse's
+    // in `error`, those of a relay on the way in `detail`.
+    [
+      () => ({status: 413, body: {error: "The notes are too long for Muse"}}),
+      "The notes are too long for Muse",
+    ],
+    [
+      () => ({
+        status: 422,
+        body: {error: "No agenda was sent", detail: "Unprocessable"},
+      }),
+      "No agenda was sent",
+    ],
+    [
+      () => ({
+        status: 429,
+        body: {detail: "Too many requests; try in a minute"},
+      }),
+      "Too many requests; try in a minute",
+    ],
+    [
+      () => ({status: 500, body: "Internal Server Error"}),
+      "Muse refused (500)",
+    ],
+    // It took the request and could not do it.
+    [
+      () => ({
+        status: 200,
+        body: {
+          status: "failed",
+          detail: "The notes say nothing of this meeting",
+        },
+      }),
+      "The notes say nothing of this meeting",
+    ],
+    [
+      () => ({status: 200, body: {status: "failed"}}),
+      "Muse could not draft it; ask again",
+    ],
+    // What it had drafted was kept too long ago to be fetched.
+    [
+      () => ({status: 200, body: {status: "expired"}}),
+      "Muse could not draft it; ask again",
+    ],
+    // What it answers is not an answer.
+    [
+      () => ({status: 200, body: {cards: []}}),
+      "Muse's answer could not be read",
+    ],
+    [() => ({status: 200, body: "done"}), "Muse's answer could not be read"],
+  ];
+  for (const [says, words] of why) {
+    museSays = says;
+    const asked = museAsked.length;
+    $(".sri-status").textContent = "";
+    // eslint-disable-next-line no-await-in-loop
+    await draftFrom(notes);
+    t.assert.strictEqual(text(".sri-status"), `Not drafted: ${words}.`, words);
+    t.assert.strictEqual(
+      $(".sri-status").classList.contains("sri-error"),
+      true,
+    );
+    // It was asked once, for a follow-up, with the notes.
+    t.assert.strictEqual(museAsked.length, asked + 1);
+    t.assert.deepStrictEqual(
+      [
+        museAsked.at(-1).method,
+        museAsked.at(-1).path,
+        museAsked.at(-1).body.notes,
+      ],
+      ["POST", "/follow-up", notes],
+    );
+    t.assert.strictEqual(followedPlan().follow, null);
+    t.assert.strictEqual($(".sri-follow-cards"), null);
+    t.assert.strictEqual(
+      $('.sri-follow [data-act="follow-draft"]').disabled,
+      false,
+    );
+    t.assert.strictEqual(text(".sri-follow-busy"), "");
+  }
+
+  // It read the notes and has nothing to propose, or nothing that can be
+  // done here: that is said, as no failure, and there is no draft.
+  for (const cards of [
+    undefined,
+    [],
+    ["not a card", {kind: "outcome", question: "no-such", text: "Nowhere"}],
+  ]) {
+    museSays = () => ({status: 200, body: {status: "done", cards}});
+    // eslint-disable-next-line no-await-in-loop
+    await draftFrom(notes);
+    t.assert.strictEqual(
+      text(".sri-status"),
+      "Muse found nothing in those notes to propose for this meeting.",
+    );
+    t.assert.strictEqual(
+      $(".sri-status").classList.contains("sri-error"),
+      false,
+    );
+    t.assert.strictEqual(followedPlan().follow, null);
+    t.assert.strictEqual($(".sri-follow-cards"), null);
+  }
+
+  // Nothing at all was changed by any of it.
+  t.assert.strictEqual(JSON.stringify(store.read()), before);
+});
+
+test("what Muse proposes after a meeting is shown as cards, and nothing is done by the draft", async (t) => {
+  const library = () => store.read();
+  const project = library().projects.find((one) =>
+    one.title.startsWith("Probe study"),
+  );
+  const [every, seed] = library().questions.filter(
+    (one) => one.projectId === project.id,
+  );
+  const {id} = followed;
+  t.after(() => {
+    museSays = () => undefined;
+  });
+  await openFollowed();
+  const made = followMade();
+  const asked = museAsked.length;
+
+  // Muse answers at once: something agreed, two to-dos (one for someone
+  // the app does not know), an answer, a meeting to follow and a summary;
+  // and two things that are no cards.
+  museSays = () => ({
+    status: 200,
+    body: {
+      status: "done",
+      cards: [
+        {
+          kind: "outcome",
+          question: every.id,
+          text: "Rerun 32, 64 and 128.",
+          source: "we rerun 32, 64 and 128",
+        },
+        {
+          kind: "todo",
+          text: "Rerun the sweep",
+          owner: "noor haddad",
+          source: "Noor: I will do it.",
+        },
+        "not a card",
+        {kind: "todo", text: "Book a room", owner: "Someone Else"},
+        {kind: "answer", question: seed.id, text: "Yes, it is."},
+        {kind: "outcome", question: seed.id.replace(/^./v, "x"), text: "Lost"},
+        {
+          kind: "meeting",
+          title: "Seeds, the rerun",
+          date: "2027-02-02",
+          time: "10:00",
+          questions: [seed.id],
+          people: [
+            {name: "Noor Haddad", role: "Lead"},
+            {name: "Ada Park", role: ""},
+          ],
+        },
+        {kind: "post", text: "**After the meeting**\n- Rerun three widths."},
+      ],
+    },
+  });
+  await draftFrom(
+    "\n  Ada: we rerun 32, 64 and 128.\nNoor: I will do it. (As agreed)(twice)\n\n",
+  );
+
+  // What Muse was sent, once: the meeting as it was planned, with the ids
+  // of its questions, the notes, and who and what it may name.
+  t.assert.strictEqual(museAsked.length, asked + 1);
+  t.assert.deepStrictEqual(museAsked.at(-1), {
+    method: "POST",
+    path: "/follow-up",
+    body: {
+      version: 1,
+      today: toDay(new Date()),
+      meeting: {
+        title: "Seeds",
+        project: project.title,
+        date: "2026-11-05",
+        time: "14:00",
+        zone: "Europe/Amsterdam",
+        lead: "Noor Haddad",
+        people: [
+          {name: "Ada Park", role: ""},
+          {name: "Noor Haddad", role: "Lead"},
+        ],
+        agenda: [
+          {
+            id: every.id,
+            question: "Every width?",
+            goal: "Agree on the widths.",
+            success: "A list of three widths.",
+            owner: "Noor Haddad",
+            agreed: "",
+          },
+          {
+            id: seed.id,
+            question: "Is seed 3 special?",
+            goal: "",
+            success: "",
+            owner: "",
+            agreed: "",
+          },
+        ],
+      },
+      notes:
+        "Ada: we rerun 32, 64 and 128.\nNoor: I will do it. (As agreed)(twice)",
+      people: ["Noor Haddad", "Ada Park"],
+      questions: [
+        {id: every.id, text: "Every width?"},
+        {id: seed.id, text: "Is seed 3 special?"},
+      ],
+    },
+  });
+
+  // The cards are on the meeting, asked for by whoever is signed in, from
+  // the notes that were typed; the page says how many and that nothing is
+  // changed yet.
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Muse proposes 6 things. Nothing is changed until you say yes.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  const {follow} = followedPlan();
+  t.assert.deepStrictEqual(
+    [follow.by, follow.from],
+    ["Ada Park", "notes typed in by hand"],
+  );
+  t.assert.deepStrictEqual(
+    follow.cards.map((card) => [card.kind, card.state, card.text, card.owner]),
+    [
+      ["outcome", "proposed", "Rerun 32, 64 and 128.", ""],
+      ["todo", "proposed", "Rerun the sweep", "Noor Haddad"],
+      ["todo", "proposed", "Book a room", "Someone Else"],
+      ["answer", "proposed", "Yes, it is.", ""],
+      ["meeting", "proposed", "Seeds, the rerun", ""],
+      ["post", "proposed", "**After the meeting**\n- Rerun three widths.", ""],
+    ],
+  );
+  // Nothing else is: no to-do, no answer, no meeting, nothing agreed.
+  t.assert.deepStrictEqual(followMade(), made);
+  t.assert.deepStrictEqual(
+    followedPlan().items.map((item) => item.outcome),
+    ["", ""],
+  );
+
+  // The page: who drafted it from what, that it is a model's reading, how
+  // many are open, and all of them at once.
+  t.assert.strictEqual(
+    text(".sri-follow-lede").trim(),
+    "Drafted by Muse from notes typed in by hand, asked by Ada Park, today. It is a model's reading of the notes: nothing below is done until someone says yes to it.",
+  );
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "6 open");
+  t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 6");
+  // Each card: its kind in words, what it would do (the question it is
+  // about above it, whose a to-do is, when a meeting is, about what and
+  // with whom), the words of the notes it rests on, and yes, edit or no.
+  const open = ["Yes", "Edit", "No"];
+  t.assert.strictEqual($(".sri-follow-cards").tagName, "UL");
+  t.assert.deepStrictEqual(followShown(), [
+    [
+      "proposed",
+      "outcome",
+      "Agreed",
+      "Every width?",
+      "Rerun 32, 64 and 128.",
+      null,
+      "From the notes: “we rerun 32, 64 and 128”",
+      open,
+    ],
+    [
+      "proposed",
+      "todo",
+      "To-do",
+      null,
+      "Rerun the sweep",
+      "Noor Haddad",
+      "From the notes: “Noor: I will do it.”",
+      open,
+    ],
+    [
+      "proposed",
+      "todo",
+      "To-do",
+      null,
+      "Book a room",
+      "Someone Else (not someone the app knows: it would be nobody's)",
+      null,
+      open,
+    ],
+    [
+      "proposed",
+      "answer",
+      "Answer",
+      "Is seed 3 special?",
+      "Yes, it is.",
+      null,
+      null,
+      open,
+    ],
+    [
+      "proposed",
+      "meeting",
+      "Follow-up meeting",
+      null,
+      "Seeds, the rerun",
+      `${fullDay(2027, 2, 2)}, 10:00 · about: Is seed 3 special? · with Noor Haddad (Lead), Ada Park`,
+      null,
+      open,
+    ],
+    [
+      "proposed",
+      "post",
+      "Summary for the thread",
+      null,
+      "**After the meeting** - Rerun three widths.",
+      null,
+      null,
+      open,
+    ],
+  ]);
+  // The question a card is about stands above its words.
+  const [about, words] = followRow("Rerun 32, 64 and 128.").querySelector(
+    ".sri-follow-what",
+  ).children;
+  t.assert.deepStrictEqual(
+    [about.className, words.className],
+    ["sri-row-meta sri-follow-about", "sri-follow-text"],
+  );
+  t.assert.deepStrictEqual(
+    $$(".sri-follow-card").map((row) =>
+      [...row.querySelectorAll("[data-act]")].map((button) => [
+        button.dataset.act,
+        button.dataset.id,
+      ]),
+    ),
+    follow.cards.map((card) => [
+      ["follow-yes", card.id],
+      ["follow-edit", card.id],
+      ["follow-no", card.id],
+    ]),
+  );
+
+  // Under the cards: drafting again from the same choice of notes, whose
+  // box is empty again now that they were used, and taking the draft off.
+  const again = $("details.sri-follow-again");
+  t.assert.strictEqual($(".sri-follow-cards").nextElementSibling, again);
+  t.assert.strictEqual(again.open, false);
+  t.assert.strictEqual(
+    squashed(again.querySelector("summary")),
+    "Draft again, or take the draft off",
+  );
+  t.assert.strictEqual($$(".sri-follow-source-choice").length, 1);
+  t.assert.strictEqual(
+    again.querySelector(".sri-follow-source-choice").value,
+    "paste",
+  );
+  t.assert.strictEqual(again.querySelector(".sri-follow-notes").value, "");
+  t.assert.deepStrictEqual(
+    [...again.querySelectorAll("[data-act]")].map((button) => [
+      squashed(button),
+      button.dataset.act,
+      button.dataset.id,
+    ]),
+    [
+      ["Draft again", "follow-draft", id],
+      ["Take the draft off this meeting", "follow-clear", id],
+    ],
+  );
+
+  // It is all there after another page, and at the next look.
+  await click('.sri-nav-item[data-go="home"]');
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  await openFollowed();
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "6 open");
+  t.assert.strictEqual($$(".sri-follow-card").length, 6);
+  t.assert.deepStrictEqual(followedPlan().follow, follow);
+});
+
+test("a proposal is said yes or no to, changed first, or put back", async (t) => {
+  const library = () => store.read();
+  const project = () =>
+    library().projects.find((one) => one.title.startsWith("Probe study"));
+  const [every, seed] = library().questions.filter(
+    (one) => one.projectId === project().id,
+  );
+  const named = (name) => library().people.find((one) => one.name === name);
+  const {id} = followed;
+  const step = (words) => project().tasks.find((one) => one.text === words);
+  const actions = (words) =>
+    [...followRow(words).querySelector(".sri-follow-actions").children].map(
+      (one) => squashed(one),
+    );
+  await openFollowed();
+  const [steps, answers, plans] = followMade();
+
+  // Yes to what was agreed: it is noted on the question of the agenda, and
+  // the card says it is done and by whom. The others are still open.
+  await followPress("Rerun 32, 64 and 128.", "follow-yes");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Done: noted on the agenda as what was agreed.",
+  );
+  t.assert.deepStrictEqual(
+    followedPlan().items.map((item) => item.outcome),
+    ["Rerun 32, 64 and 128.", ""],
+  );
+  t.assert.strictEqual(
+    $(`.sri-plan-item [data-field="outcome"][data-id="${every.id}"]`).value,
+    "Rerun 32, 64 and 128.",
+  );
+  const agreed = followCard("Rerun 32, 64 and 128.");
+  t.assert.deepStrictEqual(
+    [agreed.state, agreed.decidedBy, agreed.made],
+    ["accepted", "Ada Park", every.id],
+  );
+  t.assert.strictEqual(
+    followRow("Rerun 32, 64 and 128.").dataset.state,
+    "accepted",
+  );
+  t.assert.deepStrictEqual(actions("Rerun 32, 64 and 128."), [
+    "✓ Done by Ada Park",
+  ]);
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "5 open");
+  t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 5");
+  t.assert.deepStrictEqual(followMade(), [steps, answers, plans]);
+
+  // Yes to a to-do: a next step of the project that came out of this
+  // meeting and is whose the card said, shown among the meeting's to-dos.
+  await followPress("Rerun the sweep", "follow-yes");
+  t.assert.strictEqual(text(".sri-status"), "Done: added to the to-dos.");
+  t.assert.deepStrictEqual(step("Rerun the sweep"), {
+    id: followCard("Rerun the sweep").made,
+    text: "Rerun the sweep",
+    done: false,
+    ownerId: named("Noor Haddad").id,
+    planId: id,
+  });
+  t.assert.deepStrictEqual(
+    $$(".sri-plan-todos .sri-step-text").map((one) => one.textContent),
+    ["Rerun the sweep"],
+  );
+  t.assert.deepStrictEqual(followMade(), [steps + 1, answers, plans]);
+
+  // A to-do is changed before it is decided: its words, and whose it is,
+  // among the project's people and whoever the card named.
+  await followPress("Book a room", "follow-edit");
+  t.assert.strictEqual(text(".sri-dialog-title"), "Edit: to-do");
+  t.assert.strictEqual($('dialog input[name="text"]').value, "Book a room");
+  t.assert.deepStrictEqual(
+    [...$('dialog select[name="owner"]').options].map((option) => [
+      option.value,
+      option.textContent.trim(),
+    ]),
+    [
+      ["", "Nobody's yet"],
+      ["Noor Haddad", "Noor Haddad"],
+      ["Ada Park", "Ada Park"],
+      ["Someone Else", "Someone Else"],
+    ],
+  );
+  t.assert.strictEqual($('dialog [name="owner"]').value, "Someone Else");
+  t.assert.strictEqual($('dialog [name="date"]'), null);
+  t.assert.strictEqual($('dialog [name="time"]'), null);
+  fill('dialog [name="text"]', "Book the big room");
+  $('dialog [name="owner"]').value = "Ada Park";
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(followRow("Book a room"), undefined);
+  t.assert.strictEqual(
+    squashed(followRow("Book the big room").querySelector(".sri-follow-what")),
+    "Book the big room Ada Park",
+  );
+  t.assert.deepStrictEqual(actions("Book the big room"), ["Yes", "Edit", "No"]);
+  const room = followCard("Book the big room");
+  t.assert.deepStrictEqual(
+    [room.state, room.owner, room.decidedBy, room.made],
+    ["proposed", "Ada Park", "", ""],
+  );
+  // Changing it did nothing yet; yes to it does, as it now stands.
+  t.assert.deepStrictEqual(followMade(), [steps + 1, answers, plans]);
+  await followPress("Book the big room", "follow-yes");
+  t.assert.deepStrictEqual(
+    [step("Book the big room").ownerId, step("Book the big room").planId],
+    [named("Ada Park").id, id],
+  );
+  t.assert.strictEqual(step("Book a room"), undefined);
+  // Given to nobody in the dialog, a to-do is nobody's.
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "3 open");
+
+  // No to the answer: nothing is added to the question, and the card says
+  // who said no; it is put back, changed, and then said yes to.
+  await followPress("Yes, it is.", "follow-no");
+  t.assert.strictEqual(followRow("Yes, it is.").dataset.state, "rejected");
+  t.assert.deepStrictEqual(actions("Yes, it is."), [
+    "No by Ada Park",
+    "Put back",
+  ]);
+  t.assert.strictEqual(
+    followRow("Yes, it is.").querySelector('[data-act="follow-back"]').dataset
+      .id,
+    followCard("Yes, it is.").id,
+  );
+  t.assert.deepStrictEqual(
+    [followCard("Yes, it is.").state, followCard("Yes, it is.").decidedBy],
+    ["rejected", "Ada Park"],
+  );
+  t.assert.notStrictEqual(followCard("Yes, it is.").decidedAt, "");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "2 open");
+  t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 2");
+  t.assert.strictEqual(library().answers.length, answers);
+  await followPress("Yes, it is.", "follow-back");
+  t.assert.strictEqual(followRow("Yes, it is.").dataset.state, "proposed");
+  t.assert.deepStrictEqual(actions("Yes, it is."), ["Yes", "Edit", "No"]);
+  t.assert.deepStrictEqual(
+    [
+      followCard("Yes, it is.").state,
+      followCard("Yes, it is.").decidedBy,
+      followCard("Yes, it is.").decidedAt,
+    ],
+    ["proposed", "", ""],
+  );
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "3 open");
+  await followPress("Yes, it is.", "follow-edit");
+  t.assert.strictEqual(text(".sri-dialog-title"), "Edit: answer");
+  t.assert.strictEqual($('dialog textarea[name="text"]').value, "Yes, it is.");
+  t.assert.strictEqual($('dialog [name="owner"]'), null);
+  fill('dialog [name="text"]', "Yes: seed 3 is special, at every width.");
+  await submit("dialog form");
+  await followPress("Yes: seed 3 is special, at every width.", "follow-yes");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Done: added to the question as an answer.",
+  );
+  const given = library().answers.at(-1);
+  t.assert.deepStrictEqual(
+    [
+      given.id,
+      given.questionId,
+      given.text,
+      given.title,
+      given.from,
+      given.summary,
+      given.answeredOn,
+    ],
+    [
+      followCard("Yes: seed 3 is special, at every width.").made,
+      seed.id,
+      "Yes: seed 3 is special, at every width.",
+      "From the meeting Seeds",
+      "self",
+      "Source: drafted by Muse from the notes of the meeting, and accepted by Ada Park.",
+      "2026-11-05",
+    ],
+  );
+  t.assert.deepStrictEqual(followMade(), [steps + 2, answers + 1, plans]);
+
+  // A follow-up meeting is given another name, day and time first. A time
+  // without a day is none.
+  const meta = (words) =>
+    squashed(followRow(words).querySelector(".sri-row-meta"));
+  const about = "about: Is seed 3 special? · with Noor Haddad (Lead), Ada Park";
+  await followPress("Seeds, the rerun", "follow-edit");
+  t.assert.strictEqual(text(".sri-dialog-title"), "Edit: follow-up meeting");
+  t.assert.deepStrictEqual(
+    ["text", "date", "time"].map((name) => $(`dialog [name="${name}"]`).value),
+    ["Seeds, the rerun", "2027-02-02", "10:00"],
+  );
+  t.assert.strictEqual($('dialog [name="owner"]'), null);
+  fill('dialog [name="text"]', "Seeds, once more");
+  fill('dialog [name="date"]', "2027-02-03");
+  fill('dialog [name="time"]', "");
+  await submit("dialog form");
+  t.assert.strictEqual(
+    meta("Seeds, once more"),
+    `${fullDay(2027, 2, 3)} · ${about}`,
+  );
+  t.assert.deepStrictEqual(
+    [followCard("Seeds, once more").date, followCard("Seeds, once more").time],
+    ["2027-02-03", null],
+  );
+  await followPress("Seeds, once more", "follow-edit");
+  fill('dialog [name="date"]', "");
+  fill('dialog [name="time"]', "09:30");
+  await submit("dialog form");
+  t.assert.strictEqual(meta("Seeds, once more"), `no day yet · ${about}`);
+  t.assert.deepStrictEqual(
+    [followCard("Seeds, once more").date, followCard("Seeds, once more").time],
+    [null, null],
+  );
+  await followPress("Seeds, once more", "follow-edit");
+  t.assert.deepStrictEqual(
+    ["date", "time"].map((name) => $(`dialog [name="${name}"]`).value),
+    ["", ""],
+  );
+  fill('dialog [name="date"]', "2027-02-03");
+  fill('dialog [name="time"]', "11:00");
+  await submit("dialog form");
+  t.assert.strictEqual(
+    meta("Seeds, once more"),
+    `${fullDay(2027, 2, 3)}, 11:00 · ${about}`,
+  );
+  // A dialog that is given up changes nothing.
+  await followPress("Seeds, once more", "follow-edit");
+  fill('dialog [name="text"]', "Given up");
+  await click("dialog [data-cancel]");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.notStrictEqual(followCard("Seeds, once more"), undefined);
+
+  // Yes to it plans that meeting in the same project, and the card leads
+  // to its page: named, timed and as long as said, in the zone of the one
+  // that was held, with the people and the question the card named. It was
+  // not held, so nothing follows from it yet.
+  t.assert.deepStrictEqual(followMade(), [steps + 2, answers + 1, plans]);
+  await followPress("Seeds, once more", "follow-yes");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Done: the follow-up meeting is planned.",
+  );
+  t.assert.deepStrictEqual(followMade(), [steps + 2, answers + 1, plans + 1]);
+  t.assert.deepStrictEqual(actions("Seeds, once more"), [
+    "✓ Done by Ada Park",
+    "Open it",
+  ]);
+  const planned = library().plans.at(-1);
+  t.assert.strictEqual(followCard("Seeds, once more").made, planned.id);
+  const leads = followRow("Seeds, once more").querySelector(
+    '[data-act="show-plan"]',
+  );
+  t.assert.strictEqual(leads.dataset.id, planned.id);
+  await click(leads);
+  await flush();
+  t.assert.strictEqual(text(".sri-title"), "Seeds, once more");
+  t.assert.match(text(".sri-lede"), /Planned · .*2027.*11:00.*30 minutes/v);
+  t.assert.deepStrictEqual(pills(), ["Noor Haddad Lead", "Ada Park (you)"]);
+  t.assert.deepStrictEqual(
+    $$(".sri-plan-item-head").map((head) => squashed(head)),
+    ["Is seed 3 special? ×"],
+  );
+  t.assert.strictEqual($(".sri-follow"), null);
+  t.assert.deepStrictEqual(
+    [
+      planned.projectId,
+      planned.title,
+      planned.date,
+      planned.time,
+      planned.zone,
+      planned.minutes,
+      planned.held,
+      planned.follow,
+      planned.thread,
+      planned.items.map((item) => item.questionId),
+      planned.people,
+    ],
+    [
+      project().id,
+      "Seeds, once more",
+      "2027-02-03",
+      "11:00",
+      "Europe/Amsterdam",
+      30,
+      false,
+      null,
+      "",
+      [seed.id],
+      [
+        {personId: named("Noor Haddad").id, role: "Lead"},
+        {personId: named("Ada Park").id, role: ""},
+      ],
+    ],
+  );
+
+  // Back on the meeting that was held: what was decided stays so, in the
+  // order it was proposed in; one card is open, so there is nothing to
+  // accept "all" of.
+  await openFollowed();
+  t.assert.deepStrictEqual(
+    followShown().map((shown) => [shown[0], shown[1], shown.at(-1)]),
+    [
+      ["accepted", "outcome", ["✓ Done by Ada Park"]],
+      ["accepted", "todo", ["✓ Done by Ada Park"]],
+      ["accepted", "todo", ["✓ Done by Ada Park"]],
+      ["accepted", "answer", ["✓ Done by Ada Park"]],
+      ["accepted", "meeting", ["✓ Done by Ada Park", "Open it"]],
+      ["proposed", "post", ["Yes", "Edit", "No"]],
+    ],
+  );
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "1 open");
+  t.assert.strictEqual($('[data-act="follow-all"]'), null);
+  // What is done has nothing left to press that would do it again.
+  t.assert.strictEqual(
+    $('.sri-follow-card[data-state="accepted"] [data-act^="follow-"]'),
+    null,
+  );
+});
+
+test("Muse reads the approved notes of a meeting that was held, and none that are not approved", async (t) => {
+  const library = () => store.read();
+  const features = meetingList.find(
+    (one) => one.id === "records/a/transcripts/1",
+  );
+  // Two research meetings with a transcript: one on the meeting's own day,
+  // whose notes cannot be read here, and one the day before.
+  const lost = {
+    id: "records/d/transcripts/4",
+    title: "Seeds call",
+    start: new Date("2026-11-05T12:00:00").toISOString(),
+    status: "prepared",
+    participants: ["Ada"],
+    research: {value: true, by: "person", reason: ""},
+    problem: "",
+  };
+  const featuresWas = structuredClone(features);
+  const notesWere = structuredClone(meetingNotes);
+  Object.assign(features, {
+    start: new Date("2026-11-04T12:00:00").toISOString(),
+    status: "prepared",
+    research: {value: true, by: "model", reason: "Mostly results."},
+  });
+  meetingList.push(lost);
+  t.after(() => {
+    museSays = () => undefined;
+    meetingList.splice(meetingList.indexOf(lost), 1);
+    Object.assign(features, featuresWas);
+    Object.assign(meetingNotes, notesWere);
+  });
+  await openFollowed();
+  const kept = followedPlan().follow.cards.filter(
+    (card) => card.state === "accepted",
+  );
+  t.assert.strictEqual(kept.length, 5);
+
+  // They are offered, the nearest to the meeting's day first and chosen,
+  // before what is typed in; with one of them chosen there is no box to
+  // type into.
+  const choice = () => $(".sri-follow-source-choice");
+  t.assert.deepStrictEqual(
+    [...choice().options].map((option) => [
+      option.value,
+      option.textContent.trim(),
+    ]),
+    [
+      [lost.id, `The approved notes of Seeds call (${shortDay(2026, 11, 5)})`],
+      [
+        features.id,
+        `The approved notes of Features of tree tensor networks (${shortDay(2026, 11, 4)})`,
+      ],
+      ["paste", "Notes typed or pasted here"],
+    ],
+  );
+  t.assert.strictEqual(choice().value, lost.id);
+  t.assert.strictEqual($(".sri-follow-notes"), null);
+  const draft = () => $('.sri-follow [data-act="follow-draft"]');
+  t.assert.strictEqual(draft().textContent.trim(), "Draft again");
+  const asked = museAsked.length;
+  const before = JSON.stringify(library());
+  museSays = () => ({
+    status: 200,
+    body: {
+      status: "done",
+      cards: [
+        {kind: "todo", text: "Ask Sam about seed 3"},
+        {kind: "post", text: "A shorter summary."},
+      ],
+    },
+  });
+
+  // Notes that cannot be read: why is said, and Muse is not asked.
+  let noted = meetingCalls.length;
+  await click(draft());
+  t.assert.deepStrictEqual(meetingCalls.slice(noted), [["notes", lost.id]]);
+  t.assert.strictEqual(text(".sri-status"), "Meeting not found.");
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual(museAsked.length, asked);
+
+  // The other meeting is chosen. Its notes are shared but nobody approved
+  // them, or approved but not the version that is shared: nothing of them
+  // is sent, and the page says what to do.
+  await change(".sri-follow-source-choice", features.id);
+  t.assert.strictEqual(choice().value, features.id);
+  t.assert.strictEqual($(".sri-follow-notes"), null);
+  const summary = "# Features\n\n**Decisions**\n- Test the second feature.\n";
+  for (const state of [
+    {shared: true, approved: false},
+    {shared: false, approved: true},
+    {shared: false, approved: false},
+  ]) {
+    Object.assign(meetingNotes, {summary, ...state});
+    noted = meetingCalls.length;
+    $(".sri-status").textContent = "";
+    // eslint-disable-next-line no-await-in-loop
+    await click(draft());
+    t.assert.deepStrictEqual(meetingCalls.slice(noted), [
+      ["notes", features.id],
+    ]);
+    t.assert.strictEqual(text(".sri-status"), notApproved);
+    t.assert.strictEqual(
+      $(".sri-status").classList.contains("sri-error"),
+      true,
+    );
+    t.assert.strictEqual(museAsked.length, asked);
+  }
+
+  // Approved notes with nothing in them are not sent either.
+  Object.assign(meetingNotes, {summary: " \n", shared: true, approved: true});
+  await click(draft());
+  t.assert.strictEqual(text(".sri-status"), "Those notes are empty.");
+  t.assert.strictEqual(museAsked.length, asked);
+  t.assert.strictEqual(JSON.stringify(library()), before);
+
+  // Approved, they are what Muse is sent, with what was noted as agreed on
+  // the agenda in the meantime.
+  Object.assign(meetingNotes, {summary, shared: true, approved: true});
+  await click(draft());
+  t.assert.strictEqual(museAsked.length, asked + 1);
+  const {method, path: address, body} = museAsked.at(-1);
+  t.assert.deepStrictEqual([method, address], ["POST", "/follow-up"]);
+  t.assert.strictEqual(
+    body.notes,
+    "# Features\n\n**Decisions**\n- Test the second feature.",
+  );
+  t.assert.deepStrictEqual(
+    body.meeting.agenda.map((item) => [item.question, item.agreed]),
+    [
+      ["Every width?", "Rerun 32, 64 and 128."],
+      ["Is seed 3 special?", ""],
+    ],
+  );
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Muse proposes 2 things. Nothing is changed until you say yes.",
+  );
+
+  // The new draft says which notes it is from. What was said yes to is
+  // done and stays, in front; the summary that was still open made way.
+  const {follow} = followedPlan();
+  t.assert.deepStrictEqual(
+    [follow.by, follow.from],
+    ["Ada Park", "the approved notes of Features of tree tensor networks"],
+  );
+  t.assert.deepStrictEqual(follow.cards.slice(0, 5), kept);
+  t.assert.deepStrictEqual(
+    follow.cards.slice(5).map((card) => [card.kind, card.state, card.text]),
+    [
+      ["todo", "proposed", "Ask Sam about seed 3"],
+      ["post", "proposed", "A shorter summary."],
+    ],
+  );
+  t.assert.strictEqual(
+    text(".sri-follow-lede").trim(),
+    "Drafted by Muse from the approved notes of Features of tree tensor networks, asked by Ada Park, today. It is a model's reading of the notes: nothing below is done until someone says yes to it.",
+  );
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "2 open");
+  t.assert.strictEqual($$(".sri-follow-card").length, 7);
+  // A to-do that is nobody's says so.
+  t.assert.strictEqual(
+    squashed(
+      followRow("Ask Sam about seed 3").querySelector(".sri-follow-what"),
+    ),
+    "Ask Sam about seed 3 nobody's yet",
+  );
+  // The meeting chosen stays chosen while the page is that meeting's.
+  t.assert.strictEqual(choice().value, features.id);
+});
+
+test("all that is open is accepted at once, and a summary goes into the meeting's thread", async (t) => {
+  const library = () => store.read();
+  const project = () =>
+    library().projects.find((one) => one.title.startsWith("Probe study"));
+  const {id} = followed;
+  const posts = () => zulipRan("zulipPost").length;
+  const onlyPosts = (answer) => (script) =>
+    ran(script).name === "zulipPost" ? answer : undefined;
+  t.after(() => {
+    museSays = () => undefined;
+    zulipSays = () => undefined;
+  });
+  await openFollowed();
+  const [steps, answers, plans] = followMade();
+  let posted = posts();
+  t.assert.strictEqual(followedPlan().thread, "");
+
+  // A to-do and a summary are open. The meeting was not posted as a thread
+  // yet, so there is nowhere for the summary to go: accepting all does the
+  // to-do, and says how many were done and why the other was not.
+  t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 2");
+  await click('[data-act="follow-all"]');
+  await flush();
+  t.assert.strictEqual(text(".sri-status"), `1 proposal done. ${noThread}`);
+  t.assert.deepStrictEqual(
+    [
+      followCard("Ask Sam about seed 3").state,
+      followCard("A shorter summary.").state,
+    ],
+    ["accepted", "proposed"],
+  );
+  t.assert.deepStrictEqual(
+    project()
+      .tasks.filter((one) => one.text === "Ask Sam about seed 3")
+      .map((one) => [one.ownerId, one.planId, one.done]),
+    [[null, id, false]],
+  );
+  t.assert.deepStrictEqual(followMade(), [steps + 1, answers, plans]);
+  t.assert.strictEqual(posts(), posted);
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "1 open");
+  t.assert.strictEqual($('[data-act="follow-all"]'), null);
+
+  // Yes to the summary alone says the same, and nothing is posted.
+  $(".sri-status").textContent = "";
+  await followPress("A shorter summary.", "follow-yes");
+  t.assert.strictEqual(text(".sri-status"), noThread);
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual(followCard("A shorter summary.").state, "proposed");
+  t.assert.strictEqual(posts(), posted);
+
+  // The meeting is posted as a thread in the project's channel.
+  zulipSays = onlyPosts({ok: true, id: 600});
+  await click('[data-act="plan-post"]');
+  await flush();
+  const thread =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study/topic/2026-11-05.20Seeds/near/";
+  t.assert.strictEqual(followedPlan().thread, `${thread}600`);
+  posted = posts();
+
+  // Yes to the summary now posts it there first, as whoever is signed in
+  // to Zulip. Refused, or with no Zulip page open, the card stays open.
+  zulipSays = onlyPosts({ok: false, error: "Not authorized for this channel"});
+  await followPress("A shorter summary.", "follow-yes");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Not posted. Not authorized for this channel",
+  );
+  t.assert.strictEqual(followCard("A shorter summary.").state, "proposed");
+  t.assert.strictEqual(posts(), posted + 1);
+  zulipSays = () => undefined;
+  await followPress("A shorter summary.", "follow-yes");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Not posted. Open the organization in the Zulip tab and sign in there.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual(followCard("A shorter summary.").state, "proposed");
+  t.assert.deepStrictEqual(followShown().at(-1).at(-1), ["Yes", "Edit", "No"]);
+  zulipSays = onlyPosts({ok: true, id: 601});
+  await followPress("A shorter summary.", "follow-yes");
+  t.assert.strictEqual(posts(), posted + 3);
+  // It is posted under the person's name, marked as what a model wrote
+  // and this person read: Muse's words, folded away under that label.
+  t.assert.deepStrictEqual(zulipRan("zulipPost").at(-1), [
+    "https://alignment-theory.zulipchat.com",
+    {
+      channel: 77,
+      topic: "2026-11-05 Seeds",
+      content:
+        "```spoiler \u{1F7E1} Muse, via Ada Park | A shorter summary.\nA shorter summary.\n```",
+    },
+  ]);
+  t.assert.strictEqual(
+    zulipRan("zulipPost").at(-1)[1].content,
+    followPost("A shorter summary.", "Ada Park", true),
+  );
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Done: posted in the meeting's thread.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  // The card says where it was posted, and leads there.
+  const summary = followCard("A shorter summary.");
+  t.assert.deepStrictEqual(
+    [summary.state, summary.decidedBy, summary.made],
+    ["accepted", "Ada Park", `${thread}601`],
+  );
+  const where = followRow("A shorter summary.").querySelector(
+    '[data-act="open-thread"]',
+  );
+  t.assert.strictEqual(where.dataset.id, `${thread}601`);
+  t.assert.strictEqual(
+    squashed(
+      followRow("A shorter summary.").querySelector(".sri-follow-decided"),
+    ),
+    "✓ Done by Ada Park",
+  );
+  await click(where);
+  t.assert.strictEqual(shownThreads.at(-1), `${thread}601`);
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "0 open");
+  t.assert.strictEqual($('[data-act="follow-all"]'), null);
+  // The meeting's own thread is as it was.
+  t.assert.strictEqual(followedPlan().thread, `${thread}600`);
+
+  // Drafted again, with the thread there: all of it is accepted at once,
+  // in its order, the summary posted on the way.
+  museSays = () => ({
+    status: 200,
+    body: {
+      status: "done",
+      cards: [
+        {kind: "todo", text: "Send the plots", owner: "Noor Haddad"},
+        {kind: "post", text: "The plots are on their way."},
+        {kind: "todo", text: "Thank Sam"},
+      ],
+    },
+  });
+  await draftFrom("Noor sends the plots.");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Muse proposes 3 things. Nothing is changed until you say yes.",
+  );
+  t.assert.strictEqual(followedPlan().follow.from, "notes typed in by hand");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "3 open");
+  t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 3");
+  posted = posts();
+  zulipSays = onlyPosts({ok: true, id: 602});
+  await click('[data-act="follow-all"]');
+  await flush();
+  t.assert.strictEqual(text(".sri-status"), "All 3 proposals done.");
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  t.assert.strictEqual(posts(), posted + 1);
+  // Said yes to with all the others, the summary is marked as posted
+  // without having been read on its own.
+  t.assert.deepStrictEqual(zulipRan("zulipPost").at(-1), [
+    "https://alignment-theory.zulipchat.com",
+    {
+      channel: 77,
+      topic: "2026-11-05 Seeds",
+      content:
+        "```spoiler \u{1F534} Muse, via Ada Park | The plots are on their way.\nThe plots are on their way.\n```",
+    },
+  ]);
+  t.assert.strictEqual(
+    zulipRan("zulipPost").at(-1)[1].content,
+    followPost("The plots are on their way.", "Ada Park", false),
+  );
+  t.assert.strictEqual(
+    followCard("The plots are on their way.").made,
+    `${thread}602`,
+  );
+  t.assert.ok(
+    followedPlan().follow.cards.every(
+      (card) => card.state === "accepted" && card.decidedBy === "Ada Park",
+    ),
+  );
+  t.assert.deepStrictEqual(
+    project()
+      .tasks.slice(-2)
+      .map((one) => [
+        one.text,
+        library().people.find((person) => person.id === one.ownerId)?.name,
+        one.planId,
+      ]),
+    [
+      ["Send the plots", "Noor Haddad", id],
+      ["Thank Sam", undefined, id],
+    ],
+  );
+  t.assert.deepStrictEqual(followMade(), [steps + 3, answers, plans]);
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "0 open");
+  t.assert.strictEqual($('[data-act="follow-all"]'), null);
+  t.assert.strictEqual(
+    $('.sri-follow-card:not([data-state="accepted"])'),
+    null,
+  );
+});
+
+test("Muse is waited for while it drafts, and the draft is taken off the meeting again", async (t) => {
+  const {id} = followed;
+  t.after(() => {
+    museSays = () => undefined;
+  });
+  await openFollowed();
+  const made = followMade();
+  const done = followedPlan().follow.cards.length;
+  const asked = museAsked.length;
+
+  // Muse takes the request and is not done at once: it is looked at again
+  // a moment later, under the id it gave.
+  museSays = (request) =>
+    request.method === "POST"
+      ? {status: 202, body: {id: "r1", status: "queued"}}
+      : {
+          status: 200,
+          body: {
+            status: "done",
+            id: "r1",
+            cards: [{kind: "todo", text: "Check seed 4"}],
+          },
+        };
+  await draftFrom("Seed 4 was not looked at.");
+  // Meanwhile the page says that Muse is asked, and it is not asked twice.
+  const draft = () => $('.sri-follow [data-act="follow-draft"]');
+  t.assert.strictEqual(draft().disabled, true);
+  t.assert.match(
+    text(".sri-follow-busy"),
+    /^Asking Muse \(0:0\d\)\. This usually takes a minute or two\.$/v,
+  );
+  await click(draft());
+  t.assert.deepStrictEqual(
+    museAsked.slice(asked).map((one) => [one.method, one.path]),
+    [["POST", "/follow-up"]],
+  );
+  t.assert.strictEqual(followedPlan().follow.cards.length, done);
+  await wait(1900);
+  await until(() => followCard("Check seed 4") !== undefined);
+  t.assert.deepStrictEqual(
+    museAsked
+      .slice(asked)
+      .map((one) => [one.method, one.path, one.body?.notes]),
+    [
+      ["POST", "/follow-up", "Seed 4 was not looked at."],
+      ["GET", "/requests/r1", undefined],
+    ],
+  );
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Muse proposes 1 thing. Nothing is changed until you say yes.",
+  );
+  t.assert.strictEqual(followCard("Check seed 4").state, "proposed");
+  t.assert.strictEqual(followedPlan().follow.cards.length, done + 1);
+  t.assert.strictEqual(draft().disabled, false);
+  t.assert.strictEqual(text(".sri-follow-busy"), "");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "1 open");
+
+  // The draft is taken off the meeting: the page is as before one was
+  // made, and what was said yes to stays done.
+  await click('[data-act="follow-clear"]');
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "The draft is taken off. What was said yes to stays done.",
+  );
+  t.assert.strictEqual(followedPlan().follow, null);
+  t.assert.strictEqual($(".sri-follow-cards"), null);
+  t.assert.strictEqual($(".sri-follow-again"), null);
+  t.assert.strictEqual($(".sri-follow .sri-count"), null);
+  t.assert.match(text(".sri-follow-lede"), /^ Muse can draft what follows/v);
+  t.assert.strictEqual(
+    $('.sri-follow [data-act="follow-draft"]').textContent.trim(),
+    "Draft the follow-up",
+  );
+  t.assert.deepStrictEqual(followMade(), made);
+  t.assert.strictEqual(
+    followedPlan().items[0].outcome,
+    "Rerun 32, 64 and 128.",
+  );
+  t.assert.strictEqual(followedPlan().id, id);
+});
+
+test("notes typed in for Muse stay in their box while the page is drawn afresh", async (t) => {
+  const notes = "Ada: we rerun 32, 64 and 128.\nNoor: I will do it.";
+  await openFollowed();
+  t.assert.strictEqual(followedPlan().follow, null);
+  if ($(".sri-follow-source-choice").value !== "paste") {
+    await change(".sri-follow-source-choice", "paste");
+  }
+
+  // While they are typed, a meeting is fetched or prepared in the
+  // background, which draws a planned meeting's page afresh.
+  fill(".sri-follow-notes", notes);
+  heard["sri-meetings-changed"]();
+  await flush();
+  await flush();
+  t.assert.strictEqual($(".sri-follow-notes").value, notes);
+  // Or something else on the page is clicked: who is in the meeting is
+  // opened and closed again.
+  fill(".sri-follow-notes", notes);
+  await click(".sri-plan-add-members");
+  t.assert.strictEqual($(".sri-follow-notes").value, notes);
+  await click(".sri-plan-add-members");
+  t.assert.strictEqual($(".sri-follow-notes").value, notes);
+  // To Zulip and back, they are still there.
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  t.assert.strictEqual($(".sri-follow-notes").value, notes);
+  fill(".sri-follow-notes", "");
+});
+
+test("notes typed in for Muse stay in their box when Muse could not draft from them", async (t) => {
+  const notes = "Ada: we rerun 32, 64 and 128.\nNoor: I will do it.";
+  t.after(() => {
+    museSays = () => undefined;
+  });
+  await openFollowed();
+  t.assert.strictEqual(followedPlan().follow, null);
+  // Muse cannot be asked: the notes are there to try again with.
+  museSays = () => ({status: 404, body: {detail: "Not Found"}});
+  await draftFrom(notes);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Not drafted: Muse's service does not draft follow-ups yet.",
+  );
+  t.assert.strictEqual(followedPlan().follow, null);
+  t.assert.strictEqual($(".sri-follow-notes").value, notes);
+  // Asked again as they stand, Muse gets the same notes.
+  museSays = () => ({
+    status: 200,
+    body: {status: "failed", detail: "Try again in a while"},
+  });
+  await click('.sri-follow [data-act="follow-draft"]');
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Not drafted: Try again in a while.",
+  );
+  t.assert.strictEqual(museAsked.at(-1).body.notes, notes);
+  t.assert.strictEqual($(".sri-follow-notes").value, notes);
+  fill(".sri-follow-notes", "");
+});
+
+test("a summary with nothing in it is not posted in the meeting's thread", async (t) => {
+  t.after(() => {
+    zulipSays = () => undefined;
+  });
+  // The meeting has its thread, and a summary whose words were all taken
+  // out is open on it.
+  t.assert.match(followedPlan().thread, /\/near\/600$/v);
+  const empty = crypto.randomUUID();
+  store.act({
+    type: "plan-follow",
+    id: followed.id,
+    follow: {
+      by: "Ada Park",
+      from: "notes typed in by hand",
+      cards: [{id: empty, kind: "post", text: " \n "}],
+    },
+  });
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  await openFollowed();
+  const posted = zulipRan("zulipPost").length;
+  zulipSays = (script) =>
+    ran(script).name === "zulipPost" ? {ok: true, id: 650} : undefined;
+  await click(`.sri-follow-card [data-act="follow-yes"][data-id="${empty}"]`);
+  // Yes cannot be said to it, and so nothing went to Zulip under the
+  // person's name either.
+  t.assert.strictEqual(followedPlan().follow.cards[0].state, "proposed");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "There is nothing in it to say yes to: give it words with Edit first.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.deepStrictEqual(zulipRan("zulipPost", 0).slice(posted), []);
+});
+
+test("accepting all says why one was not done, wherever it stands among them", async (t) => {
+  t.after(() => {
+    museSays = () => undefined;
+  });
+  // The meeting has no thread, and Muse proposes a summary for it before a
+  // to-do.
+  store.act({type: "plan-thread", id: followed.id, thread: ""});
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  await openFollowed();
+  museSays = () => ({
+    status: 200,
+    body: {
+      status: "done",
+      cards: [
+        {kind: "post", text: "Said first."},
+        {kind: "todo", text: "Done after it"},
+      ],
+    },
+  });
+  await draftFrom("Notes of it.");
+  t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 2");
+  const posted = zulipRan("zulipPost").length;
+  await click('[data-act="follow-all"]');
+  await flush();
+  // The to-do is done and the summary is not, as when it came last.
+  t.assert.deepStrictEqual(
+    [followCard("Said first.").state, followCard("Done after it").state],
+    ["proposed", "accepted"],
+  );
+  t.assert.strictEqual(zulipRan("zulipPost").length, posted);
+  t.assert.strictEqual(text(".sri-status"), `1 proposal done. ${noThread}`);
 });
 
 test("Zulip comes back as it was", async (t) => {

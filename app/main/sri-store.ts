@@ -8,6 +8,7 @@ import {
   type SriAction,
   type SriLibrary,
   type SriPaper,
+  type SriFollowCard,
   type SriPerson,
   type SriPlan,
   emptyLibrary,
@@ -57,6 +58,19 @@ function remove<Item extends {id: string}>(
   what: string,
 ): void {
   items.splice(items.indexOf(find(items, id, what)), 1);
+}
+
+// A card of what follows from a held meeting.
+function followCard(
+  library: SriLibrary,
+  planId: string,
+  cardId: string,
+): SriFollowCard {
+  return find(
+    find(library.plans, planId, "Meeting").follow?.cards ?? [],
+    cardId,
+    "That proposal",
+  );
 }
 
 // The person the library knows under a name, or a new one under it.
@@ -581,6 +595,207 @@ export class SriStore {
         break;
       }
 
+      case "plan-follow": {
+        const plan = find(library.plans, action.id, "Meeting");
+        if (action.follow === null) {
+          plan.follow = null;
+          break;
+        }
+
+        // What was said yes to has been done: it stays, above the new draft.
+        const done = (plan.follow?.cards ?? []).filter(
+          (card) => card.state === "accepted",
+        );
+        plan.follow = {
+          draftedAt: now,
+          by: action.follow.by,
+          from: action.follow.from,
+          cards: [...done, ...action.follow.cards].slice(0, 80),
+        };
+        break;
+      }
+
+      case "follow-card": {
+        const card = followCard(library, action.id, action.cardId);
+        if (card.state === "accepted") {
+          throw new Error("That was said yes to already.");
+        }
+
+        const {state, by, text, owner, date, time} = action;
+        if (text !== undefined && text.trim() === "") {
+          throw new Error("Say what it is, or say no to it.");
+        }
+
+        Object.assign(card, {
+          ...(text !== undefined && {text}),
+          ...(owner !== undefined && {owner}),
+          ...(date !== undefined && {date}),
+          ...(time !== undefined && {time}),
+        });
+        if (state !== undefined) {
+          card.state = state;
+          card.decidedBy = state === "rejected" ? (by ?? "") : "";
+          card.decidedAt = state === "rejected" ? now : "";
+        }
+
+        break;
+      }
+
+      // Saying yes does what the card says, as a person would by hand.
+      case "follow-accept": {
+        const plan = find(library.plans, action.id, "Meeting");
+        const card = followCard(library, action.id, action.cardId);
+        if (card.state === "accepted") {
+          break;
+        }
+
+        const words = card.text.trim();
+        if (words === "") {
+          throw new Error("There is nothing in it to say yes to.");
+        }
+
+        switch (card.kind) {
+          case "outcome": {
+            const item = plan.items.find(
+              (one) => one.questionId === card.questionId,
+            );
+            if (!item) {
+              throw new Error("That question is not on this meeting's agenda.");
+            }
+
+            item.outcome = (
+              item.outcome.trim() === "" || item.outcome.includes(words)
+                ? item.outcome.trim() === ""
+                  ? words
+                  : item.outcome
+                : `${item.outcome.trimEnd()}\n${words}`
+            ).slice(0, 5000);
+            card.made = item.questionId;
+            break;
+          }
+
+          // What a card makes has the card's own id: two people saying yes
+          // to it at the same moment, each on their computer, then make the
+          // same thing, once.
+          case "todo": {
+            const {tasks} = find(library.projects, plan.projectId, "Project");
+            card.made = card.id;
+            if (tasks.some((one) => one.id === card.id)) {
+              break;
+            }
+
+            const step = {
+              id: card.id,
+              text: words.slice(0, 240),
+              done: false,
+              ownerId: personNamed(library, card.owner)?.id ?? null,
+              planId: plan.id,
+            };
+            tasks.push(step);
+            break;
+          }
+
+          case "answer": {
+            const question = library.questions.find(
+              (one) =>
+                one.id === card.questionId && one.projectId === plan.projectId,
+            );
+            if (!question) {
+              throw new Error(
+                "That question is not of this meeting's project.",
+              );
+            }
+
+            card.made = card.id;
+            if (library.answers.some((one) => one.id === card.id)) {
+              break;
+            }
+
+            const answer = {
+              id: card.id,
+              questionId: question.id,
+              text: words,
+              paperId: null,
+              createdAt: now,
+              title: `From the meeting ${plan.title}`.slice(0, 240),
+              from: "self" as const,
+              verdict: null,
+              summary: `Source: drafted by Muse from the notes of the meeting, and accepted by ${action.by === "" ? "someone in it" : action.by}.`,
+              answeredOn: plan.date,
+            };
+            library.answers.push(answer);
+            break;
+          }
+
+          case "meeting": {
+            card.made = card.id;
+            if (library.plans.some((one) => one.id === card.id)) {
+              break;
+            }
+
+            const next = {
+              id: card.id,
+              projectId: plan.projectId,
+              title: words.slice(0, 240),
+              date: card.date,
+              time: card.date === null ? null : card.time,
+              zone: plan.zone,
+              minutes: plan.minutes,
+              // Those named who are known here, each once.
+              people: [
+                ...new Map(
+                  card.people.flatMap((one) => {
+                    const person = personNamed(library, one.name);
+                    return person
+                      ? [[person.id, {personId: person.id, role: one.role}]]
+                      : [];
+                  }),
+                ).values(),
+              ],
+              guests: [],
+              // The questions named that are this project's, each once.
+              items: [...new Set(card.questions)]
+                .filter((id) =>
+                  library.questions.some(
+                    (one) => one.id === id && one.projectId === plan.projectId,
+                  ),
+                )
+                .map((questionId) => ({
+                  questionId,
+                  goal: "",
+                  ownerId: null,
+                  success: "",
+                  toTry: "",
+                  tried: "",
+                  outcome: "",
+                })),
+              reading: [],
+              held: false,
+              follow: null,
+              thread: "",
+              event: null,
+              createdAt: now,
+            };
+            library.plans.push(next);
+            break;
+          }
+
+          case "post": {
+            if (!action.made) {
+              throw new Error("The summary was not posted.");
+            }
+
+            card.made = action.made;
+            break;
+          }
+        }
+
+        card.state = "accepted";
+        card.decidedBy = action.by;
+        card.decidedAt = now;
+        break;
+      }
+
       case "plan-reading": {
         const plan = find(library.plans, action.id, "Meeting");
         const paper = find(library.papers, action.paperId, "Artifact");
@@ -750,6 +965,7 @@ export class SriStore {
             : [],
           reading: [],
           held: false,
+          follow: null,
           thread: "",
           event: null,
           createdAt: now,

@@ -5,6 +5,15 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  followAnswerSchema,
+  followCards,
+  followNotesLimit,
+  followPost,
+  followProposalSchema,
+  followRequest,
+  followRequestSchema,
+} from "../app/common/sri-follow.ts";
+import {
   answeredDay,
   artifactsOf,
   askedDay,
@@ -37,6 +46,7 @@ import {
   zulipChannel,
   zulipTopic,
   zulipTopicLink,
+  sriFollowKinds,
 } from "../app/common/sri.ts";
 import {SriAccounts} from "../app/main/sri-accounts.ts";
 import {SriShare} from "../app/main/sri-share.ts";
@@ -1633,6 +1643,1086 @@ test("a meeting names what is to be read before it: artifacts, each once", async
       ["Sweep report", sweep.id],
       ["A research paper", notes.id],
     ],
+  );
+});
+
+// What a card of a draft is before anything was said about it.
+const blankCard = {
+  state: "proposed",
+  text: "",
+  questionId: null,
+  owner: "",
+  date: null,
+  time: null,
+  questions: [],
+  people: [],
+  source: "",
+  made: "",
+  decidedBy: "",
+  decidedAt: "",
+};
+
+// A project with two people and three questions, a question of another
+// project, and a meeting that was held about the first two questions.
+function heldMeeting(store) {
+  store.act({type: "create-project", title: "Probe study", description: ""});
+  store.act({type: "create-project", title: "Elsewhere", description: ""});
+  const [project, elsewhere] = store.read().projects;
+  const ask = (text, projectId) =>
+    store.act({type: "ask", text, detail: "", projectId}).questions.at(-1);
+  const first = ask("Does the probe fail at every width?", project.id);
+  const second = ask("Is seed 3 special?", project.id);
+  const third = ask("Which seeds were run?", project.id);
+  const other = ask("A question of another project", elsewhere.id);
+  store.act({type: "add-member", id: project.id, name: "Ada Park"});
+  store.act({type: "add-member", id: project.id, name: "Noor Haddad"});
+  const [ada, noor] = store.read().people;
+  const {id} = store
+    .act({type: "plan-meeting", projectId: project.id, questionId: first.id})
+    .plans.at(-1);
+  store.act({type: "plan-question", id, questionId: second.id, on: true});
+  store.act({
+    type: "save-plan",
+    id,
+    title: "Widths",
+    date: "2027-01-12",
+    time: "15:30",
+    minutes: 45,
+    zone: "Europe/Amsterdam",
+  });
+  store.act({type: "plan-held", id, held: true});
+  return {project, elsewhere, first, second, third, other, ada, noor, id};
+}
+
+test("what follows from a held meeting is a draft of cards, changed or said no to before anything is done", async (t) => {
+  const {store, library} = await fixture(t);
+  const {first, id} = heldMeeting(store);
+  const now = () => store.read().plans.find((one) => one.id === id);
+  const cardNow = (card) =>
+    now().follow.cards.find((one) => one.id === card.id);
+  const card = (kind, text, more = {}) => ({
+    id: crypto.randomUUID(),
+    kind,
+    text,
+    ...more,
+  });
+  // The kinds of card there are, each with the word the page says for it.
+  t.assert.deepStrictEqual(sriFollowKinds, {
+    outcome: "Agreed",
+    todo: "To-do",
+    answer: "Answer",
+    meeting: "Follow-up meeting",
+    post: "Summary for the thread",
+  });
+
+  // A meeting has no draft until one is put on it.
+  t.assert.strictEqual(now().follow, null);
+  const agreed = card("outcome", "Rerun 32, 64 and 128.", {
+    questionId: first.id,
+    source: "we agreed to rerun three widths",
+  });
+  const todo = card("todo", "Book a room", {owner: "  Someone Else "});
+  const next = card("meeting", "Widths, the rerun", {
+    date: "2027-01-19",
+    time: "10:00",
+  });
+  const follow = {by: "Ada Park", from: "notes typed in by hand"};
+  const before = Date.now();
+  store.act({
+    type: "plan-follow",
+    id,
+    follow: {...follow, cards: [agreed, todo, next]},
+  });
+  t.assert.deepStrictEqual(
+    [now().follow.by, now().follow.from],
+    ["Ada Park", "notes typed in by hand"],
+  );
+  t.assert.ok(Date.parse(now().follow.draftedAt) >= before - 1000);
+  // Each card is open, with nothing made and nobody having decided; a name
+  // is kept without the spaces around it.
+  t.assert.deepStrictEqual(now().follow.cards, [
+    {
+      ...blankCard,
+      id: agreed.id,
+      kind: "outcome",
+      text: "Rerun 32, 64 and 128.",
+      questionId: first.id,
+      source: "we agreed to rerun three widths",
+    },
+    {
+      ...blankCard,
+      id: todo.id,
+      kind: "todo",
+      text: "Book a room",
+      owner: "Someone Else",
+    },
+    {
+      ...blankCard,
+      id: next.id,
+      kind: "meeting",
+      text: "Widths, the rerun",
+      date: "2027-01-19",
+      time: "10:00",
+    },
+  ]);
+  // Nothing else is changed by a draft: no next step, no answer, no other
+  // meeting, nothing noted as agreed.
+  const untouched = () => {
+    const all = store.read();
+    return [
+      all.projects.map((one) => one.tasks),
+      all.answers,
+      all.plans.length,
+      now().items.map((item) => item.outcome),
+    ];
+  };
+
+  t.assert.deepStrictEqual(untouched(), [[[], []], [], 1, ["", ""]]);
+  // A draft is put on a meeting there is, with cards that read as cards.
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "plan-follow",
+        id: crypto.randomUUID(),
+        follow: {...follow, cards: []},
+      }),
+    /Meeting not found/v,
+  );
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "plan-follow",
+        id,
+        follow: {...follow, cards: [{...agreed, kind: "poem"}]},
+      }),
+    Error,
+  );
+  t.assert.strictEqual(now().follow.cards.length, 3);
+
+  // Before it is decided a card's words are changed, a to-do's owner, a
+  // meeting's day and time; what is not named stays as it is.
+  const change = {type: "follow-card", id};
+  store.act({...change, cardId: todo.id, text: "Book the big room"});
+  t.assert.deepStrictEqual(cardNow(todo), {
+    ...blankCard,
+    id: todo.id,
+    kind: "todo",
+    text: "Book the big room",
+    owner: "Someone Else",
+  });
+  store.act({...change, cardId: todo.id, owner: " Noor Haddad "});
+  t.assert.deepStrictEqual(
+    [cardNow(todo).text, cardNow(todo).owner],
+    ["Book the big room", "Noor Haddad"],
+  );
+  store.act({...change, cardId: todo.id, owner: ""});
+  t.assert.strictEqual(cardNow(todo).owner, "");
+  store.act({...change, cardId: next.id, date: "2027-01-20", time: "11:15"});
+  t.assert.deepStrictEqual(
+    [cardNow(next).text, cardNow(next).date, cardNow(next).time],
+    ["Widths, the rerun", "2027-01-20", "11:15"],
+  );
+  store.act({...change, cardId: next.id, date: null, time: null});
+  t.assert.deepStrictEqual(
+    [cardNow(next).date, cardNow(next).time],
+    [null, null],
+  );
+  // Changing a card decides nothing.
+  t.assert.deepStrictEqual(
+    now().follow.cards.map((one) => [one.state, one.decidedBy, one.decidedAt]),
+    [
+      ["proposed", "", ""],
+      ["proposed", "", ""],
+      ["proposed", "", ""],
+    ],
+  );
+
+  // No is said by someone, at some time; put back, the card is open again
+  // and nobody has decided it.
+  store.act({...change, cardId: agreed.id, state: "rejected", by: "Ada Park"});
+  t.assert.deepStrictEqual(
+    [cardNow(agreed).state, cardNow(agreed).decidedBy],
+    ["rejected", "Ada Park"],
+  );
+  t.assert.ok(Date.parse(cardNow(agreed).decidedAt) >= before - 1000);
+  t.assert.strictEqual(cardNow(agreed).text, "Rerun 32, 64 and 128.");
+  // It can still be changed, and stays said no to.
+  store.act({...change, cardId: agreed.id, text: "Rerun 32 and 64."});
+  t.assert.deepStrictEqual(
+    [cardNow(agreed).state, cardNow(agreed).text, cardNow(agreed).decidedBy],
+    ["rejected", "Rerun 32 and 64.", "Ada Park"],
+  );
+  store.act({...change, cardId: agreed.id, state: "proposed", by: "Ada Park"});
+  t.assert.deepStrictEqual(cardNow(agreed), {
+    ...blankCard,
+    id: agreed.id,
+    kind: "outcome",
+    text: "Rerun 32 and 64.",
+    questionId: first.id,
+    source: "we agreed to rerun three widths",
+  });
+  // The others were left alone, and still nothing was done.
+  t.assert.deepStrictEqual(untouched(), [[[], []], [], 1, ["", ""]]);
+
+  // A card is one of this meeting's draft; yes is not said this way.
+  t.assert.throws(
+    () => store.act({...change, cardId: crypto.randomUUID(), text: "Lost"}),
+    /That proposal not found/v,
+  );
+  t.assert.throws(
+    () =>
+      store.act({
+        ...change,
+        id: crypto.randomUUID(),
+        cardId: todo.id,
+        text: "",
+      }),
+    /Meeting not found/v,
+  );
+  t.assert.throws(
+    () => store.act({...change, cardId: todo.id, state: "accepted"}),
+    Error,
+  );
+  t.assert.strictEqual(cardNow(todo).state, "proposed");
+
+  // All of it holds after a restart.
+  t.assert.deepStrictEqual(
+    new SriStore(library).read().plans.find((one) => one.id === id).follow,
+    now().follow,
+  );
+
+  // Taken off, the meeting has no draft, and no card to change or accept.
+  store.act({type: "plan-follow", id, follow: null});
+  t.assert.strictEqual(now().follow, null);
+  t.assert.throws(
+    () => store.act({...change, cardId: todo.id, text: "Lost"}),
+    /That proposal not found/v,
+  );
+  t.assert.throws(
+    () =>
+      store.act({type: "follow-accept", id, cardId: todo.id, by: "Ada Park"}),
+    /That proposal not found/v,
+  );
+  t.assert.deepStrictEqual(untouched(), [[[], []], [], 1, ["", ""]]);
+});
+
+test("saying yes to a card does what it says: an agreement, a to-do, an answer, a meeting, a summary", async (t) => {
+  const {store, library} = await fixture(t);
+  const {project, first, second, third, other, ada, noor, id} =
+    heldMeeting(store);
+  const now = () => store.read().plans.find((one) => one.id === id);
+  const cardNow = (card) =>
+    now().follow.cards.find((one) => one.id === card.id);
+  const card = (kind, text, more = {}) => ({
+    id: crypto.randomUUID(),
+    kind,
+    text,
+    ...more,
+  });
+  const yes = (one, by = "Ada Park", more = {}) =>
+    store.act({type: "follow-accept", id, cardId: one.id, by, ...more});
+  const steps = () => store.read().projects[0].tasks;
+  const began = Date.now();
+  // What a card is once it was said yes to, apart from what it made.
+  const decided = (one) => {
+    const {state, decidedBy, decidedAt} = cardNow(one);
+    return [state, decidedBy, Date.parse(decidedAt) >= began - 1000];
+  };
+
+  const open = (one) => {
+    const {state, decidedBy, decidedAt, made} = cardNow(one);
+    t.assert.deepStrictEqual(
+      [state, decidedBy, decidedAt, made],
+      ["proposed", "", "", ""],
+    );
+  };
+
+  const agreed = card("outcome", "  Rerun 32, 64 and 128. ", {
+    questionId: first.id,
+  });
+  const agreedToo = card("outcome", "Noor reruns them.", {
+    questionId: first.id,
+  });
+  const agreedAgain = card("outcome", "64 and 128", {questionId: first.id});
+  const onSecond = card("outcome", "Check it at width 64.", {
+    questionId: second.id,
+  });
+  const offAgenda = card("outcome", "Not talked about", {
+    questionId: third.id,
+  });
+  const todo = card("todo", "Rerun the sweep", {owner: "noor haddad"});
+  const stranger = card("todo", "Book a room", {owner: "Someone Else"});
+  const nobodys = card("todo", "Write it all up. ".repeat(20));
+  const answer = card("answer", "Yes: at every width that was tried.", {
+    questionId: second.id,
+  });
+  const answerElsewhere = card("answer", "Not ours to answer", {
+    questionId: other.id,
+  });
+  const next = card("meeting", "Widths, the rerun", {
+    date: "2027-01-19",
+    time: "10:00",
+    questions: [first.id, other.id, first.id, third.id],
+    people: [
+      {name: "Noor Haddad", role: "Lead"},
+      {name: "A Stranger", role: "Audit"},
+      {name: "noor haddad", role: "Lead"},
+      {name: "Ada Park", role: ""},
+    ],
+  });
+  const someTime = card("meeting", "Some time", {time: "09:00"});
+  const post = card("post", "**After the meeting**\n- Rerun three widths.");
+  const empty = card("todo", " \n ");
+  const cards = [
+    agreed,
+    agreedToo,
+    agreedAgain,
+    onSecond,
+    offAgenda,
+    todo,
+    stranger,
+    nobodys,
+    answer,
+    answerElsewhere,
+    next,
+    someTime,
+    post,
+    empty,
+  ];
+  store.act({
+    type: "plan-follow",
+    id,
+    follow: {by: "Ada Park", from: "notes typed in by hand", cards},
+  });
+  const people = store.read().people.length;
+
+  // What was agreed is noted on the question of the agenda it is about;
+  // the card says who said yes, when, and what it made.
+  yes(agreed);
+  t.assert.deepStrictEqual(
+    now().items.map((item) => item.outcome),
+    ["Rerun 32, 64 and 128.", ""],
+  );
+  t.assert.deepStrictEqual(decided(agreed), ["accepted", "Ada Park", true]);
+  t.assert.strictEqual(cardNow(agreed).made, first.id);
+  // More of it goes on a line of its own, and what is there already is not
+  // said twice.
+  yes(agreedToo, "Noor Haddad");
+  t.assert.strictEqual(
+    now().items[0].outcome,
+    "Rerun 32, 64 and 128.\nNoor reruns them.",
+  );
+  t.assert.deepStrictEqual(decided(agreedToo), [
+    "accepted",
+    "Noor Haddad",
+    true,
+  ]);
+  yes(agreedAgain);
+  t.assert.strictEqual(
+    now().items[0].outcome,
+    "Rerun 32, 64 and 128.\nNoor reruns them.",
+  );
+  t.assert.strictEqual(cardNow(agreedAgain).state, "accepted");
+  // It goes after what someone had typed there by hand.
+  store.act({
+    type: "plan-item",
+    id,
+    questionId: second.id,
+    outcome: "Seed 3 looks odd.\n",
+  });
+  yes(onSecond);
+  t.assert.strictEqual(
+    now().items[1].outcome,
+    "Seed 3 looks odd.\nCheck it at width 64.",
+  );
+  // A question that is not on the agenda has nowhere to note it.
+  t.assert.throws(
+    () => yes(offAgenda),
+    /That question is not on this meeting's agenda\./v,
+  );
+  open(offAgenda);
+
+  // A to-do is a next step of the project that came out of this meeting,
+  // whose it is being whoever the library knows under that name.
+  t.assert.deepStrictEqual(steps(), []);
+  yes(todo);
+  t.assert.deepStrictEqual(steps(), [
+    {
+      id: cardNow(todo).made,
+      text: "Rerun the sweep",
+      done: false,
+      ownerId: noor.id,
+      planId: id,
+    },
+  ]);
+  t.assert.deepStrictEqual(decided(todo), ["accepted", "Ada Park", true]);
+  // Under a name nobody is known by, or under none, it is nobody's; nobody
+  // is made up for it. Its words are no longer than a next step's.
+  yes(stranger);
+  yes(nobodys);
+  t.assert.deepStrictEqual(
+    steps().map((step) => [step.id, step.ownerId, step.planId, step.done]),
+    [
+      [cardNow(todo).made, noor.id, id, false],
+      [cardNow(stranger).made, null, id, false],
+      [cardNow(nobodys).made, null, id, false],
+    ],
+  );
+  t.assert.strictEqual(steps()[1].text, "Book a room");
+  t.assert.strictEqual(
+    steps()[2].text,
+    "Write it all up. ".repeat(20).slice(0, 240).trim(),
+  );
+  t.assert.ok(steps()[2].text.length <= 240);
+  t.assert.strictEqual(store.read().people.length, people);
+  t.assert.deepStrictEqual(
+    planSteps(store.read(), id).map((step) => step.id),
+    steps().map((step) => step.id),
+  );
+  t.assert.deepStrictEqual(store.read().projects[1].tasks, []);
+
+  // An answer is the question's, written here, and says where it is from.
+  yes(answer);
+  t.assert.deepStrictEqual(
+    store.read().answers.map(({createdAt: _, ...rest}) => rest),
+    [
+      {
+        id: cardNow(answer).made,
+        questionId: second.id,
+        text: "Yes: at every width that was tried.",
+        paperId: null,
+        title: "From the meeting Widths",
+        from: "self",
+        verdict: null,
+        summary:
+          "Source: drafted by Muse from the notes of the meeting, and accepted by Ada Park.",
+        answeredOn: "2027-01-12",
+      },
+    ],
+  );
+  t.assert.ok(Date.parse(store.read().answers[0].createdAt) >= began - 1000);
+  t.assert.deepStrictEqual(decided(answer), ["accepted", "Ada Park", true]);
+  // Only a question of the meeting's own project is answered by it.
+  t.assert.throws(
+    () => yes(answerElsewhere),
+    /That question is not of this meeting's project\./v,
+  );
+  open(answerElsewhere);
+  t.assert.strictEqual(store.read().answers.length, 1);
+
+  // A follow-up meeting is planned in the same project: named as the card
+  // says, on its day and at its time, as long and in the zone of the one
+  // that was held, with those named who are known here (each once) and
+  // the questions named that are the project's (each once). It was not
+  // held and nothing is drafted for it.
+  yes(next);
+  t.assert.strictEqual(store.read().plans.length, 2);
+  const blankItem = {
+    goal: "",
+    ownerId: null,
+    success: "",
+    toTry: "",
+    tried: "",
+    outcome: "",
+  };
+  const {createdAt, ...planned} = store.read().plans.at(-1);
+  t.assert.deepStrictEqual(planned, {
+    id: cardNow(next).made,
+    projectId: project.id,
+    title: "Widths, the rerun",
+    date: "2027-01-19",
+    time: "10:00",
+    zone: "Europe/Amsterdam",
+    minutes: 45,
+    people: [
+      {personId: noor.id, role: "Lead"},
+      {personId: ada.id, role: ""},
+    ],
+    guests: [],
+    items: [
+      {questionId: first.id, ...blankItem},
+      {questionId: third.id, ...blankItem},
+    ],
+    reading: [],
+    held: false,
+    follow: null,
+    thread: "",
+    event: null,
+  });
+  t.assert.ok(Date.parse(createdAt) >= began - 1000);
+  t.assert.notStrictEqual(planned.id, id);
+  t.assert.deepStrictEqual(decided(next), ["accepted", "Ada Park", true]);
+  t.assert.strictEqual(store.read().people.length, people);
+  // A time means nothing without a day.
+  yes(someTime);
+  t.assert.deepStrictEqual(
+    store
+      .read()
+      .plans.slice(1)
+      .map((one) => [one.title, one.date, one.time, one.people, one.items]),
+    [
+      [
+        "Widths, the rerun",
+        "2027-01-19",
+        "10:00",
+        planned.people,
+        planned.items,
+      ],
+      ["Some time", null, null, [], []],
+    ],
+  );
+  t.assert.strictEqual(cardNow(someTime).made, store.read().plans[2].id);
+  // The meeting that was held is as it was, but for what was agreed.
+  t.assert.deepStrictEqual(
+    [now().title, now().date, now().time, now().held, now().items.length],
+    ["Widths", "2027-01-12", "15:30", true, 2],
+  );
+
+  // A summary is posted by the window, which says where: without that it
+  // was not posted, and the card stays open.
+  t.assert.throws(() => yes(post), /The summary was not posted\./v);
+  open(post);
+  t.assert.throws(
+    () => yes(post, "Ada Park", {made: ""}),
+    /The summary was not posted\./v,
+  );
+  open(post);
+  const where =
+    "https://chat.invalid/#narrow/channel/77-probe-study/topic/2027-01-12.20Widths/near/900";
+  yes(post, "Ada Park", {made: where});
+  t.assert.deepStrictEqual(decided(post), ["accepted", "Ada Park", true]);
+  t.assert.strictEqual(cardNow(post).made, where);
+
+  // A card that says nothing cannot be said yes to.
+  t.assert.throws(() => yes(empty), /There is nothing in it to say yes to\./v);
+  open(empty);
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "follow-accept",
+        id,
+        cardId: crypto.randomUUID(),
+        by: "Ada Park",
+      }),
+    /That proposal not found/v,
+  );
+
+  // Said yes to again, by whoever, nothing is done a second time and the
+  // card says who said it first.
+  const done = () => {
+    const all = store.read();
+    return JSON.stringify([all.projects, all.answers, all.plans]);
+  };
+
+  const once = done();
+  for (const one of [agreed, agreedToo, todo, answer, next, someTime]) {
+    yes(one, "Sam Okafor");
+  }
+
+  yes(post, "Sam Okafor", {made: "https://chat.invalid/elsewhere"});
+  t.assert.strictEqual(done(), once);
+  t.assert.strictEqual(steps().length, 3);
+  t.assert.strictEqual(store.read().plans.length, 3);
+  t.assert.strictEqual(cardNow(todo).decidedBy, "Ada Park");
+  t.assert.strictEqual(cardNow(post).made, where);
+
+  // What was said yes to is done: it is not changed, said no to or put
+  // back any more.
+  const change = {type: "follow-card", id, cardId: todo.id};
+  for (const more of [
+    {text: "Something else"},
+    {state: "rejected", by: "Ada Park"},
+    {state: "proposed"},
+    {owner: "Ada Park"},
+  ]) {
+    t.assert.throws(
+      () => store.act({...change, ...more}),
+      /That was said yes to already\./v,
+    );
+  }
+
+  t.assert.strictEqual(done(), once);
+
+  // Drafted again, what was said yes to stays, in front and as it was; what
+  // was open or said no to makes way for the new draft.
+  store.act({
+    type: "follow-card",
+    id,
+    cardId: empty.id,
+    state: "rejected",
+    by: "Ada Park",
+  });
+  const kept = now().follow.cards.filter((one) => one.state === "accepted");
+  t.assert.deepStrictEqual(
+    kept.map((one) => one.id),
+    [
+      agreed,
+      agreedToo,
+      agreedAgain,
+      onSecond,
+      todo,
+      stranger,
+      nobodys,
+      answer,
+      next,
+      someTime,
+      post,
+    ].map((one) => one.id),
+  );
+  const fresh = card("todo", "Ask Sam about seed 3", {owner: "Ada Park"});
+  const freshToo = card("post", "A shorter summary.");
+  store.act({
+    type: "plan-follow",
+    id,
+    follow: {
+      by: "Noor Haddad",
+      from: "the approved notes of Widths",
+      cards: [fresh, freshToo],
+    },
+  });
+  t.assert.deepStrictEqual(
+    [now().follow.by, now().follow.from],
+    ["Noor Haddad", "the approved notes of Widths"],
+  );
+  t.assert.deepStrictEqual(now().follow.cards, [
+    ...kept,
+    {...blankCard, ...fresh},
+    {...blankCard, ...freshToo},
+  ]);
+  // What a card made is there whatever becomes of the draft: drafted
+  // again, and taken off.
+  const made = () => {
+    const all = store.read();
+    return [
+      all.projects.map((one) => one.tasks.length),
+      all.answers.length,
+      all.plans.length,
+      now().items.map((item) => item.outcome),
+    ];
+  };
+
+  const whatWasMade = [
+    [3, 0],
+    1,
+    3,
+    [
+      "Rerun 32, 64 and 128.\nNoor reruns them.",
+      "Seed 3 looks odd.\nCheck it at width 64.",
+    ],
+  ];
+  t.assert.deepStrictEqual(made(), whatWasMade);
+  // A new card is said yes to like any other; all of it holds after a
+  // restart.
+  yes(fresh, "Noor Haddad");
+  t.assert.deepStrictEqual(
+    [steps().at(-1).text, steps().at(-1).ownerId, steps().at(-1).planId],
+    ["Ask Sam about seed 3", ada.id, id],
+  );
+  t.assert.deepStrictEqual(new SriStore(library).read(), store.read());
+  store.act({type: "plan-follow", id, follow: null});
+  t.assert.strictEqual(now().follow, null);
+  t.assert.deepStrictEqual(made(), [[4, 0], ...whatWasMade.slice(1)]);
+  t.assert.deepStrictEqual(store.read().projects[1].tasks, []);
+});
+
+test("Muse is asked with the meeting as it was planned, its notes and what it may name", async (t) => {
+  const {store} = await fixture(t);
+  const {project, first, second, third, ada, noor, id} = heldMeeting(store);
+  // Noor leads it, Sam audits it without being in the project, and Ada
+  // owns what the first question is to reach.
+  store.act({type: "plan-person", id, name: "Noor Haddad"});
+  store.act({type: "plan-role", id, personId: noor.id, role: "Lead"});
+  store.act({type: "plan-person", id, name: "Sam Okafor"});
+  const sam = personNamed(store.read(), "Sam Okafor");
+  store.act({type: "plan-role", id, personId: sam.id, role: "Audit"});
+  store.act({
+    type: "plan-item",
+    id,
+    questionId: first.id,
+    goal: "Agree on the widths to rerun.",
+    success: "A list of three widths.",
+    ownerId: ada.id,
+    toTry: "Width 64.",
+    outcome: "Rerun three of them.",
+  });
+  const library = store.read();
+  const plan = library.plans.find((one) => one.id === id);
+  const request = followRequest(
+    library,
+    plan,
+    "\n  Ada: we rerun 32, 64 and 128.\nNoor: I will do it.  \n\n",
+    "2027-01-13",
+  );
+  t.assert.deepStrictEqual(request, {
+    version: 1,
+    today: "2027-01-13",
+    meeting: {
+      title: "Widths",
+      project: "Probe study",
+      date: "2027-01-12",
+      time: "15:30",
+      zone: "Europe/Amsterdam",
+      lead: "Noor Haddad",
+      // Whoever is in it, with what they are there as; an owner of a goal
+      // is in it for that alone.
+      people: [
+        {name: "Noor Haddad", role: "Lead"},
+        {name: "Sam Okafor", role: "Audit"},
+        {name: "Ada Park", role: ""},
+      ],
+      // The agenda, each question under its id, with what was noted as
+      // agreed already.
+      agenda: [
+        {
+          id: first.id,
+          question: "Does the probe fail at every width?",
+          goal: "Agree on the widths to rerun.",
+          success: "A list of three widths.",
+          owner: "Ada Park",
+          agreed: "Rerun three of them.",
+        },
+        {
+          id: second.id,
+          question: "Is seed 3 special?",
+          goal: "",
+          success: "",
+          owner: "",
+          agreed: "",
+        },
+      ],
+    },
+    // The notes without the empty lines around them.
+    notes: "Ada: we rerun 32, 64 and 128.\nNoor: I will do it.",
+    // Who can be named: the project's people, then whoever else was in the
+    // meeting, each once.
+    people: ["Ada Park", "Noor Haddad", "Sam Okafor"],
+    // The project's questions, on the agenda or not; no other project's.
+    questions: [
+      {id: first.id, text: "Does the probe fail at every width?"},
+      {id: second.id, text: "Is seed 3 special?"},
+      {id: third.id, text: "Which seeds were run?"},
+    ],
+  });
+  // It is what the two sides agreed on, and nothing is lost by sending it.
+  t.assert.deepStrictEqual(followRequestSchema.parse(request), request);
+  const sent = JSON.stringify(request);
+  t.assert.deepStrictEqual(JSON.parse(sent), request);
+
+  // A meeting with no day, nobody in it and nothing on its agenda is asked
+  // about all the same.
+  const bare = store
+    .act({type: "plan-meeting", projectId: project.id, questionId: null})
+    .plans.at(-1);
+  const little = followRequest(store.read(), bare, "Notes.", "2027-01-13");
+  t.assert.deepStrictEqual(little.meeting, {
+    title: "Meeting",
+    project: "Probe study",
+    date: null,
+    time: null,
+    zone: "",
+    lead: "",
+    people: [],
+    agenda: [],
+  });
+  t.assert.deepStrictEqual(little.people, ["Ada Park", "Noor Haddad"]);
+  t.assert.strictEqual(little.questions.length, 3);
+  t.assert.strictEqual(followRequestSchema.safeParse(little).success, true);
+
+  // Notes longer than Muse is sent are cut at the end of a line, never in
+  // the middle of one; a single line that is too long is cut where it must
+  // be. Notes that fit are sent whole.
+  t.assert.strictEqual(followNotesLimit, 60_000);
+  const notesOf = (notes) =>
+    followRequest(library, plan, notes, "2027-01-13").notes;
+  const line = "x".repeat(70);
+  const lines = Array.from({length: 1000}, (_, at) => `${at} ${line}`);
+  const cut = notesOf(lines.join("\n"));
+  t.assert.ok(cut.length <= followNotesLimit);
+  t.assert.ok(cut.length > followNotesLimit - 100);
+  const whole = cut.split("\n");
+  t.assert.deepStrictEqual(whole, lines.slice(0, whole.length));
+  t.assert.strictEqual(notesOf("y".repeat(70_000)), "y".repeat(60_000));
+  const fits = `${"z".repeat(29_999)}\n${"z".repeat(30_000)}`;
+  t.assert.strictEqual(fits.length, followNotesLimit);
+  t.assert.strictEqual(notesOf(fits), fits);
+  t.assert.strictEqual(
+    followRequestSchema.safeParse({...request, notes: cut}).success,
+    true,
+  );
+});
+
+test("of what Muse proposes, the cards that can be done are kept, each once and named as the library names people", async (t) => {
+  const {store} = await fixture(t);
+  const {first, second, third, other, id} = heldMeeting(store);
+  const library = store.read();
+  const plan = library.plans.find((one) => one.id === id);
+  const ids = [];
+  const newId = () => {
+    ids.push(crypto.randomUUID());
+    return ids.at(-1);
+  };
+
+  const proposals = [
+    // What was agreed on a question of the agenda: its words and the words
+    // of the notes it rests on, without the spaces around them.
+    {
+      kind: "outcome",
+      question: first.id,
+      text: "  Rerun 32, 64 and 128. ",
+      source: " we agreed to rerun three widths ",
+    },
+    // Not on the agenda, or no question at all: there is nowhere to note it.
+    {kind: "outcome", question: third.id, text: "Not on the agenda"},
+    {kind: "outcome", question: "no-such-question", text: "About nothing"},
+    {kind: "outcome", text: "About nothing either"},
+    // Said twice, it is one card; the same words on another question are
+    // another.
+    {kind: "outcome", question: first.id, text: "Rerun 32, 64 and 128."},
+    {kind: "outcome", question: second.id, text: "Rerun 32, 64 and 128."},
+    // A to-do is whose the library knows under that name, spelled as the
+    // library spells it; a name it does not know is kept as it was typed,
+    // and none is nobody's.
+    {
+      kind: "todo",
+      text: "Rerun the sweep",
+      owner: " noor HADDAD ",
+      source: "Noor: I will do it.",
+    },
+    {kind: "todo", text: "Book a room", owner: " Someone Else "},
+    {kind: "todo", text: "Write it up"},
+    {kind: "todo", text: "Tidy the plots", owner: 7},
+    {kind: "todo", text: "Rerun the sweep", owner: "Ada Park"},
+    // What does not read as a card is left out, and the rest stays.
+    {kind: "todo", text: " \n "},
+    {kind: "todo"},
+    {kind: "poem", text: "Roses are red"},
+    {text: "Of no kind"},
+    "not a card",
+    null,
+    7,
+    ["todo", "Rerun"],
+    {kind: "todo", text: "x".repeat(5001)},
+    // An answer to a question of the project, on the agenda or not; not to
+    // another project's.
+    {kind: "answer", question: second.id, text: "Yes."},
+    {kind: "answer", question: third.id, text: "Seeds 1 to 5."},
+    {kind: "answer", question: other.id, text: "Not ours to answer"},
+    {kind: "answer", question: second.id, text: "Yes."},
+    // A meeting: its name is its words; of the questions named, those of
+    // the project, each once; people as the library names them, and one
+    // without a name is nobody.
+    {
+      kind: "meeting",
+      title: " Widths, the rerun ",
+      date: "2027-01-19",
+      time: "10:00",
+      questions: [first.id, other.id, "no-such-question", first.id, third.id],
+      people: [
+        {name: "noor haddad", role: " Lead "},
+        {name: "A Stranger", role: "Audit"},
+        {name: " \t ", role: "Audit"},
+        {name: "Ada Park"},
+      ],
+      source: "let us meet again on the 19th",
+    },
+    // A time means nothing without a day; a day or a time that is none is
+    // left out, and the meeting stays.
+    {kind: "meeting", title: "Some time", date: null, time: "09:00"},
+    {kind: "meeting", title: "Next week", date: "next week", time: "25:00"},
+    {kind: "meeting", title: "Just a day", date: "2027-02-01", time: "late"},
+    {kind: "meeting", title: "Only a name"},
+    {kind: "meeting", text: "No name"},
+    // A summary for the thread, as it is.
+    {kind: "post", text: "**After the meeting**\n- Rerun three widths."},
+    {
+      kind: "post",
+      text: "**After the meeting**\n- Rerun three widths.",
+      source: "said again",
+    },
+    // The same words as a to-do are another card.
+    {kind: "post", text: "Rerun the sweep"},
+  ];
+  const cards = followCards(library, plan, proposals, newId);
+  const meeting = {kind: "meeting", questions: [], people: []};
+  t.assert.deepStrictEqual(
+    cards,
+    [
+      {
+        kind: "outcome",
+        questionId: first.id,
+        text: "Rerun 32, 64 and 128.",
+        source: "we agreed to rerun three widths",
+      },
+      {kind: "outcome", questionId: second.id, text: "Rerun 32, 64 and 128."},
+      {
+        kind: "todo",
+        text: "Rerun the sweep",
+        owner: "Noor Haddad",
+        source: "Noor: I will do it.",
+      },
+      {kind: "todo", text: "Book a room", owner: "Someone Else"},
+      {kind: "todo", text: "Write it up", owner: ""},
+      {kind: "todo", text: "Tidy the plots", owner: ""},
+      {kind: "answer", questionId: second.id, text: "Yes."},
+      {kind: "answer", questionId: third.id, text: "Seeds 1 to 5."},
+      {
+        kind: "meeting",
+        text: "Widths, the rerun",
+        date: "2027-01-19",
+        time: "10:00",
+        questions: [first.id, third.id],
+        people: [
+          {name: "Noor Haddad", role: "Lead"},
+          {name: "A Stranger", role: "Audit"},
+          {name: "Ada Park", role: ""},
+        ],
+        source: "let us meet again on the 19th",
+      },
+      {...meeting, text: "Some time", date: null, time: null},
+      {...meeting, text: "Next week", date: null, time: null},
+      {...meeting, text: "Just a day", date: "2027-02-01", time: null},
+      {...meeting, text: "Only a name", date: null, time: null},
+      {kind: "post", text: "**After the meeting**\n- Rerun three widths."},
+      {kind: "post", text: "Rerun the sweep"},
+    ].map((card, at) => ({...blankCard, ...card, id: ids[at]})),
+  );
+  // Each card has an id of its own, and nothing was asked for more often
+  // than a card was made.
+  t.assert.strictEqual(new Set(ids).size, cards.length);
+  t.assert.strictEqual(ids.length, cards.length);
+
+  // They are cards as a meeting keeps them: put on it, they are there as
+  // they were made.
+  store.act({
+    type: "plan-follow",
+    id,
+    follow: {by: "Ada Park", from: "notes typed in by hand", cards},
+  });
+  t.assert.deepStrictEqual(
+    store.read().plans.find((one) => one.id === id).follow.cards,
+    cards,
+  );
+
+  // Nothing proposed, or nothing that can be done, is no cards.
+  t.assert.deepStrictEqual(followCards(library, plan, [], newId), []);
+  t.assert.deepStrictEqual(
+    followCards(library, plan, [null, {kind: "outcome", text: "x"}], newId),
+    [],
+  );
+  // No more than sixty are taken, the first there are.
+  const many = Array.from({length: 75}, (_, at) => ({
+    kind: "todo",
+    text: `To-do ${at + 1}`,
+  }));
+  t.assert.deepStrictEqual(
+    followCards(library, plan, many, newId).map((card) => card.text),
+    many.slice(0, 60).map((one) => one.text),
+  );
+
+  // A proposal as Muse sends it, and its answers while and after it works.
+  t.assert.deepStrictEqual(
+    followProposalSchema.parse({kind: "todo", text: " Rerun ", more: true}),
+    {kind: "todo", text: "Rerun", owner: "", source: ""},
+  );
+  t.assert.deepStrictEqual(
+    followProposalSchema.parse({kind: "meeting", title: "Again"}),
+    {
+      kind: "meeting",
+      title: "Again",
+      date: null,
+      time: null,
+      questions: [],
+      people: [],
+      source: "",
+    },
+  );
+  for (const answer of [
+    {status: "queued", id: "r1"},
+    {status: "running"},
+    {status: "done", cards: [{kind: "todo", text: "Rerun"}, "not a card"]},
+    {status: "done"},
+    {status: "failed", detail: "The notes were empty."},
+    {status: "expired"},
+  ]) {
+    t.assert.deepStrictEqual(followAnswerSchema.parse(answer), answer);
+  }
+
+  for (const answer of [
+    {},
+    {status: "finished"},
+    {cards: []},
+    {status: "done", cards: "none"},
+    {status: "failed", detail: 7},
+    null,
+    "done",
+  ]) {
+    t.assert.strictEqual(followAnswerSchema.safeParse(answer).success, false);
+  }
+});
+
+test("a summary Muse wrote is posted under a label that says so, and whether it was read", (t) => {
+  // Folded away under a label: a model's words, through whom, and how they
+  // begin. Yellow where the person said yes to this summary itself.
+  t.assert.strictEqual(
+    followPost("A shorter summary.", "Ada Park", true),
+    "```spoiler \u{1F7E1} Muse, via Ada Park | A shorter summary.\nA shorter summary.\n```",
+  );
+  // Red where it was said yes to with everything else, unread.
+  t.assert.strictEqual(
+    followPost("A shorter summary.", "Ada Park", false),
+    "```spoiler \u{1F534} Muse, via Ada Park | A shorter summary.\nA shorter summary.\n```",
+  );
+  // Before Zulip has said who is signed in, it is via the page.
+  t.assert.strictEqual(
+    followPost("A shorter summary.", "", true),
+    "```spoiler \u{1F7E1} Muse, via the meeting's page | A shorter summary.\nA shorter summary.\n```",
+  );
+  // The label begins as the summary's first line with words does, without
+  // its marks; the summary itself is whole, but for empty lines around it.
+  t.assert.strictEqual(
+    followPost(
+      "\n\n## **After the meeting**\n\n- Rerun `three` widths.\n\n",
+      "Ada Park",
+      true,
+    ),
+    "```spoiler \u{1F7E1} Muse, via Ada Park | After the meeting\n## **After the meeting**\n\n- Rerun `three` widths.\n```",
+  );
+  for (const [line, shown] of [
+    ["- Rerun three widths", "Rerun three widths"],
+    ["* Rerun three widths", "Rerun three widths"],
+    ["1. Rerun three widths", "Rerun three widths"],
+    ["2) Rerun three widths", "Rerun three widths"],
+    ["> Rerun three widths", "Rerun three widths"],
+    ["   Rerun *three* `widths`", "Rerun three widths"],
+    ["x".repeat(200), "x".repeat(80)],
+  ]) {
+    t.assert.strictEqual(
+      followPost(`${line}\nMore.`, "Ada Park", true),
+      `\`\`\`spoiler \u{1F7E1} Muse, via Ada Park | ${shown}\n${line}\nMore.\n\`\`\``,
+      line,
+    );
+  }
+
+  // A name cannot close the block or its label.
+  t.assert.strictEqual(
+    followPost("Summary.", "Ada `Park`", true),
+    "```spoiler \u{1F7E1} Muse, via Ada Park | Summary.\nSummary.\n```",
+  );
+  // Nor can a block inside the summary: the one around it has a longer
+  // fence than any within, however far in (up to three spaces) that is.
+  const fenced = (inner) => `Code:\n${inner}python\nx = 1\n${inner}\nDone.`;
+  t.assert.strictEqual(
+    followPost(fenced("```"), "Ada Park", true),
+    `\`\`\`\`spoiler \u{1F7E1} Muse, via Ada Park | Code:\n${fenced("```")}\n\`\`\`\``,
+  );
+  t.assert.strictEqual(
+    followPost(fenced("   `````"), "Ada Park", false),
+    `\`\`\`\`\`\`spoiler \u{1F534} Muse, via Ada Park | Code:\n${fenced("   `````")}\n\`\`\`\`\`\``,
+  );
+  // Backticks within a line are no fence.
+  t.assert.match(
+    followPost("Use ````x```` here.", "Ada Park", true),
+    /^```spoiler /v,
   );
 });
 

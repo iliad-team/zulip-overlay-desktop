@@ -377,7 +377,7 @@ code. Everything it adds to the page carries the attribute `data-zo`.
 
 - **Does:** A bar across the top of the window switches between **Zulip**,
   the app as it was, and **Central command**, the research workspace (S1 to
-  S15), which this register and the code call SRI, as it was named before.
+  S16), which this register and the code call SRI, as it was named before.
   The same bar counts down to the nearest event and shows the sprint (S6).
 - **Where:** Desktop app.
 - **Switch:** None. The bar is always there.
@@ -953,6 +953,67 @@ meets. None of them has a switch.
   with a stand-in Zulip and a stand-in service. Not tried against the real
   Zulip: the accounts this was built with may not change who is in a
   channel.
+- **Since:** Not released.
+
+### S16 · The follow-up of a meeting, drafted by Muse
+
+- **Does:** On the page of a planned meeting that was marked as held,
+  "After the meeting" has Muse draft what follows from it. The person
+  chooses what Muse reads: the approved shared notes of a research meeting
+  kept on this computer, or notes typed into the page. Muse answers with
+  cards, each one change: what was agreed on a question of the agenda, a
+  to-do with whose it is, an answer to a question, a meeting to follow
+  this one with a guessed day, agenda and people, and a summary for the
+  meeting's thread; each with the words of the notes it rests on. Each
+  card has Yes, Edit and No, and "Accept all" says yes to all that are
+  open. Yes does what the card says: notes the agreement on the agenda,
+  adds the next step, adds the answer, plans the meeting, posts the
+  summary in the thread. Nothing is changed before that. A card says who
+  decided it, and one said no to can be put back.
+- **Where:** Desktop app, SRI side: a held planned meeting's page.
+- **Switch:** None. Nothing is sent until "Draft the follow-up" is
+  pressed, each time.
+- **Data:** Pressing the button sends to Muse's service
+  (`mcp.iliad.ac/muse/compose`), with the overlay's sign-in: the notes
+  chosen (up to 60 000 characters), the meeting's name, day, people and
+  roles, its agenda with goals, owners and what was noted as agreed, the
+  names of the project's people and the project's questions. Never a
+  transcript, and no notes of a research meeting that were not approved.
+  What Muse keeps of a request is Muse's to say (its compose API's
+  documentation). The cards are kept on the meeting, in the library and,
+  with the project, on the overlay service (S11). Yes on a summary posts
+  it to Zulip as the person, inside a spoiler block labelled as Muse's
+  words, as F7's answers are: "read, not verified" where the person said
+  yes to that card, "posted unread" where to all at once. What was said
+  yes to as agreed, as a to-do or as an answer becomes the meeting's and
+  the project's own text, and carries no such label where the meeting is
+  later posted as a thread.
+- **Meets:** S10, whose meeting it is and whose agenda, to-dos and thread
+  it changes: a summary needs the meeting to have been posted as a thread
+  first. S5 for the next steps and S2 for an answer, which is the
+  project's own (not marked as a model's: a person read it and said yes).
+  S3 for the approved notes, read through the page of meetings; a private
+  meeting's notes are not offered. S11: everyone in the project sees the
+  cards and can decide them; two people deciding different cards at once
+  both stand, and two saying yes to the same card make its to-do, answer
+  or meeting once. Where one drafts anew while another says yes to a card
+  of the old draft, what the card made stays but the card, and with it
+  who said yes, is gone. F7 and F0: Muse is asked as Ask Muse is, through the Zulip
+  page of the organization with the overlay's sign-in, so without that
+  tab signed in nothing is drafted; it does not look at F7's switch. A
+  person named in a card whom the library does not know owns nothing and
+  is in no meeting: the card says so.
+- **Code:** `app/common/sri-follow.ts` (what is sent and taken back);
+  `app/common/sri.ts` (`SriFollowCard`); `app/main/sri-store.ts`
+  (`plan-follow`, `follow-card`, `follow-accept`);
+  `app/renderer/js/pages/sri.ts` (`draftFollow`, `acceptCard`),
+  `sri-views.ts` (`followSection`); `app/renderer/js/pages/sri-zulip.ts`
+  (`zulipMuse`); `tools/muse-follow-up-stand-in.mjs`.
+- **Checked by:** `tests/sri-store.test.mjs`, `tests/sri-share.test.mjs`
+  and `tests/sri-ui.test.mjs`, run by the pull-request checks, with a
+  stand-in for Muse. Tried by hand in the running app against the stand-in
+  in `tools/`. Muse's service does not draft follow-ups yet: until it
+  does, the button says so and nothing else happens.
 - **Since:** Not released.
 
 ### S12 · The library of whoever is signed in to Zulip
