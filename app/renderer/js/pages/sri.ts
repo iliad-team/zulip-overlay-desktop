@@ -22,6 +22,7 @@ import {
 import {
   type SriAction,
   type SriEvent,
+  type SriFollowCard,
   type SriLibrary,
   type SriMeeting,
   type SriMeetingDownload,
@@ -53,6 +54,7 @@ import {
   sriActionSchema,
   sriVerdicts,
   projectsFolder,
+  sriFollowKinds,
   threadLabel,
   workspaceName,
   toDay,
@@ -70,6 +72,12 @@ import {
   sharePulledSchema,
   sharePushedSchema,
 } from "../../../common/sri-share.ts";
+import {
+  followAnswerSchema,
+  followCards,
+  followPost,
+  followRequest,
+} from "../../../common/sri-follow.ts";
 import {ipcRenderer} from "../typed-ipc-renderer.ts";
 
 import {SriFind, findBar} from "./sri-find.ts";
@@ -83,6 +91,7 @@ import {
   filters,
   foldSections,
   foldedAtFirst,
+  followSources,
   join,
   none,
   notesState,
@@ -98,6 +107,7 @@ import {
   zulipChannelPeople,
   zulipColors,
   zulipCreateChannel,
+  zulipMuse,
   zulipUpload,
   zulipMe,
   zulipPeople,
@@ -117,6 +127,20 @@ const pages = [
   ["papers", "My artifacts"],
   ["agents", "Agents"],
 ] as const;
+
+// How long Muse is waited for while it drafts what follows from a meeting,
+// and how long between the looks at how far it is (then every ten
+// seconds), as for Ask Muse.
+const followDelays = [2000, 3000, 5000];
+const followLimit = 5 * 60_000;
+// What saying yes to a card did, in words.
+const followDone = {
+  outcome: "noted on the agenda as what was agreed",
+  todo: "added to the to-dos",
+  answer: "added to the question as an answer",
+  meeting: "the follow-up meeting is planned",
+  post: "posted in the meeting's thread",
+} as const;
 
 // The largest file that is put in Zulip as something to read before a
 // meeting; Zulip itself takes no more than about this.
@@ -328,6 +352,11 @@ export class SriWorkspace {
   // Whether a planned meeting's people are shown in full, with the ways to
   // add to them, or as the names across its top alone.
   private planPeopleOpen = false;
+  // What follows from a held meeting: which notes Muse is to read ("" the
+  // first there are, "paste" what is typed there, or a held meeting's id),
+  // and how far Muse is while it drafts, "" when it is not asked.
+  private followSource = "";
+  private followBusy = "";
   // The colour Zulip gives each channel for whoever is signed in.
   private channelColors = new Map<number, string>();
   private channelSyncing = false;
@@ -784,6 +813,32 @@ export class SriWorkspace {
     },
     "plan-upload": () => {
       void this.uploadReading();
+    },
+    // What follows from a held meeting: drafted, and each card of the
+    // draft said yes or no to, changed first, or put back.
+    "follow-draft": (id) => {
+      void this.draftFollow(id);
+    },
+    "follow-yes": (id) => {
+      void this.acceptCard(id);
+    },
+    "follow-all": () => {
+      void this.acceptAllCards();
+    },
+    "follow-no": (id) => {
+      this.decideCard(id, "rejected");
+    },
+    "follow-back": (id) => {
+      this.decideCard(id, "proposed");
+    },
+    "follow-edit": (id) => {
+      this.followDialog(id);
+    },
+    "follow-clear": (id) => {
+      void this.send(
+        {type: "plan-follow", id, follow: null},
+        "The draft is taken off. What was said yes to stays done.",
+      );
     },
     filter: (id) => {
       this.filter = filters.find(([name]) => name === id)?.[0] ?? "all";
@@ -1883,9 +1938,9 @@ export class SriWorkspace {
     }
 
     this.drafts.delete(name);
-    for (const box of this.main.querySelectorAll<HTMLInputElement>(
-      "input[data-draft]",
-    )) {
+    for (const box of this.main.querySelectorAll<
+      HTMLInputElement | HTMLTextAreaElement
+    >("input[data-draft], textarea[data-draft]")) {
       if (box.dataset.draft === name) {
         box.value = "";
       }
@@ -2062,6 +2117,9 @@ export class SriWorkspace {
             }),
           );
         }
+      } else if (change === "follow-source") {
+        this.followSource = target.value;
+        this.render();
       } else if (change === "plan-attach" && target.value !== "") {
         void this.send({
           type: "plan-reading",
@@ -3367,6 +3425,7 @@ export class SriWorkspace {
     } else if (page === "plan") {
       this.planId = id;
       this.planPeopleOpen = false;
+      this.followSource = "";
       // Whether Google is signed in to is asked afresh for its page, and
       // who is in the project's Zulip channel.
       void this.openMeetings();
@@ -3775,9 +3834,9 @@ export class SriWorkspace {
   // again; the box being typed into also gets the caret back where it was.
   private keepDrafts():
     {draft: string; start: number | null; end: number | null} | undefined {
-    for (const box of this.main.querySelectorAll<HTMLInputElement>(
-      "input[data-draft]",
-    )) {
+    for (const box of this.main.querySelectorAll<
+      HTMLInputElement | HTMLTextAreaElement
+    >("input[data-draft], textarea[data-draft]")) {
       const name = box.dataset.draft ?? "";
       if (box.value === "") {
         this.drafts.delete(name);
@@ -3787,7 +3846,8 @@ export class SriWorkspace {
     }
 
     const active = document.activeElement;
-    return active instanceof HTMLInputElement &&
+    return (active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement) &&
       active.dataset.draft !== undefined &&
       this.main.contains(active)
       ? {
@@ -3802,9 +3862,9 @@ export class SriWorkspace {
     typing:
       {draft: string; start: number | null; end: number | null} | undefined,
   ): void {
-    for (const box of this.main.querySelectorAll<HTMLInputElement>(
-      "input[data-draft]",
-    )) {
+    for (const box of this.main.querySelectorAll<
+      HTMLInputElement | HTMLTextAreaElement
+    >("input[data-draft], textarea[data-draft]")) {
       const name = box.dataset.draft ?? "";
       box.value = this.drafts.get(name) ?? "";
       if (typing?.draft === name) {
@@ -3997,6 +4057,8 @@ export class SriWorkspace {
       planId: this.planId,
       planBusy: this.planBusy,
       planPeopleOpen: this.planPeopleOpen,
+      followSource: this.followSource,
+      followBusy: this.followBusy,
       channelColors: this.channelColors,
       otherLibraries: this.otherLibraries,
       channelMembers: this.channelMembers,
@@ -5149,6 +5211,463 @@ export class SriWorkspace {
       await this.syncShared();
       this.redrawWhenIdle();
     }
+  }
+
+  // ------------------------------------------- what follows from a meeting
+
+  // Asks Muse's compose API something, through the Zulip page of the
+  // organization, as the overlay's Ask Muse does. A status below 1 says
+  // why it could not be asked.
+  private async muse(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+  ): Promise<{status: number; body: unknown}> {
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        undefined,
+        zulipScript(zulipMuse, {method, path, body: body ?? null}),
+      );
+    } catch {
+      return {status: 0, body: undefined};
+    }
+
+    const read = z
+      .object({status: z.number(), body: z.unknown()})
+      .safeParse(said);
+    return read.success ? read.data : {status: -2, body: undefined};
+  }
+
+  // Why Muse did not do what was asked, in words.
+  private museRefusal(answer: {status: number; body: unknown}): string {
+    // Muse's compose API says why in `error`; a relay in between in `detail`.
+    const said = z
+      .object({error: z.string().optional(), detail: z.string().optional()})
+      .safeParse(answer.body);
+    const why = said.success
+      ? (said.data.error ?? said.data.detail)
+      : undefined;
+    switch (answer.status) {
+      case -2: {
+        return "open the organization in the Zulip tab and sign in there";
+      }
+
+      case -1:
+      case 401: {
+        return "the app is not signed in to the overlay service yet";
+      }
+
+      case 0: {
+        return "Muse cannot be reached";
+      }
+
+      case 404:
+      case 405: {
+        return "Muse's service does not draft follow-ups yet";
+      }
+
+      default: {
+        return why ?? `Muse refused (${answer.status})`;
+      }
+    }
+  }
+
+  // The name of whoever is at this computer, "" until Zulip has said.
+  private myName(): string {
+    return (
+      this.library.people.find((one) => one.id === this.library.me)?.name ?? ""
+    );
+  }
+
+  // The notes Muse is to read for a held meeting: those typed into the
+  // page, or the notes of a meeting with a transcript, which must be the
+  // version that is shared and was approved. Says what they are (`from`),
+  // or why there are none (`problem`).
+  private async followNotes(
+    plan: SriPlan,
+  ): Promise<{notes: string; from: string; problem: string}> {
+    const source =
+      this.followSource === ""
+        ? (followSources(this.view(), plan)[0]?.id ?? "paste")
+        : this.followSource;
+    if (source === "paste") {
+      const notes =
+        this.main
+          .querySelector<HTMLTextAreaElement>(".sri-follow-notes")
+          ?.value.trim() ?? "";
+      return {
+        notes,
+        from: "notes typed in by hand",
+        problem:
+          notes === ""
+            ? "Type or paste the notes of the meeting into the box first."
+            : "",
+      };
+    }
+
+    const meeting =
+      this.meetings?.state === "ready"
+        ? this.meetings.meetings.find((one) => one.id === source)
+        : undefined;
+    try {
+      const kept = await ipcRenderer.invoke("sri-meeting-notes", source);
+      return {
+        notes: kept.shared && kept.approved ? kept.summary.trim() : "",
+        from: `the approved notes of ${meeting?.title ?? "the meeting"}`,
+        problem:
+          kept.shared && kept.approved
+            ? ""
+            : "The notes of that meeting are not approved yet. Approve its shared notes on the meeting's own page first, or paste notes here.",
+      };
+    } catch (error) {
+      return {notes: "", from: "", problem: reason(error)};
+    }
+  }
+
+  // Has Muse draft what follows from a held meeting, from notes a person
+  // has reviewed: the cards are kept on the meeting, and nothing else
+  // changes until one is said yes to.
+  private async draftFollow(planId: string): Promise<void> {
+    const plan = this.library.plans.find((one) => one.id === planId);
+    if (!plan || this.followBusy !== "") {
+      return;
+    }
+
+    const {notes, from, problem} = await this.followNotes(plan);
+    if (problem !== "" || notes === "") {
+      this.notify(problem === "" ? "Those notes are empty." : problem, true);
+      return;
+    }
+
+    const began = Date.now();
+    const waiting = (phase: string): void => {
+      const seconds = Math.round((Date.now() - began) / 1000);
+      this.followBusy = `${phase} (${Math.floor(seconds / 60)}:${String(
+        seconds % 60,
+      ).padStart(2, "0")}). This usually takes a minute or two.`;
+      const line = this.main.querySelector(".sri-follow-busy");
+      if (line) {
+        line.textContent = this.followBusy;
+      } else {
+        this.redrawWhenIdle();
+      }
+    };
+
+    waiting("Asking Muse");
+    this.render();
+    let problemNow = "";
+    let proposals: unknown[] | undefined;
+    try {
+      let answer = await this.muse(
+        "POST",
+        "/follow-up",
+        followRequest(this.library, plan, notes, toDay(new Date())),
+      );
+      let told = followAnswerSchema.safeParse(answer.body);
+      if (answer.status === 202 && told.success && told.data.id) {
+        // Taken: looked at again until it is done, as Ask Muse does.
+        const {id} = told.data;
+        for (
+          let turn = 0;
+          Date.now() - began < followLimit &&
+          told.success &&
+          ["queued", "running"].includes(told.data.status);
+          turn++
+        ) {
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise((resolve) => {
+            setTimeout(resolve, followDelays[turn] ?? 10_000);
+          });
+          waiting("Muse is reading the notes");
+          // eslint-disable-next-line no-await-in-loop
+          answer = await this.muse("GET", `/requests/${id}`);
+          told = followAnswerSchema.safeParse(answer.body);
+          if (answer.status !== 200) {
+            break;
+          }
+        }
+      }
+
+      if (answer.status !== 200 && answer.status !== 202) {
+        problemNow = this.museRefusal(answer);
+      } else if (!told.success) {
+        problemNow = "Muse's answer could not be read";
+      } else if (
+        told.data.status === "failed" ||
+        told.data.status === "expired"
+      ) {
+        problemNow = told.data.detail ?? "Muse could not draft it; ask again";
+      } else if (told.data.status === "done") {
+        proposals = told.data.cards ?? [];
+      } else {
+        problemNow = "Muse took too long; try again in a while";
+      }
+    } finally {
+      this.followBusy = "";
+    }
+
+    const current = this.library.plans.find((one) => one.id === planId);
+    if (proposals === undefined || !current) {
+      this.render();
+      this.notify(`Not drafted: ${problemNow}.`, true);
+      return;
+    }
+
+    const cards = followCards(this.library, current, proposals, () =>
+      crypto.randomUUID(),
+    );
+    if (cards.length === 0) {
+      this.render();
+      this.notify(
+        "Muse found nothing in those notes to propose for this meeting.",
+      );
+      return;
+    }
+
+    // The notes typed in have been used: their box starts empty again.
+    const typed =
+      this.main.querySelector<HTMLTextAreaElement>(".sri-follow-notes");
+    if (typed) {
+      typed.value = "";
+      this.drafts.delete(typed.dataset.draft ?? "");
+    }
+
+    await this.send(
+      {
+        type: "plan-follow",
+        id: planId,
+        follow: {by: this.myName(), from, cards},
+      },
+      `Muse proposes ${plural(cards.length, "thing")}. Nothing is changed until you say yes.`,
+    );
+  }
+
+  private followCard(
+    cardId: string,
+  ): {plan: SriPlan; card: SriFollowCard} | undefined {
+    const plan = this.library.plans.find((one) => one.id === this.planId);
+    const card = plan?.follow?.cards.find((one) => one.id === cardId);
+    return plan && card ? {plan, card} : undefined;
+  }
+
+  private decideCard(cardId: string, state: "proposed" | "rejected"): void {
+    const found = this.followCard(cardId);
+    if (found) {
+      void this.send({
+        type: "follow-card",
+        id: found.plan.id,
+        cardId,
+        state,
+        by: this.myName(),
+      });
+    }
+  }
+
+  // Says yes to a card, which does what it says. A summary is posted in
+  // the meeting's thread first, by whoever is signed in to Zulip: labelled
+  // as read where the person said yes to this card (`read`), as unread
+  // where to all at once. Hands back why it was not done, "" if it was;
+  // whoever asked says so.
+  private async doCard(cardId: string, read: boolean): Promise<string> {
+    const found = this.followCard(cardId);
+    if (!found || found.card.state === "accepted") {
+      return "That was decided already.";
+    }
+
+    const {plan, card} = found;
+    if (card.text.trim() === "") {
+      return "There is nothing in it to say yes to: give it words with Edit first.";
+    }
+
+    let made: string | undefined;
+    if (card.kind === "post") {
+      const project = this.library.projects.find(
+        (one) => one.id === plan.projectId,
+      );
+      const channel = zulipChannel(project?.channel ?? "");
+      const topic = zulipTopic(plan.thread);
+      if (!channel || topic === undefined) {
+        return "The summary goes into the meeting's thread: post the meeting as a thread first, with the button at the foot of this page.";
+      }
+
+      let said: unknown;
+      try {
+        said = await this.hooks.inZulip(
+          channel.origin,
+          zulipScript(zulipPost, {
+            channel: channel.id,
+            topic,
+            content: followPost(card.text, this.myName(), read),
+          }),
+        );
+      } catch {
+        said = undefined;
+      }
+
+      const posted = zulipPostedSchema.safeParse(said);
+      if (!posted.success || !posted.data.ok) {
+        return `Not posted. ${
+          posted.success && !posted.data.ok
+            ? posted.data.error
+            : "Open the organization in the Zulip tab and sign in there."
+        }`;
+      }
+
+      made = zulipTopicLink(channel, topic, posted.data.id);
+    }
+
+    try {
+      await this.enqueue(async () =>
+        this.apply({
+          type: "follow-accept",
+          id: plan.id,
+          cardId,
+          by: this.myName(),
+          ...(made !== undefined && {made}),
+        }),
+      );
+    } catch (error) {
+      return reason(error);
+    }
+
+    return "";
+  }
+
+  private async acceptCard(cardId: string): Promise<void> {
+    const kind = this.followCard(cardId)?.card.kind;
+    const why = await this.doCard(cardId, true);
+    this.changed();
+    this.notify(
+      why === "" && kind ? `Done: ${followDone[kind]}.` : why,
+      why !== "",
+    );
+  }
+
+  // Says yes to every card that is still open, in their order, and says
+  // how many were done and why any was not.
+  private async acceptAllCards(): Promise<void> {
+    const plan = this.library.plans.find((one) => one.id === this.planId);
+    const open = (plan?.follow?.cards ?? []).filter(
+      (card) => card.state === "proposed",
+    );
+    const not: string[] = [];
+    for (const card of open) {
+      // eslint-disable-next-line no-await-in-loop
+      const why = await this.doCard(card.id, false);
+      if (why !== "") {
+        not.push(why);
+      }
+    }
+
+    this.changed();
+    const done = open.length - not.length;
+    this.notify(
+      not.length === 0
+        ? `All ${plural(done, "proposal")} done.`
+        : `${plural(done, "proposal")} done. ${[...new Set(not)].join(" ")}`,
+      not.length > 0,
+    );
+  }
+
+  // A card is changed before it is decided: its words, and for a to-do
+  // whose it is, for a meeting its day and time.
+  private followDialog(cardId: string): void {
+    const found = this.followCard(cardId);
+    if (!found || found.card.state === "accepted") {
+      return;
+    }
+
+    const {plan, card} = found;
+    const project = this.library.projects.find(
+      (one) => one.id === plan.projectId,
+    );
+    const names = [
+      ...new Set([
+        ...(project?.members ?? []).flatMap(
+          (one) =>
+            this.library.people.find((person) => person.id === one.personId)
+              ?.name ?? [],
+        ),
+        ...(card.owner === "" ? [] : [card.owner]),
+      ]),
+    ];
+    const short = card.kind === "todo" || card.kind === "meeting";
+    this.showDialog({
+      title: `Edit: ${sriFollowKinds[card.kind].toLowerCase()}`,
+      submit: "Save",
+      body: html`
+        <label class="sri-field"
+          >${card.kind === "meeting" ? "Its name" : "What it says"}
+          ${
+            short
+              ? html`<input
+                  class="sri-input"
+                  name="text"
+                  required
+                  maxlength="240"
+                  autofocus
+                />`
+              : html`<textarea
+                  class="sri-textarea"
+                  name="text"
+                  rows="6"
+                  required
+                  maxlength="5000"
+                  autofocus
+                ></textarea>`
+          }
+        </label>
+        ${
+          card.kind === "todo"
+            ? html`<label class="sri-field"
+                >Whose it is to do
+                <select class="sri-select" name="owner">
+                  <option value="">Nobody's yet</option>
+                  ${join(
+                    names.map(
+                      (name) => html`<option value="${name}">${name}</option>`,
+                    ),
+                  )}
+                </select>
+              </label>`
+            : none
+        }
+        ${
+          card.kind === "meeting"
+            ? html`<div class="sri-field-pair">
+                <label class="sri-field"
+                  >Day <input class="sri-input" name="date" type="date"
+                /></label>
+                <label class="sri-field"
+                  >Time <input class="sri-input" name="time" type="time"
+                /></label>
+              </div>`
+            : none
+        }
+      `,
+      values: {
+        text: card.text,
+        owner: card.owner,
+        date: card.date ?? "",
+        time: card.time ?? "",
+      },
+      onSubmit: async (data) => {
+        const date = field(data, "date");
+        const time = field(data, "time");
+        await this.apply({
+          type: "follow-card",
+          id: plan.id,
+          cardId,
+          text: field(data, "text"),
+          ...(card.kind === "todo" && {owner: field(data, "owner")}),
+          ...(card.kind === "meeting" && {
+            date: date === "" ? null : date,
+            time: date === "" || time === "" ? null : time,
+          }),
+        });
+      },
+    });
   }
 
   // Files chosen on a planned meeting's page become artifacts of its

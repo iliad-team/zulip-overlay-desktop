@@ -63,7 +63,7 @@ by the server) for troubleshooting.
 ## What the desktop app's SRI side reads and sends
 
 The SRI side of the desktop app (named "Central command" in the app) keeps its library on your
-computer and does not use Muse. These things reach beyond your computer:
+computer. These things reach beyond your computer:
 
 - **The organization's people, read from Zulip.** With the organization's tab signed in, the
   app reads the list of its accounts (name, Zulip user id, and the address as far as Zulip shows
@@ -77,6 +77,12 @@ computer and does not use Muse. These things reach beyond your computer:
   to Google, with your own Google sign-in; Google then mails those people, as it does for any
   event. Neither happens before you press its button. The meeting itself is part of its
   project, and is kept with it on the overlay service: see below.
+- **The follow-up of a meeting, when you press its button.** "Draft the follow-up" on a held
+  meeting's page sends to Muse's service the notes you chose there (the approved shared notes
+  of a research meeting, or notes you typed in; never a transcript), the meeting's name, day,
+  people and agenda, and the names of the project's people and its questions. Muse answers
+  with proposals; none is carried out until you say yes to it. Nothing else on this side
+  uses Muse.
 - **Meetings with a transcript.** Once you connect your Google account and Codex, the app
   fetches the transcripts of your Google Meet meetings from Google and gives each to the Codex
   program on your computer, signed in as you, which sends it to a model at OpenAI to write
@@ -119,7 +125,7 @@ computer and does not use Muse. These things reach beyond your computer:
 
 Apart from projects, and what is in no project where you ticked that box, none of this goes
 to Iliad's servers. `features.md` in this repository says for each feature what it keeps and
-sends (entries S3, S9 to S11 and S13 to S15).
+sends (entries S3, S9 to S11 and S13 to S16).
 
 ## What is not done with it
 

@@ -1,6 +1,7 @@
 // Shared projects, without a window: two libraries on two "computers", each
 // with its own record of what it last saw, and a stand-in for the service
 // between them.
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -610,6 +611,347 @@ test("whose a next step is, the meeting it came out of and what is to be read re
   t.assert.deepStrictEqual(state(noor.store), [true, false]);
   t.assert.strictEqual(sync(service, noor, id), 0);
   t.assert.deepStrictEqual(state(noor.store), [true, false]);
+});
+
+test("what Muse drafted after a meeting, and what each person says to it, reach the others", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const noor = await computer(t, 12);
+
+  // Ada's project: a meeting about one of its two questions, which was
+  // held.
+  const [project] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const {id} = project;
+  const ask = (text) =>
+    ada.store
+      .act({type: "ask", text, detail: "", projectId: id})
+      .questions.at(-1);
+  const widths = ask("Every width?");
+  const seed = ask("Is seed 3 special?");
+  const plan = ada.store
+    .act({type: "plan-meeting", projectId: id, questionId: widths.id})
+    .plans.at(-1);
+  ada.store.act({
+    type: "save-plan",
+    id: plan.id,
+    title: "Widths",
+    date: "2027-01-12",
+    time: "15:30",
+    minutes: 45,
+    zone: "Europe/Amsterdam",
+  });
+  ada.store.act({type: "plan-held", id: plan.id, held: true});
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  noor.share.begin(id);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  const both = [ada, noor];
+  const planOf = ({store}, which = plan.id) =>
+    store.read().plans.find((one) => one.id === which);
+  const cardOf = (which, card) =>
+    planOf(which).follow.cards.find((one) => one.id === card.id);
+  const everyone = () => {
+    t.assert.strictEqual(sync(service, ada, id), 0);
+    t.assert.strictEqual(sync(service, noor, id), 0);
+    t.assert.strictEqual(sync(service, ada, id), 0);
+  };
+
+  // A meeting with no draft says so to the others, and has none there.
+  t.assert.strictEqual(
+    sharedDocs(ada.store.read(), id).get(`plan/${plan.id}`).follow,
+    null,
+  );
+  t.assert.strictEqual(planOf(noor).follow, null);
+  t.assert.strictEqual(planOf(noor).held, true);
+
+  // Ada has Muse draft what follows. The draft is part of what is shared
+  // of the meeting, as it is: its cards name people, not this library's
+  // own ids for them, so it reads the same on Noor's computer.
+  const card = (kind, text, more = {}) => ({
+    id: crypto.randomUUID(),
+    kind,
+    text,
+    ...more,
+  });
+  const agreed = card("outcome", "Rerun 32, 64 and 128.", {
+    questionId: widths.id,
+    source: "we agreed to rerun three widths",
+  });
+  const todo = card("todo", "Rerun the sweep", {owner: "Noor Haddad"});
+  const answer = card("answer", "Yes, it is.", {questionId: seed.id});
+  const next = card("meeting", "Widths, the rerun", {
+    date: "2027-01-19",
+    time: "10:00",
+    questions: [seed.id],
+    people: [
+      {name: "Noor Haddad", role: "Lead"},
+      {name: "Ada Park", role: ""},
+    ],
+  });
+  const post = card("post", "**After the meeting**\n- Rerun three widths.");
+  ada.store.act({
+    type: "plan-follow",
+    id: plan.id,
+    follow: {
+      by: "Ada Park",
+      from: "notes typed in by hand",
+      cards: [agreed, todo, answer, next, post],
+    },
+  });
+  const drafted = planOf(ada).follow;
+  t.assert.deepStrictEqual(
+    sharedDocs(ada.store.read(), id).get(`plan/${plan.id}`).follow,
+    drafted,
+  );
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  t.assert.deepStrictEqual(planOf(noor).follow, drafted);
+  t.assert.deepStrictEqual(
+    planOf(noor).follow.cards.map((one) => [one.kind, one.state, one.text]),
+    [
+      ["outcome", "proposed", "Rerun 32, 64 and 128."],
+      ["todo", "proposed", "Rerun the sweep"],
+      ["answer", "proposed", "Yes, it is."],
+      ["meeting", "proposed", "Widths, the rerun"],
+      ["post", "proposed", "**After the meeting**\n- Rerun three widths."],
+    ],
+  );
+  // Nothing was done by it arriving, and nothing is left to send.
+  for (const {store} of both) {
+    t.assert.deepStrictEqual(store.read().projects[0].tasks, []);
+    t.assert.deepStrictEqual(store.read().answers, []);
+    t.assert.strictEqual(store.read().plans.length, 1);
+  }
+
+  t.assert.strictEqual(sync(service, noor, id), 0);
+
+  // At the same time Ada says yes to the to-do, Noor says no to what was
+  // agreed and changes the words of the summary. All three stand on both
+  // computers, and the cards nobody touched are as they were.
+  ada.store.act({
+    type: "follow-accept",
+    id: plan.id,
+    cardId: todo.id,
+    by: "Ada Park",
+  });
+  const change = {type: "follow-card", id: plan.id};
+  noor.store.act({
+    ...change,
+    cardId: agreed.id,
+    state: "rejected",
+    by: "Noor Haddad",
+  });
+  noor.store.act({...change, cardId: post.id, text: "A shorter summary."});
+  const yes = cardOf(ada, todo);
+  const no = cardOf(noor, agreed);
+  t.assert.deepStrictEqual(
+    [yes.state, yes.decidedBy, no.state, no.decidedBy],
+    ["accepted", "Ada Park", "rejected", "Noor Haddad"],
+  );
+  everyone();
+  for (const each of both) {
+    t.assert.deepStrictEqual(cardOf(each, todo), yes);
+    t.assert.deepStrictEqual(cardOf(each, agreed), no);
+    t.assert.deepStrictEqual(cardOf(each, post), {
+      ...cardOf(ada, post),
+      state: "proposed",
+      text: "A shorter summary.",
+    });
+    t.assert.deepStrictEqual(
+      planOf(each).follow.cards.map((one) => [one.id, one.state]),
+      [
+        [agreed.id, "rejected"],
+        [todo.id, "accepted"],
+        [answer.id, "proposed"],
+        [next.id, "proposed"],
+        [post.id, "proposed"],
+      ],
+    );
+    t.assert.deepStrictEqual(
+      [planOf(each).follow.by, planOf(each).follow.draftedAt],
+      ["Ada Park", drafted.draftedAt],
+    );
+    // What was said no to was not done.
+    t.assert.strictEqual(planOf(each).items[0].outcome, "");
+  }
+
+  t.assert.deepStrictEqual(planOf(noor).follow, planOf(ada).follow);
+
+  // The to-do that yes made is the project's: a next step that came out of
+  // this meeting, on both computers the one the card says it made, and
+  // Noor's, who on her own computer is her library's own person.
+  const herself = named(noor.store, "Noor Haddad");
+  t.assert.strictEqual(noor.store.read().me, herself.id);
+  for (const {store} of both) {
+    t.assert.deepStrictEqual(store.read().projects[0].tasks, [
+      {
+        id: yes.made,
+        text: "Rerun the sweep",
+        done: false,
+        ownerId: named(store, "Noor Haddad").id,
+        planId: plan.id,
+      },
+    ]);
+  }
+
+  t.assert.strictEqual(
+    noor.store.read().projects[0].tasks[0].ownerId,
+    herself.id,
+  );
+
+  // Noor puts back what she said no to and says yes to it, to the answer
+  // and to the follow-up meeting; Ada, at the same time, says no to the
+  // summary. On Ada's computer too the agreement is noted on the agenda,
+  // the question has its answer and the meeting is planned, with Noor
+  // leading it.
+  noor.store.act({...change, cardId: agreed.id, state: "proposed"});
+  for (const one of [agreed, answer, next]) {
+    noor.store.act({
+      type: "follow-accept",
+      id: plan.id,
+      cardId: one.id,
+      by: "Noor Haddad",
+    });
+  }
+
+  ada.store.act({
+    ...change,
+    cardId: post.id,
+    state: "rejected",
+    by: "Ada Park",
+  });
+  everyone();
+  t.assert.deepStrictEqual(planOf(ada).follow, planOf(noor).follow);
+  for (const each of both) {
+    const {store} = each;
+    const library = store.read();
+    const zulipOf = (personId) =>
+      library.people.find((one) => one.id === personId)?.zulipId ?? null;
+    t.assert.deepStrictEqual(
+      planOf(each).follow.cards.map((one) => [
+        one.kind,
+        one.state,
+        one.decidedBy,
+      ]),
+      [
+        ["outcome", "accepted", "Noor Haddad"],
+        ["todo", "accepted", "Ada Park"],
+        ["answer", "accepted", "Noor Haddad"],
+        ["meeting", "accepted", "Noor Haddad"],
+        ["post", "rejected", "Ada Park"],
+      ],
+    );
+    t.assert.strictEqual(
+      planOf(each).items[0].outcome,
+      "Rerun 32, 64 and 128.",
+    );
+    t.assert.deepStrictEqual(
+      library.answers.map((one) => [
+        one.id,
+        one.questionId,
+        one.text,
+        one.title,
+        one.from,
+        one.answeredOn,
+      ]),
+      [
+        [
+          cardOf(each, answer).made,
+          seed.id,
+          "Yes, it is.",
+          "From the meeting Widths",
+          "self",
+          "2027-01-12",
+        ],
+      ],
+    );
+    t.assert.strictEqual(library.plans.length, 2);
+    const planned = planOf(each, cardOf(each, next).made);
+    t.assert.deepStrictEqual(
+      [
+        planned.title,
+        planned.date,
+        planned.time,
+        planned.zone,
+        planned.minutes,
+        planned.held,
+        planned.follow,
+        planned.items.map((item) => item.questionId),
+        planned.people.map((one) => [zulipOf(one.personId), one.role]),
+      ],
+      [
+        "Widths, the rerun",
+        "2027-01-19",
+        "10:00",
+        "Europe/Amsterdam",
+        45,
+        false,
+        null,
+        [seed.id],
+        [
+          [12, "Lead"],
+          [11, ""],
+        ],
+      ],
+    );
+    // Still one to-do: nothing was done twice by arriving.
+    t.assert.strictEqual(library.projects[0].tasks.length, 1);
+  }
+
+  // Drafted again on Noor's computer, what was said yes to stays in front
+  // on Ada's too; taken off there, it is off for both, and what was done
+  // stays done.
+  const again = card("todo", "Ask Sam about seed 3", {owner: "Sam Okafor"});
+  noor.store.act({
+    type: "plan-follow",
+    id: plan.id,
+    follow: {
+      by: "Noor Haddad",
+      from: "the approved notes of Widths",
+      cards: [again],
+    },
+  });
+  everyone();
+  t.assert.deepStrictEqual(planOf(ada).follow, planOf(noor).follow);
+  t.assert.deepStrictEqual(
+    [
+      planOf(ada).follow.by,
+      planOf(ada).follow.from,
+      planOf(ada).follow.cards.map((one) => [one.id, one.state]),
+    ],
+    [
+      "Noor Haddad",
+      "the approved notes of Widths",
+      [
+        [agreed.id, "accepted"],
+        [todo.id, "accepted"],
+        [answer.id, "accepted"],
+        [next.id, "accepted"],
+        [again.id, "proposed"],
+      ],
+    ],
+  );
+  ada.store.act({type: "plan-follow", id: plan.id, follow: null});
+  everyone();
+  for (const each of both) {
+    const library = each.store.read();
+    t.assert.strictEqual(planOf(each).follow, null);
+    t.assert.deepStrictEqual(
+      [
+        library.projects[0].tasks.length,
+        library.answers.length,
+        library.plans.length,
+        planOf(each).items[0].outcome,
+      ],
+      [1, 1, 2, "Rerun 32, 64 and 128."],
+    );
+  }
 });
 
 test("next steps written without an owner, as before steps had one, are kept", async (t) => {

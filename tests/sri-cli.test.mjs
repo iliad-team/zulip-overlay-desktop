@@ -270,7 +270,8 @@ test("everything the tool writes is something the app reads", async (t) => {
   // And what the app would send back of it is what is there: the tool left
   // nothing in a form the app would rewrite. The app only says what the
   // tool does not know of yet: that a next step is nobody's and came out of
-  // no meeting, and that nothing is to be read before the meeting.
+  // no meeting, that nothing is to be read before the meeting, and that
+  // nothing was drafted to follow it.
   const back = sharedDocs(library, id);
   const withWhatIsNew = (doc) => {
     if (doc.kind === "project") {
@@ -284,7 +285,9 @@ test("everything the tool writes is something the app reads", async (t) => {
       };
     }
 
-    return doc.kind === "plan" ? {...doc.body, reading: []} : doc.body;
+    return doc.kind === "plan"
+      ? {...doc.body, reading: [], follow: null}
+      : doc.body;
   };
 
   for (const doc of read.docs) {

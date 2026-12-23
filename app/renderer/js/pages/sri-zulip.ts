@@ -284,6 +284,39 @@ export async function zulipUpload(file: {
     : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
 }
 
+// Asks Muse's compose API something, with the overlay's sign-in, through the
+// relay the overlay's own Ask Muse uses. Hands back {status, body}; a
+// status of -1 says the overlay is not signed in to its service here, or
+// this copy of the app has no way to Muse.
+export async function zulipMuse(request: {
+  method: string;
+  path: string;
+  body: unknown;
+}): Promise<unknown> {
+  const page = globalThis as {
+    __zulipOverlay?: {state?: {token?: string}};
+    zulip_overlay?: {
+      muse?: (
+        method: string,
+        path: string,
+        body: unknown,
+        token: string,
+      ) => Promise<unknown>;
+    };
+  };
+  const token = page.__zulipOverlay?.state?.token;
+  if (!page.zulip_overlay?.muse || token === undefined) {
+    return {status: -1, body: undefined};
+  }
+
+  return page.zulip_overlay.muse(
+    request.method,
+    request.path,
+    request.body ?? undefined,
+    token,
+  );
+}
+
 // Asks the overlay service something, with the sign-in to it that the
 // overlay's script holds in this page, through the same relay the overlay
 // uses. Hands back {status, body} as the relay does; a status of -1 says the

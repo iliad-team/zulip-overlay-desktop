@@ -244,6 +244,52 @@ const planZone = z
   .refine((zone) => zone === "" || isZone(zone), {
     message: "That is not a time zone.",
   });
+// What follows from a meeting that was held, as Muse drafted it from the
+// meeting's notes: each card is one thing that would be changed, and
+// nothing is until a person says yes to it. A card says what it would do
+// (`kind`): note what was agreed on a question of the agenda (`outcome`),
+// add a next step with whose it is (`todo`), give a question an answer
+// (`answer`), plan a meeting to follow this one (`meeting`: `text` is its
+// name), or post a summary in the meeting's thread (`post`). People are
+// named, not pointed at, so that a card reads the same on every computer.
+// `source` is the words of the notes it rests on; `made` what saying yes
+// made, by its id or its link.
+export const sriFollowKinds = {
+  outcome: "Agreed",
+  todo: "To-do",
+  answer: "Answer",
+  meeting: "Follow-up meeting",
+  post: "Summary for the thread",
+} as const;
+export const sriFollowCardSchema = z.object({
+  id: z.uuid(),
+  kind: z.enum(["outcome", "todo", "answer", "meeting", "post"]),
+  state: z.enum(["proposed", "accepted", "rejected"]).default("proposed"),
+  text: z.string().max(5000).default(""),
+  questionId: z.uuid().nullable().default(null),
+  owner: z.string().trim().max(120).default(""),
+  date: day.nullable().default(null),
+  time: clock.nullable().default(null),
+  questions: z.array(z.uuid()).max(50).default([]),
+  people: z
+    .array(z.object({name: z.string().trim().max(120), role: planRole}))
+    .max(50)
+    .default([]),
+  source: z.string().max(1000).default(""),
+  made: z.string().max(2000).default(""),
+  decidedBy: z.string().max(120).default(""),
+  decidedAt: z.string().default(""),
+});
+const follow = z
+  .object({
+    draftedAt: z.string(),
+    by: z.string().max(120), // Who asked for the draft
+    from: z.string().max(300), // What was read: which notes
+    cards: z.array(sriFollowCardSchema).max(80),
+  })
+  .nullable()
+  .default(null);
+
 export const sriPlanSchema = z.object({
   id: z.uuid(),
   projectId: z.uuid(),
@@ -274,6 +320,8 @@ export const sriPlanSchema = z.object({
     .max(50)
     .default([]),
   held: z.boolean().default(false),
+  // What follows from it, once it was held and that was drafted.
+  follow,
   thread: z.string().max(2000).default(""),
   // The event it is in Google Calendar, once it was put there: the event's
   // page, its Meet link, and the addresses that were invited when it was
@@ -463,6 +511,41 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     readingId: z.uuid(),
     url: z.union([z.literal(""), z.url({protocol: /^https$/v}).max(2000)]),
   }),
+  // What follows from a held meeting: the draft is put on it (the cards
+  // already said yes to stay), or taken off; a card is changed before it
+  // is decided, said no to or put back; and said yes to, which does what
+  // the card says (`by` is who said so).
+  z.object({
+    type: z.literal("plan-follow"),
+    id: z.uuid(),
+    follow: z
+      .object({
+        by: z.string().max(120),
+        from: z.string().max(300),
+        cards: z.array(sriFollowCardSchema).max(80),
+      })
+      .nullable(),
+  }),
+  z.object({
+    type: z.literal("follow-card"),
+    id: z.uuid(),
+    cardId: z.uuid(),
+    state: z.enum(["proposed", "rejected"]).optional(),
+    by: z.string().max(120).optional(),
+    text: z.string().max(5000).optional(),
+    owner: z.string().trim().max(120).optional(),
+    date: day.nullable().optional(),
+    time: clock.nullable().optional(),
+  }),
+  z.object({
+    type: z.literal("follow-accept"),
+    id: z.uuid(),
+    cardId: z.uuid(),
+    by: z.string().max(120),
+    // Where a summary was posted: a `post` card is posted by the window,
+    // which then says where.
+    made: z.string().max(2000).optional(),
+  }),
   // A next step of a project, on its own: added (with whose it is and the
   // meeting it came out of), changed, or removed.
   z.object({
@@ -627,6 +710,7 @@ export function libraryIsEmpty(library: SriLibrary): boolean {
 
 export type SriPerson = z.infer<typeof sriPersonSchema>;
 export type SriPlan = z.infer<typeof sriPlanSchema>;
+export type SriFollowCard = z.infer<typeof sriFollowCardSchema>;
 export type SriPaper = z.infer<typeof sriPaperSchema>;
 export type SriProject = z.infer<typeof sriProjectSchema>;
 export type SriQuestion = z.infer<typeof sriQuestionSchema>;

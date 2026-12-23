@@ -8,6 +8,7 @@ import {
   type SriAnswer,
   type SriBrief,
   type SriEvent,
+  type SriFollowCard,
   type SriLibrary,
   type SriMeeting,
   type SriMeetingHit,
@@ -28,6 +29,7 @@ import {
   eventWhen,
   planInvited,
   localZone,
+  personNamed,
   planLead,
   planPeople,
   planSteps,
@@ -37,6 +39,7 @@ import {
   sprintStatus,
   sriDestinations,
   sriMemberRoles,
+  sriFollowKinds,
   sriPaperKinds,
   sriPlanRoles,
   sriVerdicts,
@@ -75,6 +78,10 @@ export type View = {
   // Whether that meeting's people are shown in full, with the ways to add
   // to them, or as the names across its top alone.
   planPeopleOpen: boolean;
+  // What follows from that meeting: which notes Muse is to read ("" the
+  // first there are), and how far Muse is while it drafts, "" otherwise.
+  followSource: string;
+  followBusy: string;
   // The colour Zulip gives each channel for whoever is signed in, by the
   // channel's number: a project is shown in its channel's colour.
   channelColors: ReadonlyMap<number, string>;
@@ -2465,6 +2472,283 @@ function questionMeetings(view: View, question: SriQuestion): Html {
   </div>`;
 }
 
+// ------------------------------------------------- what follows a meeting
+
+// The notes Muse can be given to read for a held meeting: the research
+// meetings with a transcript that are kept on this computer, the one
+// nearest the meeting's day first (whether its notes are approved is seen
+// when it is chosen), and what is typed in by hand.
+export function followSources(
+  view: Pick<View, "meetings">,
+  plan: SriPlan,
+): Array<{id: string; label: string}> {
+  const held =
+    view.meetings?.state === "ready"
+      ? view.meetings.meetings.filter(
+          (one) =>
+            one.research.value === true &&
+            !["preparing", "preparation_failed", "skipped"].includes(
+              one.status,
+            ),
+        )
+      : [];
+  const day = plan.date ?? toDay(new Date());
+  const far = (meeting: SriMeeting): number =>
+    Math.abs(daysBetween(day, toDay(new Date(meeting.start))));
+  return [
+    ...held
+      .toSorted((a, b) => far(a) - far(b))
+      .slice(0, 8)
+      .map((one) => ({
+        id: one.id,
+        label: `The approved notes of ${one.title} (${shortDay(toDay(new Date(one.start)))})`,
+      })),
+    {id: "paste", label: "Notes typed or pasted here"},
+  ];
+}
+
+// One thing Muse proposes after a meeting: what it would do, in the words
+// it would use, the words of the notes it rests on, and yes, edit or no.
+// Once decided it says so, and who decided.
+function followCardRow(view: View, plan: SriPlan, card: SriFollowCard): Html {
+  const {library} = view;
+  const question = library.questions.find((one) => one.id === card.questionId);
+  const about = question
+    ? html`<span class="sri-row-meta sri-follow-about">${question.text}</span>`
+    : none;
+  const made = library.plans.find((one) => one.id === card.made);
+  let what: Html;
+  switch (card.kind) {
+    case "todo": {
+      what = html`<span class="sri-follow-text">${card.text}</span>
+        <span class="sri-row-meta"
+          >${card.owner === "" ? "nobody's yet" : card.owner}${
+            card.owner !== "" && !personNamed(library, card.owner)
+              ? " (not someone the app knows: it would be nobody's)"
+              : ""
+          }</span
+        >`;
+      break;
+    }
+
+    case "meeting": {
+      const agenda = card.questions.flatMap(
+        (id) => library.questions.find((one) => one.id === id)?.text ?? [],
+      );
+      what = html`<span class="sri-follow-text">${card.text}</span>
+        <span class="sri-row-meta"
+          >${[
+            card.date === null
+              ? "no day yet"
+              : `${fullDay(card.date)}${card.time === null ? "" : `, ${card.time}`}`,
+            agenda.length === 0 ? "" : `about: ${agenda.join("; ")}`,
+            card.people.length === 0
+              ? ""
+              : `with ${card.people
+                  .map((one) =>
+                    one.role === "" ? one.name : `${one.name} (${one.role})`,
+                  )
+                  .join(", ")}`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}</span
+        >`;
+      break;
+    }
+
+    default: {
+      what = html`${about}<span class="sri-follow-text">${card.text}</span>`;
+    }
+  }
+
+  const who = card.decidedBy === "" ? "" : ` by ${card.decidedBy}`;
+  return html`<li
+    class="sri-follow-card"
+    data-state="${card.state}"
+    data-kind="${card.kind}"
+  >
+    <div class="sri-follow-main">
+      <span class="sri-kind">${sriFollowKinds[card.kind]}</span>
+      <div class="sri-follow-what">
+        ${what}
+        ${
+          card.source === ""
+            ? none
+            : html`<span class="sri-follow-source"
+                >From the notes: “${card.source}”</span
+              >`
+        }
+      </div>
+    </div>
+    <span class="sri-row-actions sri-follow-actions">
+      ${
+        card.state === "proposed"
+          ? html`<button
+                class="sri-button sri-small sri-primary"
+                data-act="follow-yes"
+                data-id="${card.id}"
+              >
+                Yes
+              </button>
+              <button
+                class="sri-button sri-small"
+                data-act="follow-edit"
+                data-id="${card.id}"
+              >
+                Edit
+              </button>
+              <button
+                class="sri-button sri-small"
+                data-act="follow-no"
+                data-id="${card.id}"
+              >
+                No
+              </button>`
+          : card.state === "accepted"
+            ? html`<span class="sri-row-meta sri-follow-decided"
+                  >✓ Done${who}</span
+                >
+                ${
+                  card.kind === "meeting" && made
+                    ? html`<button
+                        class="sri-link"
+                        data-act="show-plan"
+                        data-id="${made.id}"
+                      >
+                        Open it
+                      </button>`
+                    : none
+                }
+                ${
+                  card.kind === "post" && card.made !== ""
+                    ? reference(card.made)
+                    : none
+                }`
+            : html`<span class="sri-row-meta sri-follow-decided">No${who}</span>
+                <button
+                  class="sri-link"
+                  data-act="follow-back"
+                  data-id="${card.id}"
+                >
+                  Put back
+                </button>`
+      }
+    </span>
+  </li>`;
+}
+
+// On a held meeting's page: what follows from it. Muse drafts it from
+// notes a person has reviewed, and nothing is changed until a person says
+// yes, card by card or to all that are open.
+function followSection(view: View, plan: SriPlan): Html {
+  if (!plan.held) {
+    return none;
+  }
+
+  const sources = followSources(view, plan);
+  const source = view.followSource === "" ? sources[0]!.id : view.followSource;
+  const draft = plan.follow;
+  const open = draft?.cards.filter((card) => card.state === "proposed") ?? [];
+  const ask = html`<div class="sri-follow-ask">
+    <label class="sri-field"
+      >What Muse reads
+      <select
+        class="sri-select sri-follow-source-choice"
+        data-change="follow-source"
+      >
+        ${join(
+          sources.map(
+            (one) =>
+              html`<option
+                value="${one.id}"
+                ${one.id === source ? html`selected` : none}
+              >
+                ${one.label}
+              </option>`,
+          ),
+        )}
+      </select>
+    </label>
+    ${
+      source === "paste"
+        ? html`<textarea
+            class="sri-textarea sri-follow-notes"
+            rows="6"
+            maxlength="60000"
+            placeholder="The notes of this meeting, as you would let the project read them."
+            aria-label="Notes of the meeting for Muse to read"
+            data-draft="follow-notes-${plan.id}"
+          ></textarea>`
+        : none
+    }
+    <div class="sri-form-row">
+      <button
+        class="sri-button ${draft ? "" : "sri-primary"}"
+        data-act="follow-draft"
+        data-id="${plan.id}"
+        ${view.followBusy === "" ? none : html`disabled`}
+      >
+        ${draft ? "Draft again" : "Draft the follow-up"}
+      </button>
+      <span class="sri-row-meta sri-follow-busy">${view.followBusy}</span>
+    </div>
+  </div>`;
+  return html`<section class="sri-section sri-follow">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">After the meeting</h2>
+      ${draft ? html`<span class="sri-count">${open.length} open</span>` : none}
+    </div>
+    ${
+      draft
+        ? html`<p class="sri-row-meta sri-follow-lede">
+              Drafted by Muse from
+              ${draft.from}${draft.by === "" ? "" : `, asked by ${draft.by}`},
+              ${ago(draft.draftedAt)}. It is a model's reading of the notes:
+              nothing below is done until someone says yes to it.
+            </p>
+            ${
+              open.length > 1
+                ? html`<div class="sri-form-row">
+                    <button
+                      class="sri-button sri-primary"
+                      data-act="follow-all"
+                    >
+                      Accept all ${open.length}
+                    </button>
+                  </div>`
+                : none
+            }
+            <ul class="sri-follow-cards">
+              ${join(draft.cards.map((card) => followCardRow(view, plan, card)))}
+            </ul>
+            <details class="sri-follow-again">
+              <summary>Draft again, or take the draft off</summary>
+              <p class="sri-row-meta">
+                A new draft takes the place of what is still open or was said no
+                to. What was said yes to is done and stays.
+              </p>
+              ${ask}
+              <button
+                class="sri-link sri-danger"
+                data-act="follow-clear"
+                data-id="${plan.id}"
+              >
+                Take the draft off this meeting
+              </button>
+            </details>`
+        : html`<p class="sri-row-meta sri-follow-lede">
+              Muse can draft what follows from this meeting: what was agreed on
+              each question, the to-dos and whose they are, an answer where the
+              meeting gave one, a meeting to follow this one, and a summary for
+              its thread. You say yes or no to each. For that, the notes you
+              choose here, this meeting's agenda and the names of the project's
+              people and questions are sent to Muse's service.
+            </p>
+            ${ask}`
+    }
+  </section>`;
+}
+
 // A box of a planned meeting that is typed into where it stands and kept
 // when it is left. Its text is put in after the markup (see render).
 function planBox(
@@ -2987,6 +3271,7 @@ function planPanel(view: View): Html {
             </div>`
       }
     </section>
+    ${followSection(view, plan)}
     <section class="sri-section sri-plan-todos">
       <div class="sri-section-head">
         <h2 class="sri-heading">To-dos</h2>
