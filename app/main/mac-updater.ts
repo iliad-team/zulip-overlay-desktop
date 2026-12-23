@@ -35,11 +35,19 @@ import log from "electron-log/main";
 import * as semver from "semver";
 import {z} from "zod";
 
-import {overlayDownloadUrl, overlayUpdateUrl} from "../common/overlay-config.ts";
+import {
+  overlayDownloadUrl,
+  overlayTestBuild,
+  overlayUpdateUrl,
+} from "../common/overlay-config.ts";
 
 const run = promisify(execFile);
 const workPrefix = "iliad-overlay-update-";
-const bundleId = "ac.iliad.overlay";
+// What the app it installs must be: this app, which for a test build is
+// the test build's own (tools/overlay-test-build.mjs).
+const bundleId = overlayTestBuild
+  ? "ac.iliad.overlay.test"
+  : "ac.iliad.overlay";
 
 const manifestSchema = z.object({
   version: z.string(),

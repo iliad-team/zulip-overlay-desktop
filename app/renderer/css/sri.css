@@ -78,6 +78,19 @@ body {
   color: var(--bar-strong);
 }
 
+/* A test build says that it is one, on both sides of the window. */
+.app-test {
+  flex: none;
+  margin-left: 12px;
+  padding: 1px 10px;
+  border-radius: 99px;
+  background: hsl(40deg 100% 50%);
+  color: hsl(0deg 0% 8%);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
 .app-status {
   flex: 1;
   display: flex;
@@ -890,6 +903,12 @@ body {
   margin-top: 0;
 }
 
+/* The offer of the other libraries on this computer stands above what is
+   otherwise the first section of the overview. */
+.sri-other-libraries + .sri-section-first {
+  margin-top: 26px;
+}
+
 .sri-file-group > .sri-section-head {
   padding-inline: 6px;
 }
@@ -1248,6 +1267,198 @@ body {
 .sri-tally-item[aria-pressed="true"] {
   border-color: currentcolor;
   font-weight: 650;
+}
+
+/* Choices that narrow the list of questions: by project, by person. */
+.sri-narrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.sri-chip {
+  padding: 1px 12px;
+  border: 1px solid transparent;
+  border-radius: 99px;
+  background: var(--sri-hover);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sri-chip[aria-pressed="true"] {
+  border-color: currentcolor;
+  font-weight: 650;
+}
+
+.sri-narrow-label {
+  min-width: 62px;
+  color: var(--sri-muted);
+  font-size: 12px;
+}
+
+/* The one button that signs in to Google, with a line under it where the
+   app has to ask for a file first. */
+.sri-google-sign-in {
+  margin: 8px 0;
+}
+
+.sri-form-row[hidden] {
+  display: none;
+}
+
+.sri-google-client {
+  max-width: 70ch;
+  margin-top: 6px;
+}
+
+/* A box to tick in a dialog, with what it means beside it. */
+.sri-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 13px;
+}
+
+.sri-field[hidden] {
+  display: none;
+}
+
+/* That a project is shared with the people in it. */
+.sri-share-mark {
+  padding: 0 8px;
+  border: 1px solid var(--sri-accent);
+  border-radius: 99px;
+  color: var(--sri-accent);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+/* Who is in a project: a name, what they are in it, and the Google account
+   linked to them. */
+.sri-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.sri-member-name {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.sri-member-role {
+  flex: none;
+  width: 110px;
+}
+
+.sri-member-google {
+  flex: none;
+  width: 260px;
+}
+
+.sri-member-google[aria-invalid="true"] {
+  border-color: var(--sri-danger);
+}
+
+.sri-members-note {
+  margin-top: 2px;
+}
+
+/* A planned meeting: each of its questions a block of boxes typed into
+   where they stand. */
+.sri-plan-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.sri-plan-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  max-width: none;
+}
+
+.sri-plan-field {
+  margin: 0;
+}
+
+.sri-plan-add {
+  width: auto;
+  max-width: 100%;
+}
+
+.sri-plan-role {
+  flex: none;
+  width: 180px;
+}
+
+.sri-member-fixed {
+  flex: none;
+  width: 12px;
+}
+
+.sri-question-meetings,
+.sri-plan-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.sri-question-meetings {
+  gap: 6px 18px;
+}
+
+/* Who is working on a question: each name a small tag. */
+.sri-people {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.sri-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 9px;
+  border: 1px solid var(--sri-line-strong);
+  border-radius: 99px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.sri-person-drop {
+  margin-right: -5px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--sri-muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.sri-person-drop:hover {
+  color: var(--sri-danger);
+}
+
+.sri-person-form {
+  margin: 0;
+}
+
+.sri-person-input {
+  width: 200px;
+  height: 24px;
+  font-size: 12px;
 }
 
 .sri-entry-meta {
@@ -2895,4 +3106,224 @@ summary.sri-brief-heading:hover {
 .sri-approve-name {
   flex: none;
   width: 200px;
+}
+
+/* The Agents page: what is said about agents reads as a paragraph, and an
+   agent's row keeps its button at the end. */
+.sri-agents-about {
+  max-width: 46rem;
+  margin: 0.35rem 0 0.9rem;
+  line-height: 1.45;
+}
+
+.sri-agent {
+  display: flex;
+  gap: 0.75rem;
+  align-items: baseline;
+}
+
+.sri-agent .sri-row-meta {
+  flex: 1;
+}
+
+/* ---------------------------------------------- projects in their colours */
+
+/* A project's colour, before its name wherever it is named. */
+.sri-dot {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: baseline;
+}
+
+.sri-project-mark {
+  flex: none;
+  color: var(--sri-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.sri-tag-project,
+.sri-tag-meeting {
+  white-space: nowrap;
+}
+
+.sri-share-not {
+  border-color: var(--sri-line-strong);
+  color: var(--sri-muted);
+}
+
+/* ------------------------------------------------------------ next steps */
+
+.sri-step-owner {
+  flex: none;
+  width: 150px;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  font-size: 12px;
+}
+
+.sri-step-plan {
+  flex: none;
+  max-width: 220px;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sri-step-whose {
+  flex: none;
+}
+
+.sri-also {
+  margin-top: 8px;
+}
+
+/* ------------------------------------------------------------ the overview */
+
+/* A meeting that is ahead, with its agenda under its name. */
+.sri-plan-card .sri-row-main {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.sri-plan-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.sri-plan-card-head .sri-event-day {
+  flex: none;
+  color: var(--sri-muted);
+}
+
+.sri-agenda {
+  display: block;
+  margin-top: 2px;
+  padding-left: 2px;
+}
+
+.sri-agenda-item {
+  display: block;
+  padding: 1px 0;
+}
+
+.sri-agenda-number {
+  display: inline-block;
+  min-width: 18px;
+  color: var(--sri-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* What is going on in each project: a card in the project's colour. */
+.sri-project-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.sri-project-card {
+  min-width: 0;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--sri-line);
+  border-left: 4px solid var(--sri-line-strong);
+  border-radius: var(--sri-radius);
+}
+
+.sri-project-card-title {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: 650;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sri-project-card-title:hover {
+  text-decoration: underline;
+}
+
+.sri-project-card-line {
+  margin: 2px 0 0;
+}
+
+.sri-project-card .sri-steps {
+  margin-top: 4px;
+}
+
+.sri-project-card .sri-step:last-child {
+  border-bottom: 0;
+}
+
+/* ------------------------------------------------- a planned meeting's page */
+
+/* Who is in the meeting, across its top. */
+.sri-plan-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 18px;
+}
+
+.sri-pill {
+  padding: 1px 10px;
+  border-radius: 99px;
+  background: var(--sri-hover);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+
+.sri-pill-role {
+  color: var(--sri-muted);
+}
+
+.sri-pill-guest {
+  border: 1px dashed var(--sri-line-strong);
+  background: none;
+}
+
+.sri-plan-people {
+  margin-bottom: 22px;
+  padding: 10px 12px;
+  border: 1px solid var(--sri-line);
+  border-radius: var(--sri-radius);
+}
+
+.sri-held-head {
+  margin-top: 26px;
+}
+
+.sri-project-card-title {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.sri-head-links {
+  display: flex;
+  gap: 16px;
+}
+
+/* A next step with more beside it than there is room for keeps its words
+   whole: what stands beside them goes under them. */
+.sri-step {
+  flex-wrap: wrap;
+}
+
+.sri-step-label {
+  flex: 1 1 240px;
 }

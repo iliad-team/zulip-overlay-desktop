@@ -1,0 +1,1012 @@
+// Shared projects, without a window: two libraries on two "computers", each
+// with its own record of what it last saw, and a stand-in for the service
+// between them.
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import {merge3, mergeText, sharedDocs} from "../app/common/sri-share.ts";
+import {SriShare} from "../app/main/sri-share.ts";
+import {SriStore} from "../app/main/sri-store.ts";
+
+import {FakeShareService} from "./share-service.mjs";
+
+const zulip = [
+  {zulipId: 11, name: "Ada Park", email: "ada@iliad.ac"},
+  {zulipId: 12, name: "Noor Haddad", email: "user12@zulip.invalid"},
+  {zulipId: 13, name: "Sam Okafor", email: "user13@zulip.invalid"},
+];
+
+// A computer: a library whose person is the Zulip account `me`.
+async function computer(t, me) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sri-share-test-"));
+  t.after(async () => fs.rm(directory, {recursive: true, force: true}));
+  const store = new SriStore(directory);
+  store.act({type: "sync-people", me, people: zulip});
+  return {me, store, share: new SriShare(store)};
+}
+
+// What the window does for a shared project: asks what changed, hands the
+// answer over, and sends what then differs here until nothing does.
+function sync(service, {me, share}, id) {
+  const since = share.revs()[id] ?? 0;
+  const pulled = service.request(me, "GET", `/projects/${id}?since=${since}`);
+  if (pulled.status !== 200) {
+    return pulled.status;
+  }
+
+  let step = share.pulled(id, pulled.body);
+  for (let round = 0; round < 4 && step.changes.length > 0; round++) {
+    const sent = step.changes;
+    const pushed = service.request(me, "POST", `/projects/${id}/docs`, {
+      changes: sent,
+    });
+    step = share.pushed(id, sent, pushed.body);
+  }
+
+  return step.changes.length;
+}
+
+const named = (store, name) =>
+  store.read().people.find((one) => one.name === name);
+
+test("what only one side changed is taken from it, field by field and item by item", (t) => {
+  const base = {
+    title: "Probe",
+    notes: "a",
+    tasks: [
+      {id: "1", text: "one", done: false},
+      {id: "2", text: "two", done: false},
+    ],
+    people: ["Ada"],
+  };
+  const local = {
+    ...base,
+    notes: "a, and here",
+    tasks: [
+      {id: "1", text: "one", done: true},
+      {id: "2", text: "two", done: false},
+      {id: "3", text: "three, added here", done: false},
+    ],
+    people: ["Ada", "Noor"],
+  };
+  const server = {
+    ...base,
+    title: "Probe study",
+    tasks: [
+      {id: "2", text: "two, reworded there", done: false},
+      {id: "4", text: "four, added there", done: false},
+    ],
+    people: ["Sam"],
+  };
+  t.assert.deepStrictEqual(merge3(base, local, server), {
+    title: "Probe study",
+    notes: "a, and here",
+    // Step 1 was taken away there and ticked here: the deletion stands.
+    tasks: [
+      {id: "2", text: "two, reworded there", done: false},
+      {id: "4", text: "four, added there", done: false},
+      {id: "3", text: "three, added here", done: false},
+    ],
+    // Plain values as a set: Ada was taken away there, Noor added here.
+    people: ["Sam", "Noor"],
+  });
+  // The same value changed on both sides: the server's stands.
+  t.assert.strictEqual(merge3("a", "here", "there"), "there");
+  t.assert.strictEqual(merge3("a", "a", "there"), "there");
+  t.assert.strictEqual(merge3("a", "here", "a"), "here");
+  // Deleted there and changed here, it is gone; deleted here and changed
+  // there, it is back as changed.
+  t.assert.strictEqual(merge3({a: 1}, {a: 2}, undefined), undefined);
+  t.assert.deepStrictEqual(merge3({a: 1}, undefined, {a: 3}), {a: 3});
+  // Made on both sides at once, the two are one.
+  t.assert.deepStrictEqual(merge3(undefined, {a: 1}, {b: 2}), {b: 2, a: 1});
+});
+
+test("a text of several lines that two changed at once keeps what both wrote", (t) => {
+  const lines = (...all) => all.join("\n");
+  // Each wrote somewhere else: both hold.
+  t.assert.strictEqual(
+    mergeText(
+      lines("One.", "Two.", "Three."),
+      lines("One, here.", "Two.", "Three."),
+      lines("One.", "Two.", "Three, there.", "Four."),
+    ),
+    lines("One, here.", "Two.", "Three, there.", "Four."),
+  );
+  // Both added at the end: the server's first, then this side's.
+  t.assert.strictEqual(
+    mergeText("Start.", "Start.\nTyped here.", "Start.\nAdded there."),
+    "Start.\nAdded there.\nTyped here.",
+  );
+  t.assert.strictEqual(
+    mergeText("Start.\n", "Start.\nTyped here.\n", "Start.\nAdded there.\n"),
+    "Start.\nAdded there.\nTyped here.\n",
+  );
+  t.assert.strictEqual(mergeText("", "Here.", "There."), "There.\nHere.");
+  // A line still being typed here, and a line added after it there.
+  t.assert.strictEqual(
+    mergeText(
+      lines("Start.", "An idea"),
+      lines("Start.", "An idea: use the basis"),
+      lines("Start.", "An idea", "Added there."),
+    ),
+    lines("Start.", "An idea: use the basis", "Added there."),
+  );
+  t.assert.strictEqual(
+    mergeText(
+      lines("Start.", "An idea", "End."),
+      lines("Start.", "Before, here.", "An idea", "End."),
+      lines("Start.", "An idea, changed there", "End."),
+    ),
+    lines("Start.", "Before, here.", "An idea, changed there", "End."),
+  );
+  // The same line changed both ways: neither is dropped.
+  t.assert.strictEqual(
+    mergeText(
+      lines("Start.", "The plan is A.", "End."),
+      lines("Start.", "The plan is B.", "End."),
+      lines("Start.", "The plan is C.", "End."),
+    ),
+    lines("Start.", "The plan is C.", "The plan is B.", "End."),
+  );
+  // Taken away on one side, left alone on the other: it is gone.
+  t.assert.strictEqual(
+    mergeText(
+      lines("One.", "Two.", "Three."),
+      lines("One.", "Three."),
+      lines("One.", "Two.", "Three.", "Four."),
+    ),
+    lines("One.", "Three.", "Four."),
+  );
+  // The same change on both sides is one change.
+  t.assert.strictEqual(mergeText("a\nb", "a\nc", "a\nc"), "a\nc");
+  // Lines that repeat do not confuse where things belong.
+  t.assert.strictEqual(
+    mergeText(
+      lines("-", "x", "-", "y", "-"),
+      lines("-", "x", "-", "y", "-", "z"),
+      lines("-", "w", "-", "x", "-", "y", "-"),
+    ),
+    lines("-", "w", "-", "x", "-", "y", "-", "z"),
+  );
+  // A long text with a change at each end.
+  const long = Array.from({length: 3000}, (_, at) => `Line ${at}`);
+  t.assert.strictEqual(
+    mergeText(
+      long.join("\n"),
+      ["Top, here.", ...long].join("\n"),
+      [...long, "Bottom, there."].join("\n"),
+    ),
+    ["Top, here.", ...long, "Bottom, there."].join("\n"),
+  );
+
+  // In a document, the notes are such a text and the name is not.
+  t.assert.deepStrictEqual(
+    merge3(
+      {title: "Probe", notes: "Start."},
+      {title: "Probe, here", notes: "Start.\nTyped here."},
+      {title: "Probe, there", notes: "Start.\nAdded there."},
+    ),
+    {title: "Probe, there", notes: "Start.\nAdded there.\nTyped here."},
+  );
+  t.assert.deepStrictEqual(
+    merge3(
+      {notes: "One line"},
+      {notes: "One line, here"},
+      {notes: "One line, there"},
+    ),
+    {notes: "One line, there"},
+  );
+});
+
+test("a shared project is the same on every computer, whoever changed what", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const noor = await computer(t, 12);
+
+  // Ada has a project with questions, an answer and a meeting.
+  const project = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "Why the probe fails",
+  }).projects[0];
+  const {id} = project;
+  const ask = (store, text) =>
+    store.act({type: "ask", text, detail: "", projectId: id}).questions.at(-1);
+  const widths = ask(ada.store, "Every width?");
+  const seed = ask(ada.store, "Is seed 3 special?");
+  const elsewhere = ada.store
+    .act({
+      type: "ask",
+      text: "Not of this project",
+      detail: "",
+      projectId: null,
+    })
+    .questions.at(-1);
+  ada.store.act({
+    type: "answer",
+    questionId: seed.id,
+    text: "It is.",
+    paperId: null,
+    title: "",
+    from: "self",
+    verdict: null,
+    summary: "",
+  });
+  const plan = ada.store
+    .act({type: "plan-meeting", projectId: id, questionId: widths.id})
+    .plans.at(-1);
+  ada.store.act({
+    type: "plan-item",
+    id: plan.id,
+    questionId: widths.id,
+    goal: "Agree on the widths.",
+    ownerId: named(ada.store, "Noor Haddad").id,
+  });
+  ada.store.act({
+    type: "plan-role",
+    id: plan.id,
+    personId: named(ada.store, "Ada Park").id,
+    role: "Moderator",
+  });
+  t.assert.deepStrictEqual(
+    [...sharedDocs(ada.store.read(), id).keys()].toSorted(),
+    [
+      `answer/${ada.store.read().answers[0].id}`,
+      "person/11",
+      "person/12",
+      `plan/${plan.id}`,
+      `project/${id}`,
+      `question/${seed.id}`,
+      `question/${widths.id}`,
+    ].toSorted(),
+  );
+
+  // She shares it and puts Noor in it. Nothing is left to send afterwards.
+  t.assert.strictEqual(
+    service.request(11, "POST", "/projects", {id}).status,
+    200,
+  );
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  t.assert.strictEqual(ada.share.begin(id).changes.length, 7);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(ada.store.read().projects[0].shared, true);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+
+  // Noor's computer hears of it from the service and has all of it: the
+  // people are her library's own, found by their Zulip numbers.
+  t.assert.deepStrictEqual(
+    service.request(12, "GET", "/projects").body.projects,
+    [{id, role: "member", rev: 7}],
+  );
+  noor.share.begin(id);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  const hers = noor.store.read();
+  t.assert.deepStrictEqual(
+    hers.projects.map((one) => [one.id, one.title, one.shared]),
+    [[id, "Probe study", true]],
+  );
+  t.assert.deepStrictEqual(
+    hers.projects[0].members.map((one) => [
+      hers.people.find((person) => person.id === one.personId).name,
+      one.role,
+    ]),
+    [
+      ["Ada Park", "owner"],
+      ["Noor Haddad", "member"],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    hers.questions.map((one) => one.text),
+    ["Every width?", "Is seed 3 special?"],
+  );
+  t.assert.deepStrictEqual(
+    hers.answers.map((one) => [one.text, one.questionId, one.paperId]),
+    [["It is.", seed.id, null]],
+  );
+  const herPlan = hers.plans[0];
+  t.assert.strictEqual(
+    herPlan.items[0].ownerId,
+    named(noor.store, "Noor Haddad").id,
+  );
+  t.assert.deepStrictEqual(herPlan.people, [
+    {personId: named(noor.store, "Ada Park").id, role: "Moderator"},
+  ]);
+  t.assert.notStrictEqual(
+    named(noor.store, "Ada Park").id,
+    named(ada.store, "Ada Park").id,
+  );
+  // The Google account linked to Ada is known to Noor through the project.
+  t.assert.strictEqual(named(noor.store, "Ada Park").google, "ada@iliad.ac");
+  t.assert.strictEqual(hers.me, named(noor.store, "Noor Haddad").id);
+
+  // Both add a next step and change different things about the meeting at
+  // the same time. After each has synced, both have everything.
+  const step = (store, text) =>
+    store.act({
+      type: "save-project",
+      id,
+      title: store.read().projects[0].title,
+      description: store.read().projects[0].description,
+      notes: store.read().projects[0].notes,
+      tasks: [
+        ...store.read().projects[0].tasks,
+        {id: crypto.randomUUID(), text, done: false},
+      ],
+    });
+  step(ada.store, "Ada's step");
+  step(noor.store, "Noor's step");
+  const item = {type: "plan-item", id: plan.id, questionId: widths.id};
+  ada.store.act({...item, success: "Three widths."});
+  noor.store.act({...item, toTry: "Width 64."});
+  noor.store.act({
+    type: "link-google",
+    personId: named(noor.store, "Noor Haddad").id,
+    google: "noor@iliad.ac",
+  });
+  noor.store.act({
+    type: "question-people",
+    id: seed.id,
+    people: ["Noor Haddad"],
+  });
+  ada.store.act({type: "question-people", id: seed.id, people: ["Ada Park"]});
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  for (const {store} of [ada, noor]) {
+    const library = store.read();
+    t.assert.deepStrictEqual(
+      library.projects[0].tasks.map((task) => task.text),
+      ["Ada's step", "Noor's step"],
+    );
+    const {goal, success, toTry} = library.plans[0].items[0];
+    t.assert.deepStrictEqual(
+      [goal, success, toTry],
+      ["Agree on the widths.", "Three widths.", "Width 64."],
+    );
+    t.assert.deepStrictEqual(
+      library.questions.find((one) => one.id === seed.id).people,
+      ["Ada Park", "Noor Haddad"],
+    );
+    t.assert.strictEqual(
+      library.people.find((one) => one.zulipId === 12).google,
+      "noor@iliad.ac",
+    );
+  }
+
+  // Both reword the same question. Whoever reaches the service first has
+  // their words stand; the other's computer takes them.
+  const reword = (store, text) =>
+    store.act({
+      type: "save-question",
+      id: widths.id,
+      text,
+      detail: "",
+      projectId: id,
+      askedBy: "",
+      threads: [],
+    });
+  reword(ada.store, "At every width?");
+  reword(noor.store, "At each width?");
+  sync(service, noor, id);
+  sync(service, ada, id);
+  sync(service, noor, id);
+  for (const {store} of [ada, noor]) {
+    t.assert.strictEqual(
+      store.read().questions.find((one) => one.id === widths.id).text,
+      "At each width?",
+    );
+  }
+
+  // Noor deletes a question: it is gone from Ada's library too, with its
+  // answer. What Ada keeps outside the project is nobody's business.
+  noor.store.act({type: "delete-question", id: seed.id});
+  sync(service, noor, id);
+  sync(service, ada, id);
+  const after = ada.store.read();
+  t.assert.deepStrictEqual(
+    after.questions.map((one) => one.text),
+    ["At each width?", "Not of this project"],
+  );
+  t.assert.deepStrictEqual(after.answers, []);
+  t.assert.ok(after.questions.some((one) => one.id === elsewhere.id));
+  // A meeting Ada deletes is gone from Noor's.
+  ada.store.act({type: "delete-plan", id: plan.id});
+  sync(service, ada, id);
+  sync(service, noor, id);
+  t.assert.deepStrictEqual(noor.store.read().plans, []);
+
+  // Sam, who is not in the project, is told it does not exist.
+  const sam = await computer(t, 13);
+  sam.share.begin(id);
+  t.assert.strictEqual(sync(service, sam, id), 404);
+  t.assert.deepStrictEqual(sam.store.read().projects, []);
+
+  // Taken out of the project, Noor keeps what she has, as a project of her
+  // own that is shared no longer.
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: null});
+  t.assert.strictEqual(sync(service, noor, id), 404);
+  const kept = noor.share.end(id);
+  // It is marked as one she is out of, so that her computer does not put
+  // it back on the service by itself.
+  t.assert.deepStrictEqual(
+    kept.projects.map((one) => [one.title, one.shared, one.left]),
+    [["Probe study", false, true]],
+  );
+  t.assert.deepStrictEqual(noor.share.revs(), {});
+  // What she changes now goes nowhere.
+  step(noor.store, "Only hers");
+  t.assert.deepStrictEqual(
+    ada.store.read().projects[0].tasks.map((task) => task.text),
+    ["Ada's step", "Noor's step"],
+  );
+});
+
+test("whose a next step is, the meeting it came out of and what is to be read reach the others", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const noor = await computer(t, 12);
+  const files = await fs.mkdtemp(path.join(os.tmpdir(), "sri-share-files-"));
+  t.after(async () => fs.rm(files, {recursive: true, force: true}));
+  const report = path.join(files, "Sweep_report.md");
+  await fs.writeFile(report, "# The sweep\n");
+
+  // Ada's project: a meeting with something to read before it, one next
+  // step that came out of it and is Noor's, and one that is nobody's.
+  const [project] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const {id} = project;
+  // A project that was just made is neither on the service nor left.
+  t.assert.deepStrictEqual([project.shared, project.left], [false, false]);
+  const plan = ada.store
+    .act({type: "plan-meeting", projectId: id, questionId: null})
+    .plans.at(-1);
+  await ada.store.importFiles([report], id);
+  const [paper] = ada.store.read().papers;
+  ada.store.act({type: "plan-reading", id: plan.id, paperId: paper.id});
+  const [reading] = ada.store.read().plans[0].reading;
+  const add = {type: "add-task", projectId: id};
+  ada.store.act({
+    ...add,
+    text: "Rerun the sweep",
+    ownerId: named(ada.store, "Noor Haddad").id,
+    planId: plan.id,
+  });
+  ada.store.act({...add, text: "Write it up"});
+  const [rerun, write] = ada.store.read().projects[0].tasks;
+
+  // As it is shared: whose a step is, is said by Zulip number and name, as
+  // people are everywhere; which artifact of this library there is to read
+  // is this computer's own and left out.
+  const docs = sharedDocs(ada.store.read(), id);
+  t.assert.deepStrictEqual(docs.get(`project/${id}`).tasks, [
+    {
+      id: rerun.id,
+      text: "Rerun the sweep",
+      done: false,
+      planId: plan.id,
+      owner: {z: 12, n: "Noor Haddad"},
+    },
+    {id: write.id, text: "Write it up", done: false, planId: null, owner: null},
+  ]);
+  t.assert.deepStrictEqual(docs.get(`plan/${plan.id}`).reading, [
+    {id: reading.id, title: "Sweep report", url: ""},
+  ]);
+  // Whoever a step is given to is someone of the project to the service.
+  t.assert.ok(docs.has("person/12"));
+
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  // Nothing of it changed on Ada's computer by being sent.
+  t.assert.deepStrictEqual(ada.store.read().projects[0].tasks, [rerun, write]);
+  t.assert.deepStrictEqual(ada.store.read().plans[0].reading, [reading]);
+
+  // On Noor's computer the step is hers, her library's own person; it came
+  // out of the same meeting; and what is to be read is named, without a
+  // file, since the file is on Ada's computer.
+  noor.share.begin(id);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  const hers = () => noor.store.read();
+  const herself = named(noor.store, "Noor Haddad");
+  t.assert.strictEqual(hers().me, herself.id);
+  t.assert.notStrictEqual(herself.id, named(ada.store, "Noor Haddad").id);
+  t.assert.deepStrictEqual(hers().projects[0].tasks, [
+    {...rerun, ownerId: herself.id},
+    write,
+  ]);
+  t.assert.strictEqual(hers().plans[0].id, plan.id);
+  t.assert.deepStrictEqual(hers().plans[0].reading, [
+    {id: reading.id, title: "Sweep report", paperId: null, url: ""},
+  ]);
+  t.assert.deepStrictEqual(hers().papers, []);
+  // Nothing is left for her computer to send: it has what the service has.
+  t.assert.strictEqual(sync(service, noor, id), 0);
+
+  // Ada puts the file in Zulip, and Noor ticks her step and gives the other
+  // one to Ada, at the same time. Both have all of it afterwards; the file
+  // is still Ada's artifact on her computer, and nobody's on Noor's.
+  const where = "https://chat.invalid/user_uploads/2/ab/Sweep_report.md";
+  ada.store.act({
+    type: "plan-reading-url",
+    id: plan.id,
+    readingId: reading.id,
+    url: where,
+  });
+  const set = {type: "set-task", projectId: id};
+  noor.store.act({...set, id: rerun.id, done: true});
+  noor.store.act({
+    ...set,
+    id: write.id,
+    ownerId: named(noor.store, "Ada Park").id,
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  for (const {store} of [ada, noor]) {
+    const library = store.read();
+    const zulipOf = (personId) =>
+      library.people.find((one) => one.id === personId)?.zulipId ?? null;
+    t.assert.deepStrictEqual(
+      library.projects[0].tasks.map((step) => [
+        step.text,
+        step.done,
+        zulipOf(step.ownerId),
+        step.planId,
+      ]),
+      [
+        ["Rerun the sweep", true, 12, plan.id],
+        ["Write it up", false, 11, null],
+      ],
+    );
+    t.assert.deepStrictEqual(
+      library.plans[0].reading.map((one) => [one.id, one.title, one.url]),
+      [[reading.id, "Sweep report", where]],
+    );
+  }
+
+  t.assert.strictEqual(ada.store.read().plans[0].reading[0].paperId, paper.id);
+  t.assert.strictEqual(hers().plans[0].reading[0].paperId, null);
+  t.assert.strictEqual(
+    ada.store.read().projects[0].tasks[1].ownerId,
+    ada.store.read().me,
+  );
+
+  // A step given back to nobody, and what is to be read taken off the
+  // meeting, are so for the other too.
+  ada.store.act({...set, id: write.id, ownerId: null});
+  ada.store.act({
+    type: "plan-drop-reading",
+    id: plan.id,
+    readingId: reading.id,
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  t.assert.strictEqual(hers().projects[0].tasks[1].ownerId, null);
+  t.assert.deepStrictEqual(hers().plans[0].reading, []);
+
+  // Out of it on the service, the project is marked as left, and begun
+  // again it is not: on the service once more, for the people in it.
+  const state = (store) => {
+    const [one] = store.read().projects;
+    return [one.shared, one.left];
+  };
+
+  t.assert.deepStrictEqual(state(noor.store), [true, false]);
+  noor.share.end(id);
+  t.assert.deepStrictEqual(state(noor.store), [false, true]);
+  // What a restart reads is the same.
+  t.assert.deepStrictEqual(state(new SriStore(noor.store.where())), [
+    false,
+    true,
+  ]);
+  noor.share.begin(id);
+  t.assert.deepStrictEqual(state(noor.store), [true, false]);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  t.assert.deepStrictEqual(state(noor.store), [true, false]);
+});
+
+test("next steps written without an owner, as before steps had one, are kept", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const [project] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const {id} = project;
+  ada.store.act({type: "add-task", projectId: id, text: "Ada's step"});
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+
+  // Someone whose app is older, or an agent's tool (sri-cli), adds a step
+  // as steps were written before: an id, the words, and whether it is done.
+  const shared = () =>
+    service
+      .request(12, "GET", `/projects/${id}`)
+      .body.docs.find((doc) => doc.kind === "project");
+  const theirs = {id: crypto.randomUUID(), text: "Their step", done: true};
+  const before = shared();
+  service.request(12, "POST", `/projects/${id}/docs`, {
+    changes: [
+      {
+        kind: "project",
+        id,
+        base: before.version,
+        body: {...before.body, tasks: [...before.body.tasks, theirs]},
+      },
+    ],
+  });
+
+  // It arrives beside the one made here, nobody's and of no meeting; the
+  // one made here is not lost by it, on this computer or on the service.
+  sync(service, ada, id);
+  t.assert.deepStrictEqual(
+    ada.store
+      .read()
+      .projects[0].tasks.map((step) => [
+        step.text,
+        step.done,
+        step.ownerId,
+        step.planId,
+      ]),
+    [
+      ["Ada's step", false, null, null],
+      ["Their step", true, null, null],
+    ],
+  );
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(
+    shared().body.tasks.map((step) => step.text),
+    ["Ada's step", "Their step"],
+  );
+
+  // The same for a project first heard of from the service, all of whose
+  // steps are written that way.
+  const noor = await computer(t, 12);
+  const old = shared();
+  service.request(12, "POST", `/projects/${id}/docs`, {
+    changes: [
+      {
+        kind: "project",
+        id,
+        base: old.version,
+        body: {
+          ...old.body,
+          tasks: old.body.tasks.map(({id: step, text, done}) => ({
+            id: step,
+            text,
+            done,
+          })),
+        },
+      },
+    ],
+  });
+  noor.share.begin(id);
+  sync(service, noor, id);
+  t.assert.deepStrictEqual(
+    noor.store.read().projects[0].tasks.map((step) => step.text),
+    ["Ada's step", "Their step"],
+  );
+});
+
+test("the whole library is kept on the service for the person's agents, and what they change comes back", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const {store, share} = ada;
+  const library = () => store.read();
+  // Nothing of it is anyone's but the person's until they say so.
+  t.assert.deepStrictEqual(library().agents, {
+    see: false,
+    act: false,
+    space: null,
+    kept: [],
+  });
+  store.act({type: "agents", see: true, act: false});
+  const {space} = library().agents;
+  t.assert.match(space, /^[\da-f\-]{36}$/v);
+  store.act({
+    type: "save-event",
+    id: null,
+    label: "Retreat",
+    date: "2027-02-01",
+    end: "2027-02-05",
+    place: "Lisbon",
+    detail: "",
+  });
+  store.act({
+    type: "save-sprint",
+    sprint: {label: "Sprint 3", start: "2027-01-04", end: "2027-01-29"},
+  });
+  store.act({
+    type: "ask",
+    text: "In no project?",
+    detail: "Loose.",
+    projectId: null,
+  });
+  const question = library().questions.find(
+    (one) => one.text === "In no project?",
+  );
+  store.act({
+    type: "answer",
+    questionId: question.id,
+    text: "Yes.",
+    paperId: null,
+    title: "",
+    from: "self",
+    verdict: null,
+    summary: "",
+  });
+  store.act({type: "create-project", title: "In a project", description: ""});
+  const [project] = library().projects;
+  store.act({
+    type: "ask",
+    text: "In a project?",
+    detail: "",
+    projectId: project.id,
+  });
+  share.held = () => [
+    {
+      id: "meet abc/2026-12-20",
+      title: "Weekly",
+      start: "2026-12-20T15:00:00Z",
+      status: "prepared",
+      participants: ["Ada Park", "Noor Haddad"],
+      research: true,
+      problem: "",
+      notes: "## Decisions\n- Ship it.",
+      notesShared: true,
+      approved: false,
+      censored: [
+        {
+          id: 1,
+          quote: "my salary",
+          category: "personal",
+          whole: false,
+          removed: true,
+        },
+      ],
+      approvable: true,
+      reason: "",
+      reviewer: "",
+      locked: false,
+      sriUrl: null,
+      brief: {
+        inShort: "Ship it.",
+        decisions: [],
+        actions: [],
+        questions: [],
+        discussion: [],
+      },
+      driveUrl: null,
+      transcript: `Ada: ${"word ".repeat(40_000)}`,
+      transcriptShared: "Ada: ship it.",
+    },
+  ];
+
+  service.request(11, "POST", "/projects", {id: space});
+  share.begin(space);
+  t.assert.strictEqual(sync(service, ada, space), 0);
+  const docs = () =>
+    new Map(
+      service
+        .request(11, "GET", `/projects/${space}`)
+        .body.docs.filter((doc) => doc.body !== null)
+        .map((doc) => [`${doc.kind}/${doc.id}`, doc]),
+    );
+  const kinds = () =>
+    [...new Set([...docs().values()].map((doc) => doc.kind))].toSorted();
+  t.assert.deepStrictEqual(kinds(), [
+    "answer",
+    "event",
+    "held",
+    "question",
+    "space",
+    "sprint",
+    "transcript",
+    "transcript-shared",
+  ]);
+  // What is in a project is the project's, not this place's.
+  t.assert.ok(
+    [...docs().values()].every((doc) => doc.body.text !== "In a project?"),
+  );
+  t.assert.deepStrictEqual(docs().get(`space/${space}`).body.of, 11);
+  t.assert.strictEqual(docs().get(`space/${space}`).body.act, false);
+  // A meeting that was held is there with its notes and, in parts, what
+  // was said; its id is one the service takes.
+  const held = docs().get("held/meet_abc_2026-12-20").body;
+  t.assert.deepStrictEqual(
+    [
+      held.meeting,
+      held.title,
+      held.notes,
+      held.transcriptParts,
+      held.transcriptSharedParts,
+    ],
+    ["meet abc/2026-12-20", "Weekly", "## Decisions\n- Ship it.", 2, 1],
+  );
+  t.assert.strictEqual(
+    docs().get("transcript/meet_abc_2026-12-20.1").body.text.length +
+      docs().get("transcript/meet_abc_2026-12-20.2").body.text.length,
+    200_005,
+  );
+
+  // An agent changes what goes both ways...
+  const agent = (kind, id, change) => {
+    const now = docs().get(`${kind}/${id}`);
+    return service.request(
+      11,
+      "POST",
+      `/projects/${space}/docs`,
+      {
+        changes: [
+          {
+            kind,
+            id,
+            base: now?.version ?? 0,
+            body: change(structuredClone(now?.body)),
+          },
+        ],
+      },
+      "Claude in a test",
+    );
+  };
+
+  const [event] = library().events;
+  agent("event", event.id, (body) => ({
+    ...body,
+    place: "Porto",
+    date: "2027-02-02",
+  }));
+  agent("event", "22222222-2222-4222-8222-222222222222", () => ({
+    label: "Deadline",
+    date: "2027-03-01",
+    end: null,
+    place: "",
+    detail: "From the agent.",
+    dismissed: false,
+  }));
+  agent("sprint", "sprint", (body) => ({
+    ...body,
+    label: "Sprint 3, extended",
+    end: "2027-02-05",
+  }));
+  agent("question", question.id, (body) => ({
+    ...body,
+    detail: "Loose, and changed by the agent.",
+  }));
+  agent("question", "33333333-3333-4333-8333-333333333333", () => ({
+    text: "The agent's, in no project?",
+    detail: "",
+    createdAt: new Date().toISOString(),
+  }));
+  // ...and what does not: a held meeting, and something not of a form.
+  agent("held", "meet_abc_2026-12-20", (body) => ({
+    ...body,
+    notes: "Rewritten by the agent.",
+  }));
+  agent("event", "44444444-4444-4444-8444-444444444444", () => ({
+    label: "",
+    date: "soon",
+  }));
+  // Meanwhile the person changes the same event's name here.
+  store.act({
+    type: "save-event",
+    id: event.id,
+    label: "Winter retreat",
+    date: "2027-02-01",
+    end: "2027-02-05",
+    place: "Lisbon",
+    detail: "",
+  });
+  t.assert.strictEqual(sync(service, ada, space), 0);
+  const after = library();
+  t.assert.deepStrictEqual(
+    after.events.map((one) => [one.label, one.date, one.place]).toSorted(),
+    [
+      ["Deadline", "2027-03-01", ""],
+      ["Winter retreat", "2027-02-02", "Porto"],
+    ],
+  );
+  t.assert.deepStrictEqual(after.schedule.sprint, {
+    label: "Sprint 3, extended",
+    start: "2027-01-04",
+    end: "2027-02-05",
+  });
+  t.assert.deepStrictEqual(
+    after.questions
+      .map((one) => [one.text, one.projectId === null, one.detail])
+      .toSorted(),
+    [
+      ["In a project?", false, ""],
+      ["In no project?", true, "Loose, and changed by the agent."],
+      ["The agent's, in no project?", true, ""],
+    ],
+  );
+  t.assert.strictEqual(after.answers.length, 1);
+  // The held meeting is as the app has it again, and the event that was
+  // no event is taken away again.
+  t.assert.strictEqual(
+    docs().get("held/meet_abc_2026-12-20").body.notes,
+    "## Decisions\n- Ship it.",
+  );
+  t.assert.ok(!docs().has("event/44444444-4444-4444-8444-444444444444"));
+  t.assert.strictEqual(
+    docs().get(`event/${event.id}`).body.label,
+    "Winter retreat",
+  );
+
+  // An agent asks the app to do something: the app sees it, with the
+  // agent's name, answers once, and the answer reaches the service.
+  t.assert.deepStrictEqual(share.requests(), []);
+  agent("request", "r1", () => ({
+    do: "calendar",
+    args: {meeting: "55555555-5555-4555-8555-555555555555", what: "send"},
+    state: "asked",
+    askedAt: "2026-12-22T20:00:00.000Z",
+  }));
+  sync(service, ada, space);
+  const [asked] = share.requests();
+  t.assert.deepStrictEqual(
+    [asked.id, asked.via, asked.request.do, asked.request.state],
+    ["r1", "Claude in a test", "calendar", "asked"],
+  );
+  // Not answered yet, it is neither taken away nor written over.
+  sync(service, ada, space);
+  t.assert.strictEqual(docs().get("request/r1").body.state, "asked");
+  share.answer("r1", {
+    ...asked.request,
+    state: "done",
+    result: "In Google Calendar.",
+    doneAt: new Date().toISOString(),
+  });
+  t.assert.deepStrictEqual(share.requests(), []);
+  sync(service, ada, space);
+  t.assert.deepStrictEqual(
+    [docs().get("request/r1").body.state, docs().get("request/r1").body.result],
+    ["done", "In Google Calendar."],
+  );
+  t.assert.deepStrictEqual(share.requests(), []);
+  // Asked again by the agent, it is a request again.
+  agent("request", "r1", (body) => ({
+    ...body,
+    state: "asked",
+    result: "",
+    doneAt: "",
+  }));
+  sync(service, ada, space);
+  t.assert.strictEqual(share.requests().length, 1);
+  // One answered long ago is taken off the service.
+  share.answer("r1", {
+    ...asked.request,
+    state: "done",
+    result: "x",
+    doneAt: "2026-11-01T00:00:00.000Z",
+  });
+  sync(service, ada, space);
+  sync(service, ada, space);
+  t.assert.ok(!docs().has("request/r1"));
+
+  // Seeing switched off, nothing of the library is said there any more.
+  store.act({type: "agents", see: false, act: true});
+  t.assert.deepStrictEqual(library().agents, {
+    see: false,
+    act: false,
+    space,
+    kept: [],
+  });
+  const before = service.request(11, "GET", `/projects/${space}`).body.rev;
+  sync(service, ada, space);
+  t.assert.strictEqual(
+    service.request(11, "GET", `/projects/${space}`).body.rev,
+    before,
+  );
+});

@@ -12,7 +12,13 @@
 import {webUtils} from "electron/renderer";
 import process from "node:process";
 
+import {z} from "zod";
+
 import {type Html, html} from "../../../common/html.ts";
+import {
+  overlayServiceUrl,
+  overlayTestBuild,
+} from "../../../common/overlay-config.ts";
 import {
   type SriAction,
   type SriEvent,
@@ -20,25 +26,57 @@ import {
   type SriMeeting,
   type SriMeetingDownload,
   type SriMeetingsStep,
+  type SriOtherLibrary,
+  type SriPlan,
   type SriProject,
+  type SriProjectDraft,
   type SriQuestionDraft,
   type SriSchedule,
+  answeredDay,
   artifactsOf,
+  askedDay,
   emptyLibrary,
   eventText,
+  isZone,
+  knownPeople,
+  libraryIsEmpty,
+  localZone,
   parseThreads,
+  personNamed,
+  planPeople,
+  zonePlace,
+  zulipChannelLink,
+  planMarkdown,
+  planTopic,
   sprintStatus,
   sriDestinations,
+  sriActionSchema,
   sriVerdicts,
+  projectsFolder,
+  threadLabel,
+  workspaceName,
   toDay,
   upcomingEvents,
+  zulipChannel,
+  zulipTopic,
+  zulipTopicLink,
 } from "../../../common/sri.ts";
+import {
+  type AgentRequest,
+  type ShareStepAsked,
+  type ShareStepDone,
+  shareListSchema,
+  mergeText,
+  sharePulledSchema,
+  sharePushedSchema,
+} from "../../../common/sri-share.ts";
 import {ipcRenderer} from "../typed-ipc-renderer.ts";
 
 import {SriFind, findBar} from "./sri-find.ts";
 import {
   type Filter,
   type Page,
+  type AgentsView,
   type View,
   bundleText,
   choices,
@@ -52,26 +90,69 @@ import {
   plural,
   questionState,
   readBrief,
+  soleProject,
   summaryMarkdown,
 } from "./sri-views.ts";
+import {
+  zulipChannelMembers,
+  zulipChannelPeople,
+  zulipColors,
+  zulipCreateChannel,
+  zulipUpload,
+  zulipMe,
+  zulipPeople,
+  zulipPost,
+  zulipScript,
+  zulipService,
+  zulipToken,
+} from "./sri-zulip.ts";
 
 // Artifacts are "papers" inside the code and the library file, from when
 // that was all they were.
 const pages = [
   ["home", "Overview"],
-  ["questions", "Questions & answers"],
   ["meetings", "Meetings"],
   ["projects", "My projects"],
+  ["questions", "Questions & answers"],
   ["papers", "My artifacts"],
-  ["events", "Events"],
+  ["agents", "Agents"],
 ] as const;
+
+// The largest file that is put in Zulip as something to read before a
+// meeting; Zulip itself takes no more than about this.
+const readingLimit = 20_000_000;
 
 // What the page asks of the window around it.
 type Hooks = {
   onChange: () => void; // The library changed.
   // Shows a Zulip conversation; false if no tab is open on its organization.
   openThread: (url: string) => Promise<boolean>;
+  // Runs a script of sri-zulip.ts in the Zulip page of the organization at
+  // `origin`, or of the first there is; undefined if no tab is open on one.
+  inZulip: InZulip;
 };
+export type InZulip = (
+  origin: string | undefined,
+  script: string,
+) => Promise<unknown>;
+
+// What Zulip says of the organization's accounts, as far as it is usable:
+// an account without a number or a name is left out.
+const zulipPeopleSchema = z.object({
+  me: z.number().int().positive().nullable().catch(null),
+  people: z.array(z.unknown()).transform((accounts) =>
+    accounts.flatMap((account) => {
+      const read = z
+        .object({
+          zulipId: z.number().int().positive(),
+          name: z.string().trim().min(1).max(120),
+          email: z.string().max(320).catch(""),
+        })
+        .safeParse(account);
+      return read.success ? [read.data] : [];
+    }),
+  ),
+});
 
 type Command = {title: string; detail: string; run: () => void};
 
@@ -80,15 +161,31 @@ type Place = {
   page: Page;
   projectId: string | undefined;
   questionId: string | undefined;
+  planId: string | undefined;
   meetingId: string | undefined;
   eventId: string | undefined;
   reader: View["reader"];
 };
+
+// Whether Zulip took a message, as zulipPost says it.
+const zulipPostedSchema = z.union([
+  z.object({ok: z.literal(true), id: z.number().int().positive()}),
+  z.object({ok: z.literal(false), error: z.string().catch("")}),
+]);
 type Values = Record<string, string>;
 
 function field(data: FormData, name: string): string {
   const value = data.get(name);
   return typeof value === "string" ? value.trim() : "";
+}
+
+// What a planned meeting says of each of its questions, in boxes typed into.
+const planFields = ["goal", "success", "toTry", "tried", "outcome"] as const;
+
+// A day chosen in a form, or null if the box was left empty.
+function dayField(data: FormData, name: string): string | null {
+  const value = field(data, name);
+  return /^\d{4}-\d{2}-\d{2}$/v.test(value) ? value : null;
 }
 
 // Who gave an answer and how far it gets, as chosen in a form.
@@ -135,12 +232,69 @@ function readSkin(): boolean {
   }
 }
 
+// Where the caret belongs after the text of a box was changed around it:
+// in front of what followed it, or behind what came before it.
+function caretAfter(before: string, caret: number, after: string): number {
+  if (after.startsWith(before.slice(0, caret))) {
+    return caret;
+  }
+
+  const rest = before.slice(caret);
+  if (after.endsWith(rest)) {
+    return after.length - rest.length;
+  }
+
+  // Its line was moved by lines added above: the same place in that line.
+  const lineStart = before.lastIndexOf("\n", caret - 1) + 1;
+  const lineEnd = before.indexOf("\n", caret);
+  const line = before.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  const found = line === "" ? -1 : after.indexOf(line);
+  return found === -1
+    ? Math.min(caret, after.length)
+    : found + (caret - lineStart);
+}
+
 export class SriWorkspace {
   private library: SriLibrary = emptyLibrary();
   private page: Page = "home";
   private projectId: string | undefined;
   private filter: Filter = "all";
   private verdict: View["verdict"] = "all";
+  // The projects ("none": no project) and the people the list of questions
+  // is narrowed to; nothing chosen shows all.
+  private readonly inProjects = new Set<string>();
+  private readonly ofPeople = new Set<string>();
+  // What is typed into the page's one-line boxes (a next step, a question,
+  // a name) and not yet added, by the box's data-draft: the page is drawn
+  // afresh for many reasons, and none of them may empty a box.
+  private readonly drafts = new Map<string, string>();
+  private peopleAsked = 0; // When Zulip was last asked who there is
+  // Who is signed in to Zulip, as far as Zulip has said: their number;
+  // null, nobody, and then SRI shows nothing; undefined before it said.
+  private account: number | null | undefined;
+  // Other libraries on this computer that hold something, looked for while
+  // the library of whoever is signed in holds nothing.
+  private otherLibraries: SriOtherLibrary[] = [];
+  // Shared projects. Whether the overlay service keeps them, once it has
+  // said; how the last bringing up to date went, in words; and that one is
+  // under way, is asked for again meanwhile, or has changed the library
+  // while a box was being typed into, so that the page is drawn afresh
+  // only once the box is left.
+  private shareable: boolean | undefined;
+  private shareState = "";
+  // The Agents page: who is signed in as the person, why that could not
+  // be asked, and what agents asked this app to do since it was opened.
+  private agentList: AgentsView["list"];
+  private agentProblem = "";
+  private readonly agentLog: AgentsView["log"] = [];
+  // The library's own place on the service was made, or found made.
+  private spaceMade: string | undefined;
+  // The most bytes the service takes for a file; undefined if it keeps none.
+  private fileLimit: number | undefined;
+  private syncing = false;
+  private syncOwed = false;
+  private syncTimer: ReturnType<typeof setTimeout> | undefined;
+  private redrawOwed = false;
   // The question being made from a Zulip message: its dialog, and what its
   // fields were given, so that only untouched ones are filled in again.
   private drafting:
@@ -159,8 +313,28 @@ export class SriWorkspace {
     | {id: string; text: string; timer: ReturnType<typeof setTimeout>}
     | undefined;
 
+  // The library's notes as they were when the notes box was last brought
+  // in line with them. What the box holds beyond that is what was typed
+  // here; what the library holds beyond that is what the others wrote
+  // meanwhile (see reconcileNotes).
+  private notesSeen: {id: string; text: string} | undefined;
+
   private readonly expanded = new Set<string>(); // Questions shown open
   private questionId: string | undefined; // The question whose page is open
+  private planId: string | undefined; // The planned meeting whose page is open
+  private planBusy = false; // Google is being asked about its event
+  // Who is in the Zulip channel of the open meeting's project.
+  private channelMembers: Set<number> | undefined;
+  // Whether a planned meeting's people are shown in full, with the ways to
+  // add to them, or as the names across its top alone.
+  private planPeopleOpen = false;
+  // The colour Zulip gives each channel for whoever is signed in.
+  private channelColors = new Map<number, string>();
+  private channelSyncing = false;
+  private shareableAsked = 0; // When the service last said what it keeps
+  // Whom Zulip would not put in a channel or take out of it, so that it is
+  // not asked again every minute: "project/account/in" or ".../out".
+  private readonly channelRefused = new Set<string>();
   private reader: View["reader"]; // The artifact whose page is open
   private editingNotes = false;
   private eventId: string | undefined; // The event whose page is open
@@ -171,6 +345,7 @@ export class SriWorkspace {
   private waiting: number | undefined; // Meetings not finished with
   // Whether new meetings arrive without anything more to set up, once known.
   private meetingsSetUp: boolean | undefined;
+  private googleClient: View["googleClient"];
   private meetingFilter: View["meetingFilter"] = "waiting";
   private meetingQuery = ""; // What the meetings are searched for
   private meetingHits: View["meetingHits"]; // The meetings found for it
@@ -420,7 +595,7 @@ export class SriWorkspace {
       this.eventDialog(this.library.events.find((item) => item.id === id));
     },
     "delete-event": (id) => {
-      this.page = "events";
+      this.page = "meetings";
       void this.send({type: "delete-event", id}, "Event deleted.");
     },
     "edit-event-detail": () => {
@@ -446,17 +621,192 @@ export class SriWorkspace {
       this.projectDialog(this.library.projects.find((item) => item.id === id));
     },
     "delete-project": (id) => {
-      this.page = "projects";
-      void this.send({type: "delete-project", id}, "Project deleted.");
+      void this.deleteProject(id);
+    },
+    // A copy of another library on this computer becomes this account's.
+    "adopt-library": (id) => {
+      void this.run(async () => {
+        this.library = await ipcRenderer.invoke(
+          "sri-adopt-library",
+          id === "old" ? null : Number(id),
+        );
+        this.otherLibraries = [];
+        this.peopleAsked = 0;
+        this.changed();
+        this.notify(
+          "This account now has a copy of that library. The other one is as it was.",
+        );
+        void this.syncPeople();
+        void this.syncShared();
+      });
+    },
+    "share-project": (id) => {
+      void this.shareProject(id);
+    },
+    "sync-shared": () => {
+      void this.syncShared();
+    },
+    "agent-revoke": (id) => {
+      void this.revokeAgent(id);
+    },
+    "show-plan": (id) => {
+      this.navigate("plan", id);
+    },
+    // While Google's sign-in is waited for: open its page again, copy its
+    // link, or give it up.
+    "google-waiting": (id) => {
+      const what =
+        (["again", "copy", "cancel"] as const).find((one) => one === id) ??
+        "again";
+      void ipcRenderer.invoke("sri-google-sign-in", what).then((waiting) => {
+        if (waiting && what === "copy") {
+          this.notify("The link to Google's sign-in is copied.");
+        }
+      });
+    },
+    "create-channel": (id) => {
+      void this.createChannel(id);
+    },
+    "plan-add": (name) => {
+      if (this.planId !== undefined) {
+        void this.send({type: "plan-person", id: this.planId, name});
+      }
+    },
+    "plan-add-all": () => {
+      void this.addChannelPeople();
+    },
+    "plan-drop-guest": (email) => {
+      if (this.planId !== undefined) {
+        void this.send({
+          type: "plan-guest",
+          id: this.planId,
+          email,
+          on: false,
+        });
+      }
+    },
+    "google-sign-in": () => {
+      void this.openMeetings("sign-in");
+    },
+    // A meeting is planned about a question, in that question's project,
+    // or with no question named in the project whose page is open.
+    "plan-meeting": (id) => {
+      const question = this.library.questions.find((item) => item.id === id);
+      const projectId = question ? question.projectId : this.projectId;
+      if (projectId !== null && projectId !== undefined) {
+        void this.planMeeting(projectId, question?.id ?? null);
+      }
+    },
+    "new-plan": () => {
+      this.planDialog();
+    },
+    "edit-plan": (id) => {
+      this.planDialog(this.library.plans.find((item) => item.id === id));
+    },
+    "delete-plan": (id) => {
+      void this.deletePlan(id);
+    },
+    "plan-event": (id) => {
+      void this.planEvent(id, "send");
+    },
+    "plan-event-cancel": (id) => {
+      void this.planEvent(id, "cancel");
+    },
+    "plan-drop-question": (id) => {
+      if (this.planId !== undefined) {
+        void this.send({
+          type: "plan-question",
+          id: this.planId,
+          questionId: id,
+          on: false,
+        });
+      }
+    },
+    "plan-drop-person": (id) => {
+      if (this.planId !== undefined) {
+        void this.send({
+          type: "plan-drop-person",
+          id: this.planId,
+          personId: id,
+        });
+      }
+    },
+    "plan-held": (id) => {
+      void this.send(
+        {type: "plan-held", id, held: true},
+        "Marked as held. Each question now has a box for what was agreed.",
+      );
+    },
+    "plan-unheld": (id) => {
+      void this.send({type: "plan-held", id, held: false});
+    },
+    "plan-post": (id) => {
+      void this.postPlan(id);
+    },
+    "drop-member": (id) => {
+      if (this.project()?.shared) {
+        void this.shareMember(this.projectId ?? "", id, null);
+      } else if (this.projectId !== undefined) {
+        void this.send({
+          type: "drop-member",
+          id: this.projectId,
+          personId: id,
+        });
+      }
     },
     "delete-step": (id) => {
-      void this.saveProject(this.projectId, (project) => ({
-        tasks: project.tasks.filter((task) => task.id !== id),
-      }));
+      const project = this.library.projects.find((one) =>
+        one.tasks.some((task) => task.id === id),
+      );
+      if (project) {
+        void this.flushNotes().then(async () =>
+          this.send({type: "delete-task", projectId: project.id, id}),
+        );
+      }
+    },
+    // The people of a planned meeting, with what each is there as and the
+    // ways to add to them, are shown or folded away again.
+    "plan-people": () => {
+      this.planPeopleOpen = !this.planPeopleOpen;
+      this.render();
+      if (this.planPeopleOpen) {
+        this.main.querySelector<HTMLElement>(".sri-plan-person-input")?.focus();
+      }
+    },
+    "plan-drop-reading": (id) => {
+      if (this.planId !== undefined) {
+        void this.send({
+          type: "plan-drop-reading",
+          id: this.planId,
+          readingId: id,
+        });
+      }
+    },
+    "plan-upload": () => {
+      void this.uploadReading();
     },
     filter: (id) => {
       this.filter = filters.find(([name]) => name === id)?.[0] ?? "all";
       this.render();
+    },
+    // A project or a person is chosen or let go; "All" lets all of them go.
+    "in-project": (id) => {
+      this.choose(this.inProjects, id);
+    },
+    "of-person": (id) => {
+      this.choose(this.ofPeople, id);
+    },
+    "drop-person": (name) => {
+      const question = this.library.questions.find(
+        (item) => item.id === this.questionId,
+      );
+      if (question) {
+        void this.send({
+          type: "question-people",
+          id: question.id,
+          people: question.people.filter((one) => one !== name),
+        });
+      }
     },
     "show-question": (id) => {
       this.navigate("question", id);
@@ -518,12 +868,8 @@ export class SriWorkspace {
     root.innerHTML = html`
       <aside class="sri-rail">
         <div class="sri-rail-head"></div>
-        <nav class="sri-nav" aria-label="SRI panels"></nav>
+        <nav class="sri-nav" aria-label="Panels"></nav>
         <div class="sri-rail-fill"></div>
-        <label class="sri-skin" title="A starship-console look for this page">
-          <input class="sri-skin-box" type="checkbox" data-change="skin" />
-          <span class="sri-skin-label">Command panel style</span>
-        </label>
         <p class="sri-local">Kept on this computer only</p>
       </aside>
       <div class="sri-body">
@@ -569,10 +915,43 @@ export class SriWorkspace {
     );
     const skin = readSkin();
     document.body.classList.toggle("sri-console", skin);
-    root.querySelector<HTMLInputElement>(".sri-skin-box")!.checked = skin;
     this.listen();
     this.render();
     void this.countMeetings();
+    // While SRI is looked at, shared projects are brought up to date every
+    // quarter of a minute; with none, the service is asked every minute
+    // whether the person was put in one.
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+      const shared = this.library.projects.some(
+        (one) => one.shared || !one.left,
+      );
+      if (this.root.hidden) {
+        return;
+      }
+
+      // Once a minute: who is in each project's Zulip channel, and the
+      // colours Zulip gives the channels.
+      if (ticks % 4 === 0) {
+        void this.syncChannelPeople();
+        void this.loadColors();
+      }
+
+      // Signed out of Zulip, or in as someone else: SRI follows.
+      void this.whoIsSignedIn().then((changed) => {
+        if (changed) {
+          void this.load();
+        }
+      });
+      if (this.shareable !== false && (shared || ticks % 4 === 0)) {
+        void this.syncShared();
+      }
+    }, 15_000);
+    // In the tests' stand-in for a window this timer must not keep it open.
+    if (typeof timer === "object") {
+      (timer as {unref?: () => void}).unref?.();
+    }
   }
 
   // ------------------------------------------------------------ plumbing
@@ -600,14 +979,917 @@ export class SriWorkspace {
 
   private async apply(action: SriAction): Promise<void> {
     this.library = await ipcRenderer.invoke("sri-action", action);
+    // What was changed in a project is sent on a moment later, and a
+    // project that was just made is put on the service.
+    if (this.library.projects.some((one) => one.shared || !one.left)) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = setTimeout(() => {
+        void this.syncShared();
+      }, 1200);
+    }
   }
 
-  private async send(action: SriAction, message = ""): Promise<boolean> {
+  // ------------------------------------------------------ shared projects
+
+  // Asks the overlay service something, through the Zulip page of the
+  // organization, where the sign-in to the service is. A status below 1
+  // says why it could not be asked.
+  private async service(
+    method: "GET" | "POST" | "PUT",
+    path: string,
+    body?: unknown,
+  ): Promise<{status: number; body: unknown}> {
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        undefined,
+        zulipScript(zulipService, {method, path, body: body ?? null}),
+      );
+    } catch {
+      return {status: 0, body: undefined};
+    }
+
+    const read = z
+      .object({status: z.number(), body: z.unknown()})
+      .safeParse(said);
+    return read.success ? read.data : {status: -2, body: undefined};
+  }
+
+  // Why the service did not do what was asked, in words.
+  private refusal(answer: {status: number; body: unknown}): string {
+    const detail = z.object({detail: z.string()}).safeParse(answer.body);
+    switch (answer.status) {
+      case -2: {
+        return "open the organization in the Zulip tab and sign in there";
+      }
+
+      case -1:
+      case 401: {
+        return "the app is not signed in to the overlay service yet";
+      }
+
+      case 0: {
+        return "the overlay service cannot be reached";
+      }
+
+      default: {
+        return detail.success
+          ? detail.data.detail
+          : `the overlay service refused (${answer.status})`;
+      }
+    }
+  }
+
+  private async shareStep(step: ShareStepAsked): Promise<ShareStepDone> {
+    return this.enqueue(async () => {
+      const done = await ipcRenderer.invoke("sri-share", step);
+      this.library = done.library;
+      return done;
+    });
+  }
+
+  // Brings every shared project up to date: what the others changed is
+  // fetched and brought together with what is here, and what was changed
+  // here is sent. Projects the person was put in meanwhile arrive, and one
+  // they are no longer in stays as a project of their own.
+  private async syncShared(): Promise<void> {
+    if (this.syncing) {
+      this.syncOwed = true;
+      return;
+    }
+
+    this.syncing = true;
+    const before = JSON.stringify(this.library);
+    const stateBefore = this.shareState;
+    try {
+      this.shareState = await this.syncOnce();
+    } catch (error) {
+      this.shareState = `Not up to date: ${reason(error)}`;
+    } finally {
+      this.syncing = false;
+    }
+
+    if (
+      JSON.stringify(this.library) !== before ||
+      this.shareState !== stateBefore
+    ) {
+      // The page waits while a box is typed into; the notes do not.
+      this.reconcileNotes();
+      this.redrawWhenIdle();
+    }
+
+    if (this.syncOwed) {
+      this.syncOwed = false;
+      void this.syncShared();
+    }
+  }
+
+  // One round of it; says in words how it went.
+  private async syncOnce(): Promise<string> {
+    // A service that kept no projects may have been replaced by one that
+    // does: it is asked again every ten minutes.
+    if (
+      this.shareable === false &&
+      Date.now() - this.shareableAsked > 10 * 60_000
+    ) {
+      this.shareable = undefined;
+    }
+
+    if (this.shareable === undefined) {
+      this.shareableAsked = Date.now();
+      const health = await this.service("GET", "/health");
+      if (health.status !== 200) {
+        return `Not up to date: ${this.refusal(health)}.`;
+      }
+
+      this.shareable = z
+        .object({projects: z.literal(true)})
+        .safeParse(health.body).success;
+      // A service that keeps files says how large one may be.
+      const files = z
+        .object({files: z.number().int().positive()})
+        .safeParse(health.body);
+      this.fileLimit = files.success ? files.data.files : undefined;
+    }
+
+    if (!this.shareable) {
+      return "The overlay service does not keep projects yet, so none can be shared.";
+    }
+
+    await this.keepForAgents();
+    // A project is kept on the service from when it is made: one that is
+    // not there yet is put there now, with the people in it.
+    let problem = "";
+    for (const project of this.library.projects) {
+      if (!project.shared && !project.left) {
+        // eslint-disable-next-line no-await-in-loop
+        const put = await this.putOnServer(project.id);
+        problem = put.problem === "" ? problem : put.problem;
+        if (put.without > 0) {
+          this.notify(
+            `${project.title} is saved on Iliad's server. ${plural(put.without, "person", "people")} without a Zulip account ${
+              put.without === 1 ? "is" : "are"
+            } not in it there.`,
+          );
+        }
+      }
+    }
+
+    const listed = await this.service("GET", "/projects");
+    const list = shareListSchema.safeParse(listed.body);
+    if (listed.status !== 200 || !list.success) {
+      return `Not up to date: ${this.refusal(listed)}.`;
+    }
+
+    let step = await this.shareStep({step: "revs"});
+    const mine = new Set(list.data.projects.map((one) => one.id));
+    for (const id of new Set([...mine, ...Object.keys(step.revs)])) {
+      if (!mine.has(id)) {
+        // Left, taken out, or the project is gone: what is here stays.
+        step = await this.shareStep({step: "end", id});
+        continue;
+      }
+
+      if (!(id in step.revs)) {
+        step = await this.shareStep({step: "begin", id});
+      }
+
+      const pulled = await this.service(
+        "GET",
+        `/projects/${id}?since=${step.revs[id] ?? 0}`,
+      );
+      const answer = sharePulledSchema.safeParse(pulled.body);
+      if (pulled.status !== 200 || !answer.success) {
+        problem = this.refusal(pulled);
+        continue;
+      }
+
+      step = await this.shareStep({step: "pulled", id, answer: answer.data});
+      // What the service refuses because someone else was first comes back
+      // brought together, and is sent again: a few rounds settle it.
+      for (let round = 0; round < 4 && step.changes.length > 0; round++) {
+        const sent = step.changes;
+        const pushed = await this.service("POST", `/projects/${id}/docs`, {
+          changes: sent,
+        });
+        const taken = sharePushedSchema.safeParse(pushed.body);
+        if (pushed.status !== 200 || !taken.success) {
+          problem = this.refusal(pushed);
+          break;
+        }
+
+        step = await this.shareStep({
+          step: "pushed",
+          id,
+          sent,
+          answer: taken.data,
+        });
+      }
+    }
+
+    await this.sendFiles();
+    await this.answerAgents();
+    return problem === ""
+      ? `Up to date at ${new Date().toLocaleTimeString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+        })}.`
+      : `Not up to date: ${problem}.`;
+  }
+
+  // ------------------------------------------------------------- agents
+
+  // Where the person lets their agents see all of their SRI, the library
+  // has a place of its own on the service (`spaceDocs` in sri-share.ts),
+  // and every project that only they are in is kept there too, shared with
+  // nobody. One with other people in it is left alone: sharing it would
+  // give it to them, which is the person's own to do, from its page.
+  private async keepForAgents(): Promise<void> {
+    const {see, space} = this.library.agents;
+    const me = this.library.people.find((one) => one.id === this.library.me);
+    if (!see || space === null || me?.zulipId === null || me === undefined) {
+      return;
+    }
+
+    if (this.spaceMade !== space) {
+      const made = await this.service("POST", "/projects", {id: space});
+      // 409: made already, at an earlier start of the app.
+      if (made.status !== 200 && made.status !== 409) {
+        return;
+      }
+
+      this.spaceMade = space;
+    }
+
+    // The projects are on the service whatever this says: every project
+    // is kept there from when it is made (see syncOnce).
+  }
+
+  // The sign-in to the overlay service, from the Zulip page.
+  private async serviceToken(): Promise<string | undefined> {
+    try {
+      const said = await this.hooks.inZulip(undefined, zulipScript(zulipToken));
+      return typeof said === "string" && said !== "" ? said : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // The files of the library go to its place on the service, a few at each
+  // bringing up to date, for the agents that see everything.
+  private async sendFiles(): Promise<void> {
+    // Also with no file left here: those still there are then taken away.
+    if (!this.library.agents.see || this.fileLimit === undefined) {
+      return;
+    }
+
+    const token = await this.serviceToken();
+    if (token === undefined) {
+      return;
+    }
+
+    const done = await ipcRenderer.invoke(
+      "sri-files-mirror",
+      token,
+      this.fileLimit,
+    );
+    if (done.sent > 0 && done.left > 0) {
+      this.syncOwed = true;
+    }
+  }
+
+  // What agents asked this app to do is done, and each is told how it
+  // went: the answer goes with the next bringing up to date.
+  private async answerAgents(): Promise<void> {
+    if (!this.library.agents.see) {
+      return;
+    }
+
+    let asked = await ipcRenderer.invoke("sri-agent-requests");
+    for (const {id, request, via} of asked) {
+      // eslint-disable-next-line no-await-in-loop
+      const done = await this.carryOut(request);
+      const at = new Date().toISOString();
+      // eslint-disable-next-line no-await-in-loop
+      asked = await ipcRenderer.invoke("sri-agent-requests", {
+        id,
+        request: {...request, ...done, doneAt: at},
+      });
+      this.agentLog.unshift({
+        at,
+        via: via === "" ? request.by : via,
+        what:
+          request.about === ""
+            ? `${request.do} ${JSON.stringify(request.args).slice(0, 160)}`
+            : request.about,
+        ...done,
+      });
+      this.syncOwed = true;
+    }
+  }
+
+  // Does one thing an agent asked for, with the same code as the button a
+  // person would press, and says how it went in the words the page says
+  // it in.
+  private async carryOut(
+    request: AgentRequest,
+  ): Promise<{state: "done" | "failed" | "refused"; result: string}> {
+    if (!this.library.agents.act) {
+      return {
+        state: "refused",
+        result:
+          'Acting through the app is switched off. The person switches it on in SRI, under Agents: "Let them act through this app".',
+      };
+    }
+
+    const refused = (result: string) => ({state: "refused" as const, result});
+    const went = (ok: boolean, otherwise?: string) => ({
+      state: ok ? ("done" as const) : ("failed" as const),
+      result:
+        (ok ? undefined : otherwise) ??
+        (this.status.textContent === "" || this.status.textContent === null
+          ? ok
+            ? "Done."
+            : "It did not go through."
+          : this.status.textContent),
+    });
+    const failed = (): boolean => this.status.classList.contains("sri-error");
+    switch (request.do) {
+      // Puts a planned meeting in Google Calendar or brings its event up
+      // to date ("send"), or cancels the event.
+      case "calendar": {
+        const args = z
+          .object({meeting: z.uuid(), what: z.enum(["send", "cancel"])})
+          .safeParse(request.args);
+        if (!args.success) {
+          return refused(
+            'It needs "meeting" (an id) and "what" (send, cancel).',
+          );
+        }
+
+        if (!this.library.plans.some((one) => one.id === args.data.meeting)) {
+          return went(false, "No such meeting in this library.");
+        }
+
+        return went(await this.planEvent(args.data.meeting, args.data.what));
+      }
+
+      // Posts a planned meeting as a thread in its project's Zulip channel.
+      case "post-meeting": {
+        const args = z.object({meeting: z.uuid()}).safeParse(request.args);
+        if (!args.success) {
+          return refused('It needs "meeting" (an id).');
+        }
+
+        if (!this.library.plans.some((one) => one.id === args.data.meeting)) {
+          return went(false, "No such meeting in this library.");
+        }
+
+        this.notify("");
+        await this.postPlan(args.data.meeting);
+        return went(!failed());
+      }
+
+      case "delete-project": {
+        const args = z.object({project: z.uuid()}).safeParse(request.args);
+        if (!args.success) {
+          return refused('It needs "project" (an id).');
+        }
+
+        const {project} = args.data;
+        if (!this.library.projects.some((one) => one.id === project)) {
+          return went(false, "No such project in this library.");
+        }
+
+        // The person's own page stays where it is, unless it was that
+        // project's.
+        const {page, projectId} = this;
+        await this.deleteProject(project);
+        const gone = !this.library.projects.some((one) => one.id === project);
+        if (projectId !== project && this.page !== page) {
+          this.page = page;
+          this.render();
+        }
+
+        return went(gone);
+      }
+
+      // A file an agent put in the library's place on the service becomes
+      // an artifact, or an answer's file.
+      case "add-artifact": {
+        const args = z
+          .object({
+            upload: z.string().max(80),
+            fileName: z.string().min(1).max(200),
+            title: z.string().max(240).optional(),
+            description: z.string().max(5000).optional(),
+            tags: z.array(z.string().max(40)).max(30).optional(),
+            kind: z.enum(["own", "context"]).nullable().optional(),
+            project: z.uuid().nullable().optional(),
+            answer: z.uuid().optional(),
+          })
+          .safeParse(request.args);
+        if (!args.success) {
+          return refused(
+            'It needs "upload" (the id the file was put under) and "fileName".',
+          );
+        }
+
+        const about = args.data;
+        const answer = this.library.answers.find(
+          (one) => one.id === about.answer,
+        );
+        if (about.answer !== undefined && !answer) {
+          return went(false, "No such answer in this library.");
+        }
+
+        const token = await this.serviceToken();
+        if (token === undefined) {
+          return went(
+            false,
+            "The app is not signed in to the overlay service: open the organization in the Zulip tab.",
+          );
+        }
+
+        let paper: string;
+        try {
+          const added = await this.enqueue(async () =>
+            ipcRenderer.invoke("sri-file-add", token, {
+              upload: about.upload,
+              fileName: about.fileName,
+              projectId: answer ? null : (about.project ?? null),
+              ofAnswer: answer !== undefined,
+            }),
+          );
+          this.library = added.library;
+          paper = added.paper;
+        } catch (error) {
+          return went(false, reason(error));
+        }
+
+        const kept = this.library.papers.find((one) => one.id === paper)!;
+        this.notify("");
+        const ok = answer
+          ? await this.send({
+              type: "save-answer",
+              id: answer.id,
+              text: answer.text,
+              paperId: paper,
+              title: answer.title,
+              from: answer.from,
+              verdict: answer.verdict,
+              summary: answer.summary,
+            })
+          : await this.send({
+              type: "save-paper",
+              id: paper,
+              title:
+                about.title === undefined || about.title.trim() === ""
+                  ? kept.title
+                  : about.title,
+              tags: about.tags ?? [],
+              projectId: kept.projectId,
+              ...(about.kind !== undefined && {kind: about.kind}),
+              ...(about.description !== undefined && {
+                description: about.description,
+              }),
+            });
+        return ok
+          ? {
+              state: "done",
+              result: answer
+                ? `Attached to the answer as its file (${paper}).`
+                : `Added as an artifact (${paper}).`,
+            }
+          : went(false);
+      }
+
+      // A meeting that was held: what kind it is, where it stands, its
+      // notes, and the review of what a research meeting shares: which
+      // marked passages are taken out, the approval, and saving the
+      // approved notes to Drive or to the collection. An approval names
+      // the person and the agent that gave it for them.
+      case "held": {
+        const args = z
+          .object({
+            meeting: z.string().min(1).max(200),
+            what: z.enum([
+              "research",
+              "private",
+              "undecided",
+              "done",
+              "skipped",
+              "retry",
+              "notes",
+              "keep",
+              "remove",
+              "approve",
+              "drive",
+              "collection",
+            ]),
+            notes: z.string().max(200_000).optional(),
+            passage: z.number().int().nonnegative().optional(),
+          })
+          .safeParse(request.args);
+        if (!args.success) {
+          return refused(
+            'It needs "meeting" (an id) and "what": research, private, undecided, done, skipped, retry, notes with "notes" (the text), keep or remove with "passage" (its number), approve, drive, or collection.',
+          );
+        }
+
+        const {meeting, what, notes, passage} = args.data;
+        let told: string | undefined;
+        try {
+          if (what === "keep" || what === "remove") {
+            if (passage === undefined) {
+              return refused('It needs "passage": the number of the passage.');
+            }
+
+            const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
+            await ipcRenderer.invoke(
+              "sri-meeting-censor",
+              meeting,
+              now.digest,
+              {
+                flag: passage,
+                removed: what === "remove",
+              },
+            );
+          } else if (what === "approve") {
+            const me = this.library.people.find(
+              (one) => one.id === this.library.me,
+            );
+            const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
+            const reviewer =
+              `${me?.name ?? "The person"}, through their agent ${request.by === "" ? "(unnamed)" : request.by}`.slice(
+                0,
+                120,
+              );
+            const after = await ipcRenderer.invoke(
+              "sri-meeting-approve",
+              meeting,
+              now.digest,
+              reviewer,
+            );
+            told = `Approved; the review is recorded as by ${after.reviewer}.`;
+          } else if (what === "drive" || what === "collection") {
+            const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
+            const after = await ipcRenderer.invoke(
+              "sri-meeting-publish",
+              meeting,
+              now.digest,
+              what === "drive" ? "drive" : "sri",
+            );
+            told =
+              what === "drive"
+                ? `Saved to Drive: ${after.driveUrl ?? "no link was given"}`
+                : `Added to the collection: ${after.sriUrl ?? "no link was given"}`;
+          } else if (what === "done" || what === "skipped") {
+            await ipcRenderer.invoke("sri-meeting-status", meeting, what);
+          } else if (what === "retry") {
+            await ipcRenderer.invoke("sri-meeting-retry", meeting);
+          } else if (what === "notes") {
+            if (notes === undefined) {
+              return refused('Changing the notes needs "notes" (the text).');
+            }
+
+            const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
+            await ipcRenderer.invoke(
+              "sri-meeting-save",
+              meeting,
+              now.digest,
+              notes,
+            );
+          } else {
+            await ipcRenderer.invoke(
+              "sri-meeting-research",
+              meeting,
+              what === "undecided" ? null : what === "research",
+            );
+          }
+        } catch (error) {
+          return went(false, reason(error));
+        }
+
+        void this.countMeetings();
+        return told === undefined
+          ? went(true, undefined)
+          : {state: "done", result: told};
+      }
+
+      // Anything else a person does in the library, as the page itself
+      // would ask for it.
+      case "act": {
+        const action = sriActionSchema.safeParse(request.args.action);
+        if (!action.success) {
+          return refused(
+            `"action" is not something the library does: ${action.error.issues
+              .slice(0, 3)
+              .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+              .join("; ")}`,
+          );
+        }
+
+        if (action.data.type === "agents") {
+          return refused("What agents may do is the person's own to say.");
+        }
+
+        this.notify("");
+        return went(await this.send(action.data));
+      }
+
+      default: {
+        return refused(
+          `This app does not know the request "${request.do}". It knows: calendar, post-meeting, delete-project, add-artifact, held, act.`,
+        );
+      }
+    }
+  }
+
+  // The agents signed in as the person, for the Agents page.
+  private async loadAgents(): Promise<void> {
+    const asked = await this.service("GET", "/auth/agents");
+    const read = z
+      .object({
+        agents: z.array(
+          z.object({
+            id: z.number(),
+            agent: z.string(),
+            created: z.number(),
+            last_used: z.number(),
+          }),
+        ),
+      })
+      .safeParse(asked.body);
+    if (asked.status === 200 && read.success) {
+      this.agentList = read.data.agents;
+      this.agentProblem = "";
+    } else {
+      this.agentList = undefined;
+      this.agentProblem =
+        asked.status === 404
+          ? "This overlay service does not let agents sign in yet."
+          : `Not known: ${this.refusal(asked)}.`;
+    }
+
+    if (this.page === "agents") {
+      this.render();
+    }
+  }
+
+  private async revokeAgent(id: string): Promise<void> {
+    const done = await this.service("POST", `/auth/agents/${id}/revoke`);
+    this.notify(
+      done.status === 200
+        ? "Signed out: that agent can do nothing as you any more."
+        : `Not signed out: ${this.refusal(done)}.`,
+      done.status !== 200,
+    );
+    await this.loadAgents();
+  }
+
+  // The person says what their agents may see and have done. Seeing
+  // switched off, the library's place on the service is left, which
+  // deletes it there, and so is every project that was kept there for
+  // agents alone; what is here stays.
+  private async setAgents(
+    which: "agents-see" | "agents-act",
+    on: boolean,
+  ): Promise<void> {
+    const before = this.library.agents;
+    const see = which === "agents-see" ? on : before.see;
+    const act = see && (which === "agents-act" ? on : before.act);
+    const me = this.library.people.find((one) => one.id === this.library.me);
+    if (see && (me?.zulipId === null || me === undefined)) {
+      this.notify(
+        "Open the organization in the Zulip tab once, so that the app knows which account is yours.",
+        true,
+      );
+      this.render();
+      return;
+    }
+
+    if (before.see && !see && me?.zulipId) {
+      if (before.space !== null) {
+        await this.service(
+          "PUT",
+          `/projects/${before.space}/members/${me.zulipId}`,
+          {role: null},
+        );
+        await this.shareStep({step: "end", id: before.space});
+        this.spaceMade = undefined;
+      }
+
+      // The projects stay where they are: every project is kept on the
+      // service, for the people in it, whatever agents may see.
+    }
+
+    await this.send(
+      {type: "agents", see, act},
+      see
+        ? before.see
+          ? act
+            ? "Your agents can now act through this app."
+            : "Your agents can no longer act through this app."
+          : `Your agents now see everything in your ${workspaceName}.`
+        : "Taken off the server again: your agents see only the projects you are in.",
+    );
+    void this.syncShared();
+  }
+
+  // The page is drawn afresh for what the others changed, but not under
+  // someone's typing: then it waits until the box is left.
+  private redrawWhenIdle(): void {
+    const active = document.activeElement;
+    const typing =
+      (active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active instanceof HTMLSelectElement) &&
+      this.main.contains(active) &&
+      active.dataset.draft === undefined;
+    if (typing || this.root.querySelector("dialog") !== null) {
+      this.redrawOwed = true;
+      return;
+    }
+
+    this.redrawOwed = false;
+    this.changed();
+  }
+
+  // Puts a project on the overlay service for the people in it: the
+  // service is told of it and of them, and everything of it is sent with
+  // the next bringing up to date. Says why it could not be (`problem`), and
+  // how many of its people have no Zulip account and so are not in it
+  // there.
+  private async putOnServer(
+    id: string,
+  ): Promise<{problem: string; without: number}> {
+    const project = this.library.projects.find((one) => one.id === id);
+    const me = this.library.people.find((one) => one.id === this.library.me);
+    if (!project) {
+      return {problem: "", without: 0};
+    }
+
+    if (me?.zulipId === null || me === undefined) {
+      return {
+        problem:
+          "open the organization in the Zulip tab once, so that the app knows which account is yours",
+        without: 0,
+      };
+    }
+
+    const made = await this.service("POST", "/projects", {id});
+    // 409: there already, perhaps from here and cut short; go on.
+    if (made.status !== 200 && made.status !== 409) {
+      return {problem: this.refusal(made), without: 0};
+    }
+
+    const others = project.members.flatMap((member) => {
+      const person = this.library.people.find(
+        (one) => one.id === member.personId,
+      );
+      return person && person.id !== me.id ? [{person, role: member.role}] : [];
+    });
+    for (const {person, role} of others) {
+      if (person.zulipId !== null) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.service("PUT", `/projects/${id}/members/${person.zulipId}`, {
+          role,
+        });
+      }
+    }
+
+    await this.shareStep({step: "begin", id});
+    return {
+      problem: "",
+      without: others.filter((one) => one.person.zulipId === null).length,
+    };
+  }
+
+  // The same, asked for by the person: of a project that is on this
+  // computer only because they were taken out of it there, or it was gone.
+  private async shareProject(id: string): Promise<void> {
+    const put = await this.putOnServer(id);
+    if (put.problem !== "") {
+      this.notify(`Not saved on Iliad's server: ${put.problem}.`, true);
+      return;
+    }
+
+    await this.syncShared();
+    // Drawn afresh whatever the bringing up to date found: its page has to
+    // say where the project is now.
+    this.redrawOwed = false;
+    this.changed();
+    const there =
+      this.library.projects.find((one) => one.id === id)?.shared === true;
+    this.notify(
+      there
+        ? `Saved on Iliad's server for the people in it.${
+            put.without > 0
+              ? ` ${plural(put.without, "person", "people")} without a Zulip account ${
+                  put.without === 1 ? "is" : "are"
+                } not in it there.`
+              : ""
+          }`
+        : "Not saved on Iliad's server: a project of this name is there, and you are not in it. Ask one of its owners to put you in.",
+      !there,
+    );
+  }
+
+  // Who is in a shared project is the service's to say: an owner puts
+  // someone in, changes what they are, or takes them out (`role` null),
+  // and anyone takes themselves out. True if the service did it.
+  private async shareMember(
+    projectId: string,
+    personId: string,
+    role: "owner" | "member" | null,
+  ): Promise<boolean> {
+    const person = this.library.people.find((one) => one.id === personId);
+    if (person?.zulipId === null || person === undefined) {
+      this.notify(
+        "Only someone with a Zulip account can be in a shared project: choose one of the names offered.",
+        true,
+      );
+      return false;
+    }
+
+    const done = await this.service(
+      "PUT",
+      `/projects/${projectId}/members/${person.zulipId}`,
+      {role},
+    );
+    if (done.status !== 200) {
+      this.notify(`Not changed: ${this.refusal(done)}.`, true);
+    }
+
+    await this.syncShared();
+    this.redrawOwed = false;
+    this.changed();
+    // Whoever was put in or taken out is put in the project's Zulip
+    // channel or taken out of it.
+    void this.syncChannelPeople();
+    return done.status === 200;
+  }
+
+  // A project is deleted here. From a shared one the person first takes
+  // themselves out, so that it does not come back; the others keep it.
+  private async deleteProject(id: string): Promise<void> {
+    const project = this.library.projects.find((one) => one.id === id);
+    if (project?.shared && this.library.me !== null) {
+      if (!(await this.shareMember(id, this.library.me, null))) {
+        return;
+      }
+
+      await this.shareStep({step: "end", id});
+    }
+
+    this.page = "projects";
+    await this.send({type: "delete-project", id}, "Project deleted.");
+  }
+
+  // `form` is the one-line form the change was typed into: once the change
+  // is made, what was typed has been used, and its box starts empty again.
+  private async send(
+    action: SriAction,
+    message = "",
+    form?: HTMLFormElement,
+  ): Promise<boolean> {
     return this.run(async () => {
       await this.apply(action);
+      this.used(form);
       this.changed();
       this.notify(message);
     });
+  }
+
+  // A change made in a box of the page that is not drawn afresh for it,
+  // because that would take the caret out of the box clicked into next.
+  // True if it was made.
+  private async quietly(action: SriAction): Promise<boolean> {
+    return this.run(async () => {
+      await this.apply(action);
+      this.hooks.onChange();
+      this.notify("Saved.");
+    });
+  }
+
+  // The page may have been drawn afresh since the form was sent, so the box
+  // is emptied wherever it stands now.
+  private used(form: HTMLFormElement | undefined): void {
+    const name =
+      form?.querySelector<HTMLElement>("[data-draft]")?.dataset.draft;
+    if (name === undefined) {
+      return;
+    }
+
+    this.drafts.delete(name);
+    for (const box of this.main.querySelectorAll<HTMLInputElement>(
+      "input[data-draft]",
+    )) {
+      if (box.dataset.draft === name) {
+        box.value = "";
+      }
+    }
   }
 
   private changed(): void {
@@ -719,7 +2001,8 @@ export class SriWorkspace {
       if (fold) {
         this.toggleFold(fold);
       } else if (go) {
-        const page = pages.find(([name]) => name === go.dataset.go)?.[0];
+        const asked = go.dataset.go === "events" ? "meetings" : go.dataset.go;
+        const page = pages.find(([name]) => name === asked)?.[0];
         this.navigate(page ?? "home");
       } else if (act) {
         this.act(act);
@@ -739,6 +2022,14 @@ export class SriWorkspace {
     root.addEventListener("change", (event) => {
       const {target} = event;
       if (
+        target instanceof HTMLTextAreaElement &&
+        target.dataset.change === "plan-item"
+      ) {
+        this.changePlanItem(target);
+        return;
+      }
+
+      if (
         !(target instanceof HTMLInputElement) &&
         !(target instanceof HTMLSelectElement)
       ) {
@@ -746,17 +2037,88 @@ export class SriWorkspace {
       }
 
       const {change, id} = target.dataset;
-      if (change === "skin" && target instanceof HTMLInputElement) {
-        this.setSkin(target.checked);
-      } else if (change === "step" && target instanceof HTMLInputElement) {
-        const done = target.checked;
-        void this.saveProject(this.projectId, (project) => ({
-          tasks: project.tasks.map((task) =>
-            task.id === id ? {...task, done} : task,
-          ),
-        }));
+      if (
+        (change === "agents-see" || change === "agents-act") &&
+        target instanceof HTMLInputElement
+      ) {
+        void this.setAgents(change, target.checked);
+      } else if (
+        id !== undefined &&
+        (change === "step" || change === "step-owner")
+      ) {
+        const project = this.library.projects.find((one) =>
+          one.tasks.some((task) => task.id === id),
+        );
+        if (project) {
+          const {checked, value} = target as HTMLInputElement;
+          void this.flushNotes().then(async () =>
+            this.send({
+              type: "set-task",
+              projectId: project.id,
+              id,
+              ...(change === "step"
+                ? {done: checked}
+                : {ownerId: value === "" ? null : value}),
+            }),
+          );
+        }
+      } else if (change === "plan-attach" && target.value !== "") {
+        void this.send({
+          type: "plan-reading",
+          id: this.planId ?? "",
+          paperId: target.value,
+        });
       } else if (id !== undefined && change?.startsWith("paper-")) {
         void this.changePaper(id, change, target);
+      } else if (change === "plan-add-question" && target.value !== "") {
+        void this.send({
+          type: "plan-question",
+          id: this.planId ?? "",
+          questionId: target.value,
+          on: true,
+        });
+      } else if (id !== undefined && change === "plan-owner") {
+        // Drawn afresh: whoever owns a goal is in the meeting.
+        void this.send({
+          type: "plan-item",
+          id: this.planId ?? "",
+          questionId: id,
+          ownerId: target.value === "" ? null : target.value,
+        });
+      } else if (id !== undefined && change === "plan-role") {
+        void this.quietly({
+          type: "plan-role",
+          id: this.planId ?? "",
+          personId: id,
+          role: target.value.trim().slice(0, 40),
+        });
+      } else if (
+        id !== undefined &&
+        change === "member-role" &&
+        this.project()?.shared
+      ) {
+        void this.shareMember(
+          this.projectId ?? "",
+          id,
+          target.value === "owner" ? "owner" : "member",
+        );
+      } else if (id !== undefined && change === "member-role") {
+        void this.quietly({
+          type: "member-role",
+          id: this.projectId ?? "",
+          personId: id,
+          role: target.value === "owner" ? "owner" : "member",
+        });
+      } else if (id !== undefined && change === "member-google") {
+        // An address, or nothing to take the link away.
+        const google = target.value.trim();
+        const valid = google === "" || z.email().safeParse(google).success;
+        target.setAttribute("aria-invalid", String(!valid));
+        if (valid) {
+          void this.quietly({type: "link-google", personId: id, google});
+        } else {
+          this.notify("That is not an address of a Google account.", true);
+        }
       }
     });
     root.addEventListener("input", (event) => {
@@ -778,6 +2140,17 @@ export class SriWorkspace {
         // Only the notes and the answer boxes are kept as they are typed.
       } else if (target.dataset.notes !== undefined) {
         this.typedNotes(target.dataset.notes, target.value);
+      }
+    });
+    root.addEventListener("focusout", () => {
+      // What the others changed in a shared project while a box was being
+      // typed into is shown once the box is left.
+      if (this.redrawOwed) {
+        setTimeout(() => {
+          if (this.redrawOwed) {
+            this.redrawWhenIdle();
+          }
+        }, 300);
       }
     });
     root.addEventListener("focusout", (event) => {
@@ -1017,7 +2390,6 @@ export class SriWorkspace {
 
   private setSkin(on: boolean): void {
     document.body.classList.toggle("sri-console", on);
-    this.root.querySelector<HTMLInputElement>(".sri-skin-box")!.checked = on;
     try {
       localStorage.setItem("sri-console", on ? "1" : "0");
     } catch {
@@ -1041,6 +2413,7 @@ export class SriWorkspace {
       page: this.page,
       projectId: this.projectId,
       questionId: this.questionId,
+      planId: this.planId,
       meetingId: this.meetingId,
       eventId: this.eventId,
       reader: this.reader,
@@ -1052,8 +2425,11 @@ export class SriWorkspace {
 
   // Reads the meetings, first doing what was asked (see SriMeetingsStep).
   private async openMeetings(first: SriMeetingsStep = "list"): Promise<void> {
+    // Google is also signed in to from a planned meeting's page.
     const listed = (): boolean =>
-      this.page === "meetings" || this.page === "meeting";
+      this.page === "meetings" ||
+      this.page === "meeting" ||
+      this.page === "plan";
     if (first !== "list") {
       this.meetingBusy = first;
       if (listed()) {
@@ -1069,6 +2445,15 @@ export class SriWorkspace {
 
     if (first !== "list") {
       this.meetingBusy = "";
+    }
+
+    if (this.meetings.state === "ready") {
+      this.googleClient = this.meetings.setup.client;
+      // Away from the Meetings page there is nowhere else to say why a
+      // sign-in did not work.
+      if (this.page === "plan" && this.meetings.problem !== "") {
+        this.notify(this.meetings.problem, true);
+      }
     }
 
     if (listed() && !this.typingNotes()) {
@@ -1944,16 +3329,19 @@ export class SriWorkspace {
 
     // The overview says how many meetings wait, or that they are to be set
     // up; draw it with what is new.
+    // A planned meeting's page says whether Google is signed in to, too.
     if (
-      this.page === "home" &&
+      (this.page === "home" || this.page === "plan") &&
       (this.waiting !== before[0] || this.meetingsSetUp !== before[1])
     ) {
       this.render();
     }
   }
 
-  private navigate(page: Page, id?: string): void {
+  private navigate(to: Page, id?: string): void {
     this.leave();
+    // Events are on the page of the meetings.
+    const page = to === "events" ? "meetings" : to;
     if (page === "meetings") {
       void this.openMeetings();
     } else if (page === "meeting" && id !== undefined) {
@@ -1967,11 +3355,24 @@ export class SriWorkspace {
       this.opened = this.loadNotes(id);
     }
 
+    if (page === "agents") {
+      void this.loadAgents();
+    }
+
     if (page === "project" && id !== undefined) {
       this.projectId = id;
       void this.run(async () => this.apply({type: "visit-project", id}));
     } else if (page === "question") {
       this.questionId = id;
+    } else if (page === "plan") {
+      this.planId = id;
+      this.planPeopleOpen = false;
+      // Whether Google is signed in to is asked afresh for its page, and
+      // who is in the project's Zulip channel.
+      void this.openMeetings();
+      if (id !== undefined) {
+        void this.loadChannelMembers(id);
+      }
     } else if (page === "event") {
       this.eventId = id;
     }
@@ -1991,6 +3392,7 @@ export class SriWorkspace {
     this.page = place?.page ?? "home";
     this.projectId = place?.projectId ?? this.projectId;
     this.questionId = place?.questionId;
+    this.planId = place?.planId;
     this.meetingId = place?.meetingId ?? this.meetingId;
     this.eventId = place?.eventId ?? this.eventId;
     this.reader = place?.reader;
@@ -2037,7 +3439,7 @@ export class SriWorkspace {
 
     switch (form.dataset.form) {
       case "ask": {
-        void this.ask(text);
+        void this.ask(text, form);
         break;
       }
 
@@ -2046,15 +3448,100 @@ export class SriWorkspace {
         break;
       }
 
+      // A next step: of the project named on the form, and where the form
+      // stands on a planned meeting's page, come out of that meeting.
       case "add-step": {
-        void this.saveProject(this.projectId, (project) => ({
-          tasks: [
-            ...project.tasks,
-            {id: crypto.randomUUID(), text, done: false},
-          ],
-        })).then(() => {
-          this.main.querySelector<HTMLElement>(".sri-step-input")?.focus();
-        });
+        const projectId = form.dataset.project ?? this.projectId ?? "";
+        const owner = field(data, "owner");
+        const again = form.dataset.plan
+          ? ".sri-plan-todos .sri-step-input"
+          : ".sri-step-input";
+        void this.flushNotes()
+          .then(async () =>
+            this.send(
+              {
+                type: "add-task",
+                projectId,
+                text,
+                ownerId: owner === "" ? null : owner,
+                planId: form.dataset.plan ?? null,
+              },
+              "",
+              form,
+            ),
+          )
+          .then(() => {
+            this.main.querySelector<HTMLElement>(again)?.focus();
+          });
+        break;
+      }
+
+      case "add-member": {
+        if (this.project()?.shared) {
+          // The person the library knows under that name; the service is
+          // asked to put their Zulip account in the project.
+          void this.shareMember(
+            this.projectId ?? "",
+            personNamed(this.library, text)?.id ?? "",
+            "member",
+          ).then((added) => {
+            if (added) {
+              this.used(form);
+              this.changed();
+            }
+
+            this.main.querySelector<HTMLElement>(".sri-member-input")?.focus();
+          });
+        } else if (this.projectId !== undefined) {
+          void this.send(
+            {type: "add-member", id: this.projectId, name: text},
+            "",
+            form,
+          ).then(() => {
+            this.main.querySelector<HTMLElement>(".sri-member-input")?.focus();
+          });
+        }
+
+        break;
+      }
+
+      case "plan-person": {
+        if (this.planId !== undefined) {
+          // An address is a guest of this meeting; anything else a name.
+          void this.send(
+            z.email().safeParse(text).success
+              ? {type: "plan-guest", id: this.planId, email: text, on: true}
+              : {type: "plan-person", id: this.planId, name: text},
+            "",
+            form,
+          ).then(() => {
+            this.main
+              .querySelector<HTMLElement>(".sri-plan-person-input")
+              ?.focus();
+          });
+        }
+
+        break;
+      }
+
+      case "add-person": {
+        const question = this.library.questions.find(
+          (item) => item.id === this.questionId,
+        );
+        if (question) {
+          void this.send(
+            {
+              type: "question-people",
+              id: question.id,
+              people: [...question.people, text],
+            },
+            "",
+            form,
+          ).then(() => {
+            this.main.querySelector<HTMLElement>(".sri-person-input")?.focus();
+          });
+        }
+
         break;
       }
 
@@ -2065,18 +3552,46 @@ export class SriWorkspace {
   }
 
   // Asked from the Questions panel, a project page, or the command line.
-  private async ask(text: string): Promise<void> {
-    const projectId = this.page === "project" ? (this.projectId ?? null) : null;
+  // On a project's page the question is that project's, and so it is when
+  // the list of questions is narrowed to one project.
+  private async ask(text: string, form?: HTMLFormElement): Promise<void> {
+    const projectId =
+      this.page === "project"
+        ? (this.projectId ?? null)
+        : this.page === "questions"
+          ? (soleProject(this.view())?.id ?? null)
+          : null;
     if (this.page !== "project") {
       this.page = "questions";
       this.showNewQuestions();
     }
 
     await this.send(
-      {type: "ask", text, detail: "", projectId, askedBy: "", threads: []},
+      {
+        type: "ask",
+        text,
+        detail: "",
+        projectId,
+        askedBy: "",
+        threads: [],
+        askedOn: null,
+      },
       "Question added.",
+      form,
     );
     this.main.querySelector<HTMLElement>(".sri-ask-input")?.focus();
+  }
+
+  // Chooses `id` among what a list is narrowed to, or lets it go if it was
+  // chosen; "" lets everything go.
+  private choose(chosen: Set<string>, id: string): void {
+    if (id === "") {
+      chosen.clear();
+    } else if (!chosen.delete(id)) {
+      chosen.add(id);
+    }
+
+    this.render();
   }
 
   // A question just added is neither sent nor answered: list those that
@@ -2125,6 +3640,44 @@ export class SriWorkspace {
     return text;
   }
 
+  // The notes box holds the notes as they were when it was opened, with
+  // what was typed since. When someone else (another person in a shared
+  // project, or an agent working for one) changed the notes meanwhile, the
+  // library has their change and the box does not, and saving the box as
+  // it stands would take their change out again. So their change is
+  // brought into the box around what was typed, line by line, and into the
+  // typed notes still waiting to be saved; the caret stays in its text.
+  private reconcileNotes(): void {
+    const seen = this.notesSeen;
+    const kept = this.library.projects.find((one) => one.id === seen?.id);
+    if (!seen || !kept || kept.notes === seen.text) {
+      return;
+    }
+
+    this.notesSeen = {id: seen.id, text: kept.notes};
+    const box = [
+      ...this.main.querySelectorAll<HTMLTextAreaElement>("[data-notes]"),
+    ].find((one) => one.dataset.notes === seen.id);
+    const typed = this.notes?.id === seen.id ? this.notes : undefined;
+    const held = box?.value ?? typed?.text;
+    if (held === undefined) {
+      return;
+    }
+
+    const merged = mergeText(seen.text, held, kept.notes);
+    if (typed) {
+      typed.text = merged;
+    }
+
+    if (box && box.value !== merged) {
+      const caret = caretAfter(held, box.selectionStart, merged);
+      box.value = merged;
+      if (document.activeElement === box) {
+        box.setSelectionRange(caret, caret);
+      }
+    }
+  }
+
   // Saves a project with `change` applied. The change is worked out when
   // its turn comes, from the library as it is then, and carries any notes
   // still waiting to be sent, so quick edits never undo one another.
@@ -2132,6 +3685,7 @@ export class SriWorkspace {
     id: string | undefined,
     change: (project: SriProject) => Partial<SriProject>,
     redraw = true,
+    form?: HTMLFormElement,
   ): Promise<boolean> {
     return this.run(async () => {
       const project = this.library.projects.find((item) => item.id === id);
@@ -2139,9 +3693,11 @@ export class SriWorkspace {
         return;
       }
 
+      this.reconcileNotes();
+      const typed = this.takeNotes(project.id);
       const next = {
         ...project,
-        notes: this.takeNotes(project.id) ?? project.notes,
+        notes: typed ?? project.notes,
         ...change(project),
       };
       await this.apply({
@@ -2152,6 +3708,12 @@ export class SriWorkspace {
         notes: next.notes,
         tasks: next.tasks,
       });
+      if (typed !== undefined && this.notesSeen?.id === next.id) {
+        // The library now holds what the box held when this was typed.
+        this.notesSeen = {id: next.id, text: next.notes};
+      }
+
+      this.used(form);
       if (redraw) {
         this.changed();
       }
@@ -2208,6 +3770,50 @@ export class SriWorkspace {
       : undefined;
   }
 
+  // What stands in the page's one-line boxes is remembered before the page
+  // is drawn afresh and put back after, wherever the same box is shown
+  // again; the box being typed into also gets the caret back where it was.
+  private keepDrafts():
+    {draft: string; start: number | null; end: number | null} | undefined {
+    for (const box of this.main.querySelectorAll<HTMLInputElement>(
+      "input[data-draft]",
+    )) {
+      const name = box.dataset.draft ?? "";
+      if (box.value === "") {
+        this.drafts.delete(name);
+      } else {
+        this.drafts.set(name, box.value);
+      }
+    }
+
+    const active = document.activeElement;
+    return active instanceof HTMLInputElement &&
+      active.dataset.draft !== undefined &&
+      this.main.contains(active)
+      ? {
+          draft: active.dataset.draft,
+          start: active.selectionStart,
+          end: active.selectionEnd,
+        }
+      : undefined;
+  }
+
+  private putDrafts(
+    typing:
+      {draft: string; start: number | null; end: number | null} | undefined,
+  ): void {
+    for (const box of this.main.querySelectorAll<HTMLInputElement>(
+      "input[data-draft]",
+    )) {
+      const name = box.dataset.draft ?? "";
+      box.value = this.drafts.get(name) ?? "";
+      if (typing?.draft === name) {
+        box.focus();
+        box.setSelectionRange(typing.start, typing.end);
+      }
+    }
+  }
+
   private putSearch(
     caret: {start: number | null; end: number | null} | undefined,
   ): void {
@@ -2222,14 +3828,32 @@ export class SriWorkspace {
   }
 
   private render(): void {
+    // Nobody is signed in to Zulip: nothing of anyone's library is shown.
+    this.root.toggleAttribute("data-signed-out", this.account === null);
+    if (this.account === null) {
+      this.nav.innerHTML = "";
+      this.main.innerHTML = html`<div class="sri-head">
+          <h1 class="sri-title">Signed out</h1>
+        </div>
+        <p class="sri-empty sri-signed-out">
+          Nobody is signed in to Zulip. ${workspaceName} shows the questions,
+          projects and meetings of whoever is signed in there: sign in on the
+          Zulip side, and yours are here again.
+        </p>`.html;
+      this.root.dataset.page = "signed-out";
+      return;
+    }
+
     if (this.page === "project" && !this.project()) {
       this.page = "projects";
     }
 
     const view = this.view();
     const searching = this.searchCaret();
+    const typing = this.keepDrafts();
     this.main.innerHTML = panels[this.page](view).html;
     this.putSearch(searching);
+    this.putDrafts(typing);
     const summary = this.main.querySelector<HTMLElement>("[data-summary]");
     if (summary && this.summaryTyped?.id !== summary.dataset.summary) {
       this.summaryShown = summaryMarkdown(summary);
@@ -2245,10 +3869,17 @@ export class SriWorkspace {
       "[data-notes]",
     )) {
       const typed = this.notes;
-      box.value =
-        typed && typed.id === box.dataset.notes
-          ? typed.text
-          : (this.project()?.notes ?? "");
+      const id = box.dataset.notes!;
+      const kept = this.project()?.notes ?? "";
+      if (typed && typed.id === id) {
+        box.value = typed.text;
+        if (this.notesSeen?.id !== id) {
+          this.notesSeen = {id, text: kept};
+        }
+      } else {
+        box.value = kept;
+        this.notesSeen = {id, text: kept};
+      }
     }
 
     for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(
@@ -2257,6 +3888,15 @@ export class SriWorkspace {
       box.value =
         this.library.papers.find((item) => item.id === box.dataset.description)
           ?.description ?? "";
+    }
+
+    const plan = this.library.plans.find((item) => item.id === this.planId);
+    for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(
+      '[data-change="plan-item"]',
+    )) {
+      const item = plan?.items.find((one) => one.questionId === box.dataset.id);
+      const name = planFields.find((one) => one === box.dataset.field);
+      box.value = item && name ? item[name] : "";
     }
 
     for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(
@@ -2268,6 +3908,11 @@ export class SriWorkspace {
     }
 
     this.renderNav();
+    // Where the library is kept, which a shared project changes.
+    this.root.querySelector(".sri-local")!.textContent =
+      this.library.projects.some((one) => one.shared)
+        ? "Kept on this computer; projects also on Iliad's server"
+        : "Kept on this computer only";
     this.root.querySelector(".sri-drop-overlay")!.textContent =
       `Drop files to add them to ${
         this.page === "project" ? "this project" : "My artifacts"
@@ -2280,10 +3925,12 @@ export class SriWorkspace {
     const owners: Partial<Record<Page, string>> = {
       project: "projects",
       question: "questions",
+      plan: "meetings",
       artifact: "papers",
       reading: "papers",
       meeting: "meetings",
-      event: "events",
+      event: "meetings",
+      events: "meetings",
     };
     const current = owners[this.page] ?? this.page;
     const {projects, questions, events} = this.library;
@@ -2295,6 +3942,7 @@ export class SriWorkspace {
       questions: questions.length,
       meetings: this.waiting ?? "",
       events: upcomingEvents(events, toDay(new Date())).length,
+      agents: this.agentList?.length ?? "",
     };
     const focused =
       document.activeElement instanceof HTMLElement &&
@@ -2321,21 +3969,51 @@ export class SriWorkspace {
     }
   }
 
+  // Every name to offer when one is typed: those the library has, and who
+  // was in the meetings kept on this computer.
+  private knownPeople(): string[] {
+    return [
+      ...new Set([
+        ...knownPeople(this.library),
+        ...(this.meetings?.state === "ready"
+          ? this.meetings.meetings.flatMap((meeting) => meeting.participants)
+          : []),
+      ]),
+    ].toSorted((a, b) => a.localeCompare(b));
+  }
+
   private view(): View {
     const typed = this.summaryTyped;
     return {
       library: this.library,
       projectId: this.projectId,
       filter: this.filter,
+      inProjects: this.inProjects,
+      ofPeople: this.ofPeople,
+      people: this.knownPeople(),
       verdict: this.verdict,
       expanded: this.expanded,
       questionId: this.questionId,
+      planId: this.planId,
+      planBusy: this.planBusy,
+      planPeopleOpen: this.planPeopleOpen,
+      channelColors: this.channelColors,
+      otherLibraries: this.otherLibraries,
+      channelMembers: this.channelMembers,
+      shareState: this.shareState,
+      shareable: this.shareable,
+      agents: {
+        list: this.agentList,
+        problem: this.agentProblem,
+        log: this.agentLog,
+      },
       reader: this.reader,
       editingNotes: this.editingNotes,
       eventId: this.eventId,
       editingText: this.editingText,
       waiting: this.waiting,
       meetingsSetUp: this.meetingsSetUp,
+      googleClient: this.googleClient,
       meetings: this.meetings,
       meetingFilter: this.meetingFilter,
       meetingQuery: this.meetingQuery,
@@ -2474,6 +4152,7 @@ export class SriWorkspace {
               type: "create-project",
               title: typed.slice(0, 240),
               description: "",
+              channel: "",
             }).then((created) => {
               if (created) {
                 this.navigate("project", this.library.projects.at(-1)?.id);
@@ -2587,11 +4266,27 @@ export class SriWorkspace {
       )}`;
   }
 
-  private projectDialog(project?: SriProject): void {
+  // `from` is a Zulip channel the project is being made of: its name,
+  // description and link fill the dialog, and its people who are known
+  // here are put in the project once it is made.
+  private projectDialog(project?: SriProject, from?: SriProjectDraft): void {
     this.showDialog({
-      title: project ? "Edit project" : "New project",
+      title: project
+        ? "Edit project"
+        : from
+          ? "Project from a Zulip channel"
+          : "New project",
       submit: project ? "Save" : "Create",
       body: html`
+        ${
+          from
+            ? html`<p class="sri-draft-note" role="status">
+                From the channel ${threadLabel(from.channel)}. Nothing is made
+                until you choose Create. The project is linked to the channel,
+                and the people in the channel are put in the project.
+              </p>`
+            : none
+        }
         <label class="sri-field"
           >Name
           <input
@@ -2610,14 +4305,38 @@ export class SriWorkspace {
             rows="3"
           ></textarea>
         </label>
+        <label class="sri-field"
+          >Its Zulip channel, where it is discussed: a link to it
+          <input
+            class="sri-input"
+            name="channel"
+            maxlength="2000"
+            placeholder="https://…zulipchat.com/#narrow/channel/…"
+        /></label>
+        ${
+          project || from
+            ? none
+            : html`<label class="sri-check">
+                <input type="checkbox" name="makeChannel" />
+                Or make a private Zulip channel for it, named after the project
+              </label>`
+        }
       `,
       values: {
-        title: project?.title ?? "",
-        description: project?.description ?? "",
+        title: project?.title ?? from?.title ?? "",
+        description: project?.description ?? from?.description ?? "",
+        channel: project?.channel ?? from?.channel ?? "",
       },
       onSubmit: async (data) => {
         const title = field(data, "title");
         const description = field(data, "description");
+        const channel = field(data, "channel");
+        if (channel !== "" && parseThreads(channel).length !== 1) {
+          throw new Error(
+            "The Zulip channel must be one link starting https://",
+          );
+        }
+
         if (project) {
           // By now any earlier change to this project has been applied.
           const current =
@@ -2630,11 +4349,37 @@ export class SriWorkspace {
             description,
             notes: this.takeNotes(project.id) ?? current.notes,
             tasks: current.tasks,
+            channel,
           });
         } else {
-          await this.apply({type: "create-project", title, description});
+          await this.apply({
+            type: "create-project",
+            title,
+            description,
+            channel,
+          });
           this.projectId = this.library.projects.at(-1)!.id;
           this.page = "project";
+          // Whoever is in the channel and known here is in the project.
+          const inChannel = new Set(from?.members);
+          for (const person of this.library.people) {
+            if (person.zulipId !== null && inChannel.has(person.zulipId)) {
+              // eslint-disable-next-line no-await-in-loop
+              await this.apply({
+                type: "add-member",
+                id: this.projectId,
+                name: person.name,
+              });
+            }
+          }
+
+          if (channel === "" && data.get("makeChannel") !== null) {
+            const made = this.projectId;
+            // After the dialog has closed and the project's page is drawn.
+            setTimeout(() => {
+              void this.createChannel(made);
+            }, 0);
+          }
         }
       },
     });
@@ -2767,6 +4512,837 @@ export class SriWorkspace {
     );
   }
 
+  // ------------------------------------------------------ planned meetings
+
+  private async planMeeting(
+    projectId: string,
+    questionId: string | null,
+    title?: string,
+  ): Promise<void> {
+    const made = await this.send({
+      type: "plan-meeting",
+      projectId,
+      questionId,
+      ...(title !== undefined && {title}),
+    });
+    const plan = this.library.plans.at(-1);
+    if (made && plan) {
+      this.navigate("plan", plan.id);
+      this.notify(
+        "Meeting planned. Say what it is to reach, who owns that, and when it is.",
+      );
+    }
+  }
+
+  // Everyone in the project's Zulip channel who is not in the meeting yet
+  // is put in it.
+  private async addChannelPeople(): Promise<void> {
+    const plan = this.library.plans.find((one) => one.id === this.planId);
+    if (!plan || !this.channelMembers) {
+      return;
+    }
+
+    const inIt = new Set(
+      planPeople(this.library, plan).map((one) => one.person.id),
+    );
+    const names = this.library.people
+      .filter(
+        (one) =>
+          one.zulipId !== null &&
+          this.channelMembers?.has(one.zulipId) === true &&
+          !inIt.has(one.id),
+      )
+      .map((one) => one.name);
+    await this.run(async () => {
+      for (const name of names) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.apply({type: "plan-person", id: plan.id, name});
+      }
+
+      this.changed();
+      this.notify(`${plural(names.length, "person", "people")} added.`);
+    });
+  }
+
+  // Puts a planned meeting in Google Calendar or brings its event up to
+  // date, or cancels the event. True if Google did it.
+  private async planEvent(
+    id: string,
+    what: "send" | "cancel",
+  ): Promise<boolean> {
+    if (this.planBusy) {
+      return false;
+    }
+
+    this.planBusy = true;
+    this.render();
+    const done = await this.run(async () => {
+      this.library = await ipcRenderer.invoke("sri-plan-event", id, what);
+    });
+    this.planBusy = false;
+    this.changed();
+    if (done) {
+      this.notify(
+        what === "send"
+          ? "In Google Calendar. Google tells those invited."
+          : "The calendar event is cancelled. Google tells those who were invited.",
+      );
+    }
+
+    return done;
+  }
+
+  // A meeting that is in the calendar is taken out of it before it is
+  // deleted; if Google cannot be asked, it stays.
+  private async deletePlan(id: string): Promise<void> {
+    const plan = this.library.plans.find((item) => item.id === id);
+    if (plan?.event && !(await this.planEvent(id, "cancel"))) {
+      return;
+    }
+
+    this.restore(this.trail.pop());
+    await this.send({type: "delete-plan", id}, "Meeting deleted.");
+  }
+
+  // A box of a planned meeting was typed into and left: what it says is
+  // kept, and the page is left as it is.
+  private changePlanItem(box: HTMLTextAreaElement): void {
+    const name = planFields.find((one) => one === box.dataset.field);
+    const {id} = box.dataset;
+    if (name !== undefined && id !== undefined && this.planId !== undefined) {
+      void this.quietly({
+        type: "plan-item",
+        id: this.planId,
+        questionId: id,
+        [name]: box.value,
+      });
+    }
+  }
+
+  // The time zones a meeting's time may be said in: this computer's first,
+  // then those the project's meetings use, then a few that people here are
+  // in; any other can be typed.
+  private zoneChoices(projectId: string): Array<[string, string]> {
+    const here = localZone();
+    const common: Array<[string, string]> = [
+      ["America/Los_Angeles", "Bay Area"],
+      ["America/New_York", "US East"],
+      ["Europe/London", "UK"],
+      ["Europe/Berlin", "Central Europe"],
+    ];
+    const used = this.library.plans
+      .filter((one) => one.projectId === projectId && one.zone !== "")
+      .map((one) => one.zone);
+    const label = (zone: string): string => {
+      const known = common.find(([name]) => name === zone)?.[1];
+      return [
+        known ?? zonePlace(zone),
+        zone === here ? "yours" : "",
+        used.includes(zone) ? "used in this project" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    };
+
+    return [...new Set([here, ...used, ...common.map(([name]) => name)])].map(
+      (zone) => [zone, `${label(zone)} (${zone})`],
+    );
+  }
+
+  // A new meeting, which needs its project said (or made, where there is
+  // none or a new one is wanted), or a planned one's name, time and zone.
+  private planDialog(plan?: SriPlan): void {
+    const {projects} = this.library;
+    const dialog = this.showDialog({
+      title: plan ? "Edit meeting" : "New meeting",
+      submit: plan ? "Save" : "Plan",
+      body: html`
+        <label class="sri-field"
+          >Name
+          <input
+            class="sri-input"
+            name="title"
+            maxlength="240"
+            placeholder="${plan ? "" : "Meeting"}"
+            ${plan ? html`required` : none}
+        /></label>
+        ${
+          plan
+            ? html`<div class="sri-field-pair">
+                  <label class="sri-field"
+                    >Day
+                    <input
+                      class="sri-input"
+                      name="date"
+                      type="date"
+                      max="9999-12-31"
+                  /></label>
+                  <label class="sri-field"
+                    >Starts at <input class="sri-input" name="time" type="time"
+                  /></label>
+                </div>
+                <div class="sri-field-pair">
+                  <label class="sri-field"
+                    >Time zone of that time
+                    <input
+                      class="sri-input"
+                      name="zone"
+                      list="sri-zones"
+                      maxlength="60"
+                      required
+                    />
+                    <datalist id="sri-zones">
+                      ${join(
+                        this.zoneChoices(plan.projectId).map(
+                          ([zone, label]) =>
+                            html`<option value="${zone}">${label}</option>`,
+                        ),
+                      )}
+                    </datalist>
+                  </label>
+                  <label class="sri-field"
+                    >Minutes
+                    <input
+                      class="sri-input"
+                      name="minutes"
+                      type="number"
+                      min="5"
+                      max="1440"
+                      step="5"
+                      required
+                  /></label>
+                </div>`
+            : html`<label class="sri-field"
+                  >Project
+                  <select class="sri-select" name="projectId">
+                    ${join(
+                      projects.map(
+                        (project) =>
+                          html`<option value="${project.id}">
+                            ${project.title}
+                          </option>`,
+                      ),
+                    )}
+                    <option value="">A new project…</option>
+                  </select>
+                </label>
+                <label class="sri-field" data-new-project>
+                  ${
+                    projects.length === 0
+                      ? "A meeting lives in a project, and there is none yet. Name of the project to make for it"
+                      : "Name of the new project"
+                  }
+                  <input class="sri-input" name="project" maxlength="240"
+                /></label>`
+        }
+      `,
+      values: plan
+        ? {
+            title: plan.title,
+            date: plan.date ?? "",
+            time: plan.time ?? "",
+            // The zone it has, or this computer's for one that has none.
+            zone: plan.zone === "" ? localZone() : plan.zone,
+            minutes: String(plan.minutes),
+          }
+        : {
+            title: "",
+            // The project last looked at, if it is still there.
+            projectId: (this.project() ?? projects[0])?.id ?? "",
+            project: "",
+          },
+      onSubmit: async (data) => {
+        const title = field(data, "title");
+        if (!plan) {
+          let projectId = field(data, "projectId");
+          if (projectId === "") {
+            const name = field(data, "project");
+            if (name === "") {
+              throw new Error("Name the project the meeting is to live in.");
+            }
+
+            await this.apply({
+              type: "create-project",
+              title: name,
+              description: "",
+              channel: "",
+            });
+            projectId = this.library.projects.at(-1)!.id;
+          }
+
+          await this.apply({
+            type: "plan-meeting",
+            projectId,
+            questionId: null,
+            ...(title !== "" && {title}),
+          });
+          this.leave();
+          this.planId = this.library.plans.at(-1)?.id;
+          this.page = "plan";
+          if (this.planId !== undefined) {
+            void this.loadChannelMembers(this.planId);
+          }
+
+          return;
+        }
+
+        const date = dayField(data, "date");
+        const time = field(data, "time");
+        const zone = field(data, "zone");
+        if (date === null && time !== "") {
+          throw new Error("Say the day as well as the time.");
+        }
+
+        if (!isZone(zone)) {
+          throw new Error(
+            "That is not a time zone this computer knows. Choose one of those offered, or type one like Europe/Amsterdam.",
+          );
+        }
+
+        await this.apply({
+          type: "save-plan",
+          id: plan.id,
+          title,
+          date,
+          time: /^\d{2}:\d{2}$/v.test(time) ? time : null,
+          minutes: Number(field(data, "minutes")),
+          zone,
+        });
+      },
+    });
+    // The name of a new project is asked for only when one is to be made.
+    const chosen =
+      dialog.querySelector<HTMLSelectElement>('[name="projectId"]');
+    const fresh = dialog.querySelector<HTMLElement>("[data-new-project]");
+    const show = (): void => {
+      if (chosen && fresh) {
+        fresh.hidden = chosen.value !== "";
+      }
+    };
+
+    chosen?.addEventListener("change", show);
+    show();
+  }
+
+  // Makes a private Zulip channel for a project, named after it, with the
+  // people of the project who have a Zulip account in it, and links the
+  // project to it. A channel of that name that is there already is linked
+  // to instead, and the people joined to it.
+  private async createChannel(id: string): Promise<void> {
+    const project = this.library.projects.find((one) => one.id === id);
+    if (!project || project.channel !== "") {
+      return;
+    }
+
+    const me = this.library.people.find((one) => one.id === this.library.me);
+    const members = [
+      ...new Set(
+        [
+          me,
+          ...project.members.map((member) =>
+            this.library.people.find((one) => one.id === member.personId),
+          ),
+        ].flatMap((one) => (one?.zulipId ? [one.zulipId] : [])),
+      ),
+    ];
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        undefined,
+        zulipScript(zulipCreateChannel, {
+          name: project.title.slice(0, 60),
+          description: project.description.slice(0, 1024),
+          members: me?.zulipId ? members : [],
+          folder: projectsFolder,
+        }),
+      );
+    } catch {
+      said = {ok: false, error: "Zulip could not be asked."};
+    }
+
+    if (said === undefined) {
+      this.notify(
+        "No channel made: open the organization in the Zulip tab and sign in there.",
+        true,
+      );
+      return;
+    }
+
+    const made = z
+      .union([
+        z.object({
+          ok: z.literal(true),
+          id: z.number().int().positive(),
+          origin: z.url(),
+          existed: z.boolean().catch(false),
+          filed: z.boolean().catch(false),
+        }),
+        z.object({ok: z.literal(false), error: z.string().catch("")}),
+      ])
+      .safeParse(said);
+    if (!made.success || !made.data.ok) {
+      this.notify(
+        `No channel made. ${made.success && !made.data.ok ? made.data.error : ""}`.trim(),
+        true,
+      );
+      return;
+    }
+
+    const current =
+      this.library.projects.find((one) => one.id === id) ?? project;
+    const name = project.title.slice(0, 60);
+    await this.send(
+      {
+        type: "save-project",
+        id,
+        title: current.title,
+        description: current.description,
+        notes: this.takeNotes(id) ?? current.notes,
+        tasks: current.tasks,
+        channel: zulipChannelLink(made.data.origin, made.data.id, name),
+      },
+      made.data.existed
+        ? `A channel named ${name} was there already: the project is linked to it.`
+        : `Made the private channel ${name}, with ${plural(Math.max(1, members.length), "person", "people")} in it${
+            made.data.filed
+              ? `, in the folder ${projectsFolder}.`
+              : `. Zulip has no channel folder named ${projectsFolder} and only an administrator can make one: once there is one, new project channels go into it.`
+          }`,
+    );
+    void this.loadColors();
+  }
+
+  // The colour Zulip gives each channel for whoever is signed in, which a
+  // project discussed in that channel is shown in.
+  private async loadColors(): Promise<void> {
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(undefined, zulipScript(zulipColors));
+    } catch {
+      return;
+    }
+
+    const read = z
+      .object({colors: z.array(z.tuple([z.number(), z.string()]))})
+      .safeParse(said);
+    if (!read.success) {
+      return;
+    }
+
+    const before = JSON.stringify([...this.channelColors]);
+    this.channelColors = new Map(read.data.colors);
+    if (JSON.stringify([...this.channelColors]) !== before) {
+      this.redrawWhenIdle();
+    }
+  }
+
+  // Who is in a channel, as Zulip numbers; undefined if Zulip did not say.
+  private async channelPeople(channel: {
+    origin: string;
+    id: number;
+  }): Promise<Set<number> | undefined> {
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        channel.origin,
+        zulipScript(zulipChannelMembers, channel.id),
+      );
+    } catch {
+      return undefined;
+    }
+
+    const read = z
+      .object({members: z.array(z.number().int().positive())})
+      .safeParse(said);
+    return read.success ? new Set(read.data.members) : undefined;
+  }
+
+  // Keeps who is in a project and who is in its Zulip channel the same,
+  // for the projects this person owns: someone put in one is put in the
+  // other, and someone taken out of one is taken out of the other. Which
+  // of the two it was is told by who was in both when they were last
+  // compared (`channelPeople` of the project); the first time, nobody is
+  // taken out of either. Zulip's accounts that are not people (bots) and
+  // people the library does not know are left alone.
+  private async syncChannelPeople(): Promise<void> {
+    const me = this.library.people.find((one) => one.id === this.library.me);
+    if (this.channelSyncing || me?.zulipId === null || me === undefined) {
+      return;
+    }
+
+    this.channelSyncing = true;
+    try {
+      for (const {id} of this.library.projects) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.syncChannelOf(id, me.zulipId);
+      }
+    } finally {
+      this.channelSyncing = false;
+    }
+  }
+
+  private async syncChannelOf(id: string, mine: number): Promise<void> {
+    const project = this.library.projects.find((one) => one.id === id);
+    const channel = zulipChannel(project?.channel ?? "");
+    const byPerson = new Map(this.library.people.map((one) => [one.id, one]));
+    const own = project?.members.find(
+      (one) => byPerson.get(one.personId)?.zulipId === mine,
+    );
+    if (!project?.shared || !channel || own?.role !== "owner") {
+      return;
+    }
+
+    const inChannel = await this.channelPeople(channel);
+    // Only a list that names this person is one to act on.
+    if (!inChannel?.has(mine)) {
+      return;
+    }
+
+    const known = new Map(
+      this.library.people.flatMap((one) =>
+        one.zulipId === null ? [] : [[one.zulipId, one] as const],
+      ),
+    );
+    const inProject = new Set(
+      project.members.flatMap(
+        (one) => byPerson.get(one.personId)?.zulipId ?? [],
+      ),
+    );
+    const before = new Set(project.channelPeople);
+    const toProject = [...inChannel].filter(
+      (one) => !inProject.has(one) && !before.has(one) && known.has(one),
+    );
+    const outOfChannel = [...inChannel].filter(
+      (one) =>
+        !inProject.has(one) &&
+        before.has(one) &&
+        !this.channelRefused.has(`${id}/${one}/out`),
+    );
+    const toChannel = [...inProject].filter(
+      (one) => !inChannel.has(one) && !before.has(one),
+    );
+    const outOfProject = [...inProject].filter(
+      (one) => !inChannel.has(one) && before.has(one) && one !== mine,
+    );
+    const names = (ids: number[]): string =>
+      ids.map((one) => known.get(one)?.name ?? `account ${one}`).join(", ");
+    const place = threadLabel(project.channel);
+    const said: string[] = [];
+    const inZulip = async (people: number[], on: boolean): Promise<boolean> => {
+      let answer: unknown;
+      try {
+        answer = await this.hooks.inZulip(
+          channel.origin,
+          zulipScript(zulipChannelPeople, {
+            channel: channel.id,
+            people,
+            in: on,
+          }),
+        );
+      } catch {
+        answer = undefined;
+      }
+
+      const read = z
+        .union([
+          z.object({ok: z.literal(true)}),
+          z.object({ok: z.literal(false), error: z.string().catch("")}),
+        ])
+        .safeParse(answer);
+      if (read.success && read.data.ok) {
+        return true;
+      }
+
+      for (const one of people) {
+        this.channelRefused.add(`${id}/${one}/${on ? "in" : "out"}`);
+      }
+
+      said.push(
+        `Zulip did not ${on ? "put" : "take"} ${names(people)} ${
+          on ? "in" : "out of"
+        } ${place}${read.success && !read.data.ok ? `: ${read.data.error}` : "."}`,
+      );
+      return false;
+    };
+
+    // More than this many at once is a channel that was never the
+    // project's own: they are not all put in the project unasked.
+    if (toProject.length > 40) {
+      said.push(
+        `${place} has ${toProject.length} people who are not in ${project.title}: too many to put in the project by itself. Add those who belong in it by name.`,
+      );
+    } else {
+      for (const one of toProject) {
+        // eslint-disable-next-line no-await-in-loop
+        const put = await this.service(
+          "PUT",
+          `/projects/${id}/members/${one}`,
+          {role: "member"},
+        );
+        if (put.status === 200) {
+          inProject.add(one);
+        }
+      }
+
+      if (toProject.some((one) => inProject.has(one))) {
+        said.push(
+          `${names(toProject.filter((one) => inProject.has(one)))} ${
+            toProject.length === 1 ? "is" : "are"
+          } in ${place}, and now in ${project.title} too.`,
+        );
+      }
+    }
+
+    const fresh = toChannel.filter(
+      (one) => !this.channelRefused.has(`${id}/${one}/in`),
+    );
+    if (fresh.length > 0 && (await inZulip(fresh, true))) {
+      for (const one of fresh) {
+        inChannel.add(one);
+      }
+
+      said.push(`${names(fresh)} put in ${place}.`);
+    }
+
+    if (outOfChannel.length > 0 && (await inZulip(outOfChannel, false))) {
+      for (const one of outOfChannel) {
+        inChannel.delete(one);
+      }
+
+      said.push(`${names(outOfChannel)} taken out of ${place}.`);
+    }
+
+    for (const one of outOfProject) {
+      // eslint-disable-next-line no-await-in-loop
+      const out = await this.service("PUT", `/projects/${id}/members/${one}`, {
+        role: null,
+      });
+      if (out.status === 200) {
+        inProject.delete(one);
+        said.push(
+          `${names([one])} left ${place} and is out of ${project.title} too.`,
+        );
+      }
+    }
+
+    // In both now; and whoever could not be taken out of the channel stays
+    // known, so that they are not put back in the project.
+    const now = [
+      ...new Set([
+        ...[...inChannel].filter((one) => inProject.has(one)),
+        ...[...before].filter(
+          (one) => inChannel.has(one) && !inProject.has(one),
+        ),
+      ]),
+    ].toSorted((a, b) => a - b);
+    if (
+      JSON.stringify(now) !==
+      JSON.stringify(project.channelPeople.toSorted((a, b) => a - b))
+    ) {
+      await this.enqueue(async () =>
+        this.apply({type: "channel-people", id, people: now}),
+      ).catch(() => undefined);
+    }
+
+    if (said.length > 0) {
+      this.notify(said.join(" "));
+      await this.syncShared();
+      this.redrawWhenIdle();
+    }
+  }
+
+  // Files chosen on a planned meeting's page become artifacts of its
+  // project, and something to read before the meeting.
+  private async uploadReading(): Promise<void> {
+    const plan = this.library.plans.find((one) => one.id === this.planId);
+    if (!plan) {
+      return;
+    }
+
+    await this.run(async () => {
+      const before = new Set(this.library.papers.map((one) => one.id));
+      this.library = await ipcRenderer.invoke("sri-import", [], plan.projectId);
+      const added = artifactsOf(this.library).filter(
+        (one) => !before.has(one.id),
+      );
+      for (const paper of added) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.apply({
+          type: "plan-reading",
+          id: plan.id,
+          paperId: paper.id,
+        });
+      }
+
+      this.changed();
+      this.notify(
+        added.length > 0
+          ? `${plural(added.length, "artifact")} added, to read before the meeting.`
+          : "",
+      );
+    });
+  }
+
+  // What is to be read before a meeting is put in Zulip, so that the
+  // others can open it from the meeting's thread: each file once. Says
+  // what could not be put there.
+  private async sendReading(planId: string, origin: string): Promise<string> {
+    const plan = this.library.plans.find((one) => one.id === planId);
+    const kept: string[] = [];
+    let large = false;
+    for (const one of plan?.reading ?? []) {
+      if (one.paperId === null || one.url !== "") {
+        continue;
+      }
+
+      // eslint-disable-next-line no-await-in-loop
+      const file = await ipcRenderer
+        .invoke("sri-paper-data", one.paperId, readingLimit)
+        .catch(() => undefined);
+      let said: unknown;
+      try {
+        said =
+          file === undefined
+            ? undefined
+            : // eslint-disable-next-line no-await-in-loop
+              await this.hooks.inZulip(origin, zulipScript(zulipUpload, file));
+      } catch {
+        said = undefined;
+      }
+
+      const put = z
+        .object({ok: z.literal(true), url: z.url({protocol: /^https$/v})})
+        .safeParse(said);
+      if (put.success) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.enqueue(async () =>
+          this.apply({
+            type: "plan-reading-url",
+            id: planId,
+            readingId: one.id,
+            url: put.data.url,
+          }),
+        ).catch(() => undefined);
+      } else {
+        kept.push(one.title);
+        large ||=
+          (this.library.papers.find((paper) => paper.id === one.paperId)
+            ?.size ?? 0) > readingLimit;
+      }
+    }
+
+    return kept.length === 0
+      ? ""
+      : ` Not put in Zulip, so only on this computer: ${kept.join(", ")}.${
+          large ? " A file over 20 MB stays here." : ""
+        }`;
+  }
+
+  // Who is in the Zulip channel of a planned meeting's project is asked of
+  // Zulip when its page opens, so that they can be suggested for it.
+  private async loadChannelMembers(planId: string): Promise<void> {
+    const plan = this.library.plans.find((one) => one.id === planId);
+    const project = this.library.projects.find(
+      (one) => one.id === plan?.projectId,
+    );
+    const channel = zulipChannel(project?.channel ?? "");
+    this.channelMembers = undefined;
+    if (!channel) {
+      return;
+    }
+
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        channel.origin,
+        zulipScript(zulipChannelMembers, channel.id),
+      );
+    } catch {
+      return;
+    }
+
+    const read = z
+      .object({members: z.array(z.number().int().positive())})
+      .safeParse(said);
+    if (read.success && this.planId === planId) {
+      this.channelMembers = new Set(read.data.members);
+      if (this.page === "plan") {
+        this.redrawWhenIdle();
+      }
+    }
+  }
+
+  // Posts a planned meeting, as it stands, as a thread in its project's
+  // Zulip channel, under the name of whoever is signed in to Zulip: a new
+  // thread the first time, the same one after that.
+  private async postPlan(id: string): Promise<void> {
+    const plan = this.library.plans.find((item) => item.id === id);
+    const project = this.library.projects.find(
+      (item) => item.id === plan?.projectId,
+    );
+    if (!plan || !project) {
+      return;
+    }
+
+    const channel = zulipChannel(project.channel);
+    if (!channel) {
+      this.notify(
+        project.channel === ""
+          ? "The project has no Zulip channel yet. Give it one with Edit on the project's page."
+          : "The project's Zulip channel is not a link to a channel.",
+        true,
+      );
+      return;
+    }
+
+    const topic = zulipTopic(plan.thread) ?? planTopic(this.library, plan);
+    // What is to be read goes into Zulip first, so that the thread links
+    // to it.
+    const kept = await this.sendReading(id, channel.origin);
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        channel.origin,
+        zulipScript(zulipPost, {
+          channel: channel.id,
+          topic,
+          content: planMarkdown(
+            this.library,
+            this.library.plans.find((item) => item.id === id) ?? plan,
+          ),
+        }),
+      );
+    } catch {
+      said = {ok: false, error: "Zulip could not be asked."};
+    }
+
+    if (said === undefined) {
+      this.notify(
+        "No Zulip tab is open on that organization, so nothing was posted.",
+        true,
+      );
+      return;
+    }
+
+    const posted = zulipPostedSchema.safeParse(said);
+    if (!posted.success || !posted.data.ok) {
+      this.notify(
+        `Not posted. ${posted.success && !posted.data.ok ? posted.data.error : ""}`.trim(),
+        true,
+      );
+      return;
+    }
+
+    await this.send(
+      {
+        type: "plan-thread",
+        id,
+        thread: zulipTopicLink(channel, topic, posted.data.id),
+      },
+      `Posted in ${threadLabel(zulipTopicLink(channel, topic))}.${kept}`,
+    );
+  }
+
   private questionDialog(id: string): void {
     const question = this.library.questions.find((item) => item.id === id);
     if (!question) {
@@ -2804,18 +5380,27 @@ export class SriWorkspace {
             >Asked by <input class="sri-input" name="askedBy" maxlength="120"
           /></label>
           <label class="sri-field"
-            >Project
-            <select class="sri-select" name="projectId">
-              ${this.projectOptions()}
-            </select>
-          </label>
+            >Asked on
+            <input
+              class="sri-input"
+              name="askedOn"
+              type="date"
+              max="9999-12-31"
+          /></label>
         </div>
+        <label class="sri-field"
+          >Project
+          <select class="sri-select" name="projectId">
+            ${this.projectOptions()}
+          </select>
+        </label>
       `,
       values: {
         text: question.text,
         detail: question.detail,
         threads: question.threads.join("\n"),
         askedBy: question.askedBy,
+        askedOn: askedDay(question) ?? "",
         projectId: question.projectId ?? "",
       },
       onSubmit: async (data) => {
@@ -2834,6 +5419,7 @@ export class SriWorkspace {
           projectId: projectId === "" ? null : projectId,
           askedBy: field(data, "askedBy"),
           threads,
+          askedOn: dayField(data, "askedOn"),
         });
       },
     });
@@ -2891,6 +5477,14 @@ export class SriWorkspace {
             </select>
           </label>
         </div>
+        <label class="sri-field sri-field-day"
+          >Answered on
+          <input
+            class="sri-input"
+            name="answeredOn"
+            type="date"
+            max="9999-12-31"
+        /></label>
         <div class="sri-field">
           File that holds it in full
           <div class="sri-attach">
@@ -2914,6 +5508,10 @@ export class SriWorkspace {
         from: answer?.from ?? question.sentTo ?? "self",
         verdict: answer?.verdict ?? "",
         paperId: answer?.paperId ?? "",
+        // A new answer is taken to be given today, until another day is said.
+        answeredOn: answer
+          ? (answeredDay(answer, question) ?? "")
+          : toDay(new Date()),
       },
       onSubmit: async (data) => {
         const paperId = field(data, "paperId");
@@ -2923,6 +5521,7 @@ export class SriWorkspace {
           title: field(data, "title"),
           summary: field(data, "summary"),
           ...answerSource(data),
+          answeredOn: dayField(data, "answeredOn"),
         };
         await this.apply(
           answer
@@ -3119,15 +5718,107 @@ export class SriWorkspace {
 
   // ---------------------------------------------- what the top bar uses
 
+  // Asks Zulip who is in the organization and who is signed in, so that
+  // people are chosen among its accounts: now and then, not at every look.
+  // The page is not drawn afresh for it, which could take the caret out of
+  // what is being typed; the next drawing has them.
+  private async syncPeople(): Promise<void> {
+    if (Date.now() - this.peopleAsked < 10 * 60_000) {
+      return;
+    }
+
+    this.peopleAsked = Date.now();
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(undefined, zulipScript(zulipPeople));
+    } catch {
+      said = undefined;
+    }
+
+    const read = zulipPeopleSchema.safeParse(said);
+    if (!read.success || read.data.people.length === 0) {
+      // No Zulip page to ask, or nobody signed in there: asked again at
+      // the next look.
+      this.peopleAsked = 0;
+      return;
+    }
+
+    await this.enqueue(async () =>
+      this.apply({type: "sync-people", ...read.data}),
+    ).catch(() => undefined);
+  }
+
   get calendar(): {schedule: SriSchedule | null; events: SriEvent[]} {
     return {schedule: this.library.schedule, events: this.library.events};
   }
 
+  // SRI is the library of whoever is signed in to Zulip. Zulip is asked
+  // who that is; when it is someone else than before, or nobody, the main
+  // process is told, the library is theirs from then on, and nothing of
+  // the page as it was looked at before stays. True if that changed.
+  private async whoIsSignedIn(): Promise<boolean> {
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(undefined, zulipScript(zulipMe));
+    } catch {
+      return false;
+    }
+
+    const read = z
+      .union([
+        z.object({id: z.number().int().positive()}),
+        z.object({signedOut: z.literal(true)}),
+      ])
+      .safeParse(said);
+    if (!read.success) {
+      // No Zulip page, or it could not say: as it was.
+      return false;
+    }
+
+    const who = "id" in read.data ? read.data.id : null;
+    if (who === this.account) {
+      return false;
+    }
+
+    const first = this.account === undefined;
+    await this.enqueue(async () => ipcRenderer.invoke("sri-account", who));
+    this.account = who;
+    if (!first) {
+      // Another person's library, or none: nothing of the last one's.
+      await this.flush().catch(() => undefined);
+      this.page = "home";
+      this.trail.length = 0;
+      this.projectId = undefined;
+      this.questionId = undefined;
+      this.planId = undefined;
+      this.eventId = undefined;
+      this.reader = undefined;
+      this.expanded.clear();
+      this.inProjects.clear();
+      this.ofPeople.clear();
+      this.drafts.clear();
+      this.peopleAsked = 0;
+      this.shareState = "";
+      this.root.querySelector("dialog")?.remove();
+    }
+
+    return true;
+  }
+
   async load(): Promise<void> {
+    await this.whoIsSignedIn();
     await this.run(async () => {
       this.library = await ipcRenderer.invoke("sri-read");
+      // An empty library may mean that what the person made is filed under
+      // another account on this computer: the overview then says so.
+      this.otherLibraries = libraryIsEmpty(this.library)
+        ? await ipcRenderer.invoke("sri-other-libraries").catch(() => [])
+        : [];
       this.changed();
     });
+    void this.loadColors();
+    void this.syncPeople();
+    void this.syncShared();
   }
 
   // Puts the caret in the command line; `open` also lists what it offers.
@@ -3142,6 +5833,30 @@ export class SriWorkspace {
   // Sends anything typed but not yet saved; called before leaving SRI.
   async flush(): Promise<void> {
     await this.flushNotes();
+  }
+
+  // A project in the making from a Zulip channel, shown to be looked over
+  // before it is made. A channel that a project is linked to already
+  // leads to that project instead.
+  draftProject(draft: SriProjectDraft): void {
+    const channel = zulipChannel(draft.channel);
+    const linked = this.library.projects.find((project) => {
+      const its = zulipChannel(project.channel);
+      return (
+        channel !== undefined &&
+        its !== undefined &&
+        its.id === channel.id &&
+        its.origin === channel.origin
+      );
+    });
+    if (linked) {
+      this.navigate("project", linked.id);
+      this.notify("This channel has a project already: this one.");
+      return;
+    }
+
+    this.navigate("projects");
+    this.projectDialog(undefined, draft);
   }
 
   // A question in the making from a Zulip message, shown to be looked over
@@ -3202,19 +5917,41 @@ export class SriWorkspace {
             >Asked by <input class="sri-input" name="askedBy" maxlength="120"
           /></label>
           <label class="sri-field"
-            >Project
-            <select class="sri-select" name="projectId">
-              ${this.projectOptions()}
-            </select>
-          </label>
+            >Asked on
+            <input
+              class="sri-input"
+              name="askedOn"
+              type="date"
+              max="9999-12-31"
+          /></label>
         </div>
+        <label class="sri-field"
+          >Project
+          <select class="sri-select" name="projectId">
+            ${this.projectOptions()}
+          </select>
+        </label>
       `,
+      // Asked on the day the message was posted, where Zulip said it.
       values: {
         text: draft.text,
         detail: draft.detail,
         thread: draft.thread,
         askedBy: draft.askedBy,
-        projectId: "",
+        askedOn: draft.askedOn ?? toDay(new Date()),
+        // The project whose Zulip channel the message is in, if one is
+        // linked to that channel.
+        projectId:
+          this.library.projects.find((project) => {
+            const linked = zulipChannel(project.channel);
+            const from = zulipChannel(draft.thread);
+            return (
+              linked !== undefined &&
+              from !== undefined &&
+              linked.id === from.id &&
+              linked.origin === from.origin
+            );
+          })?.id ?? "",
       },
       onSubmit: async (data) => {
         const projectId = field(data, "projectId");
@@ -3225,6 +5962,7 @@ export class SriWorkspace {
           projectId: projectId === "" ? null : projectId,
           askedBy: field(data, "askedBy"),
           threads: parseThreads(draft.thread),
+          askedOn: dayField(data, "askedOn"),
         });
         this.showNewQuestions();
         this.notify("Question added.");
@@ -3276,8 +6014,10 @@ export class SriWorkspace {
       submit: "Save",
       body: html`
         <p class="sri-dialog-note">
-          Shown in the bar across the top of the window. Leave the name empty to
-          show nothing.
+          Shown in the bar across the top of the window. There is a sprint a
+          month: leave the name empty and the bar counts down to the end of the
+          month. Give one of your own here and it is counted down to until it is
+          over.
         </p>
         <label class="sri-field"
           >Name, as it reads in “days left until the end of …”
@@ -3328,6 +6068,7 @@ export class SriWorkspace {
 // out of the layout: a web view that loses its box may load its page again.
 export function mountSri(
   openThread: (url: string) => Promise<boolean> = async () => false,
+  inZulip: InZulip = async () => undefined,
 ): void {
   const content = document.querySelector("#content")!;
   const bar = document.createElement("header");
@@ -3338,9 +6079,34 @@ export function mountSri(
         Zulip
       </button>
       <button class="app-tab" data-workspace="sri" aria-pressed="false">
-        SRI
+        ${workspaceName}
       </button>
     </nav>
+    ${
+      overlayTestBuild
+        ? html`<div
+            class="app-test"
+            role="note"
+            title="This copy of the app talks to the test copy of the overlay service (${overlayServiceUrl}), not the real one. What is stored there is not backed up and may be emptied. ${
+              overlayTestBuild.updates === ""
+                ? "It does not update itself."
+                : "It updates itself to newer test builds, never to a release."
+            }"
+          >
+            Test
+            build${
+              overlayTestBuild.branch === ""
+                ? ""
+                : ` of ${overlayTestBuild.branch}`
+            }${
+              overlayTestBuild.commit === ""
+                ? ""
+                : ` (${overlayTestBuild.commit.slice(0, 7)})`
+            }
+            · test copy of the service
+          </div>`
+        : none
+    }
     <div class="app-status"></div>
   `.html;
   const status = bar.querySelector<HTMLElement>(".app-status")!;
@@ -3348,7 +6114,7 @@ export function mountSri(
   root.id = "sri";
   root.className = "sri";
   root.hidden = true;
-  root.setAttribute("aria-label", "SRI research workspace");
+  root.setAttribute("aria-label", `${workspaceName}: the research workspace`);
 
   // The nearest event whose notice was not closed, and the sprint.
   const drawStatus = ({
@@ -3386,23 +6152,15 @@ export function mountSri(
               </button>
             </div>`
       }
-      ${
-        sprint
-          ? html`<button
-              class="app-sprint"
-              data-bar="sprint"
-              title="Edit the sprint"
-            >
-              <span class="app-sprint-track"
-                ><span
-                  class="app-sprint-fill"
-                  style="width: ${Math.round(sprint.done * 100)}%"
-                ></span
-              ></span>
-              <span class="app-sprint-text">${sprint.text}</span>
-            </button>`
-          : none
-      }
+      <button class="app-sprint" data-bar="sprint" title="Edit the sprint">
+        <span class="app-sprint-track"
+          ><span
+            class="app-sprint-fill"
+            style="width: ${Math.round(sprint.done * 100)}%"
+          ></span
+        ></span>
+        <span class="app-sprint-text">${sprint.text}</span>
+      </button>
     `.html;
   };
 
@@ -3422,6 +6180,7 @@ export function mountSri(
 
       return shown;
     },
+    inZulip,
   });
 
   function show(sri: boolean): void {
@@ -3497,6 +6256,10 @@ export function mountSri(
   });
   // "→ SRI question" on a Zulip message: SRI comes up with the question
   // to look over. Muse's wording follows without changing sides.
+  ipcRenderer.on("sri-draft-project", (_event, draft) => {
+    show(true);
+    workspace.draftProject(draft);
+  });
   ipcRenderer.on("sri-draft-question", (_event, draft) => {
     if (draft.muse === "none" || draft.muse === "asked") {
       show(true);

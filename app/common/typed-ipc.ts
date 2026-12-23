@@ -1,4 +1,5 @@
 import type {DndSettings} from "./dnd-util.ts";
+import type {AgentRequest, ShareStepAsked, ShareStepDone} from "./sri-share.ts";
 import type {
   SriAction,
   SriBrief,
@@ -10,6 +11,8 @@ import type {
   SriMeetingTranscript,
   SriMeetings,
   SriMeetingsStep,
+  SriOtherLibrary,
+  SriProjectDraft,
   SriQuestionDraft,
 } from "./sri.ts";
 import type {MenuProperties, ServerConfig} from "./types.ts";
@@ -40,6 +43,9 @@ export type MainMessage = {
 
 export type MainCall = {
   "sri-read": () => SriLibrary;
+  "sri-account": (id: number | null) => boolean;
+  "sri-other-libraries": () => SriOtherLibrary[];
+  "sri-adopt-library": (id: number | null) => SriLibrary;
   "sri-action": (action: SriAction) => SriLibrary;
   // Copies files into the library; with no paths, asks which. With
   // `forAnswer` it is one file, to be an answer's and no artifact.
@@ -84,9 +90,46 @@ export type MainCall = {
     to: "drive" | "sri",
   ) => SriMeetingNotes;
   "sri-meeting-retry": (id: string) => SriMeeting[];
+  "sri-plan-event": (id: string, what: "send" | "cancel") => SriLibrary;
+  "sri-google-sign-in": (what: "again" | "copy" | "cancel") => boolean;
+  "sri-share": (step: ShareStepAsked) => ShareStepDone;
+  // An artifact's file in base64, for putting it in Zulip where a meeting
+  // names it as something to read; undefined if it is larger than `most`
+  // bytes or not there.
+  "sri-paper-data": (
+    id: string,
+    most: number,
+  ) => {name: string; data: string} | undefined;
+  // Sends the library's files to its own place on the overlay service,
+  // those that are not there yet, a few at a time, and takes away those
+  // whose artifact is gone. `token` is the sign-in to the service, from the
+  // Zulip page; `limit` the most bytes the service takes for a file.
+  "sri-files-mirror": (
+    token: string,
+    limit: number,
+  ) => {sent: number; left: number; tooLarge: number; problem: string};
+  // Takes a file an agent put in that place into the library, as an
+  // artifact or as an answer's file. `paper` is the id it has there.
+  "sri-file-add": (
+    token: string,
+    file: {
+      upload: string;
+      fileName: string;
+      projectId: string | null;
+      ofAnswer: boolean;
+    },
+  ) => {library: SriLibrary; paper: string};
+  // What agents asked of the app through the library's own place on the
+  // service and it has not answered yet; and, with an answer, the answer
+  // to one of them, which the next bringing up to date sends.
+  "sri-agent-requests": (answer?: {
+    id: string;
+    request: AgentRequest;
+  }) => Array<{id: string; request: AgentRequest; via: string}>;
   // From a Zulip page of the overlay's organization: a message to make an
   // SRI question of. It is handed to the window as "sri-draft-question".
   "sri-question-from-post": (draft: SriQuestionDraft) => void;
+  "sri-project-from-channel": (draft: SriProjectDraft) => void;
   // Has the page an artifact is read in find words: anew, the next or
   // previous match, or no more. What it finds comes back as "sri-found".
   "sri-reader-find": (
@@ -139,6 +182,7 @@ export type MainCall = {
 export type RendererMessage = {
   // A question to be made from a Zulip message, or Muse's wording of one.
   "sri-draft-question": (draft: SriQuestionDraft) => void;
+  "sri-draft-project": (draft: SriProjectDraft) => void;
   // A meeting was fetched or prepared without the window asking.
   "sri-meetings-changed": () => void;
   // The keys for finding on the page were pressed inside an artifact.

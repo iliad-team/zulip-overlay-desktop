@@ -24,6 +24,7 @@ import {
 export type GoogleEndpoints = {
   meet: string;
   drive: string;
+  calendar: string;
   upload: string;
   token: string;
   auth: string;
@@ -33,12 +34,14 @@ export type GoogleEndpoints = {
 export const googleEndpoints: GoogleEndpoints = {
   meet: "https://meet.googleapis.com/v2",
   drive: "https://www.googleapis.com/drive/v3",
+  calendar: "https://www.googleapis.com/calendar/v3",
   upload: "https://www.googleapis.com/upload/drive/v3/files",
   token: "https://oauth2.googleapis.com/token",
   auth: "https://accounts.google.com/o/oauth2/auth",
   revoke: "https://oauth2.googleapis.com/revoke",
 };
 
+const calendarScope = "https://www.googleapis.com/auth/calendar.events";
 const scopes = [
   // Conference records, participants, transcripts
   "https://www.googleapis.com/auth/meetings.space.readonly",
@@ -46,6 +49,9 @@ const scopes = [
   "https://www.googleapis.com/auth/drive.metadata.readonly",
   // Only files made here: the saved summaries
   "https://www.googleapis.com/auth/drive.file",
+  // Events in the person's calendars: planned meetings are made, changed
+  // and cancelled there, and people invited to them
+  calendarScope,
 ];
 const driveFolder = "SRI meeting summaries";
 const folderType = "application/vnd.google-apps.folder";
@@ -57,6 +63,28 @@ const recordName = /^conferenceRecords\/[\w\-]+$/v;
 export const transcriptName =
   /^conferenceRecords\/[\w\-]+\/transcripts\/[\w\-]+$/v;
 const fileId = /^[\w\-]+$/v;
+const eventId = /^[\w\-]+$/v;
+
+// A meeting as it goes into the calendar, and what the calendar says of it
+// once it is there: its event, the event's page and its Meet link.
+export type CalendarEvent = {
+  id: string | null; // The event to change; null makes a new one
+  title: string;
+  description: string;
+  start: Date;
+  end: Date;
+  zone: string; // The time zone it is planned in, as "Europe/Amsterdam"
+  attendees: string[]; // The addresses invited
+  // The address of the account whose calendar it is, if it is among them:
+  // whoever puts a meeting in their own calendar is coming to it.
+  own?: string;
+};
+export type CalendarSaved = {id: string; url: string; meet: string};
+const savedEventSchema = z.looseObject({
+  id: z.string().regex(eventId),
+  htmlLink: z.string().catch(""),
+  hangoutLink: z.string().catch(""),
+});
 
 const tokenSchema = z.looseObject({
   token: z.string().nullish(),
@@ -122,6 +150,9 @@ export class Google {
   private readonly clientFile: string;
   private readonly builtIn: string | undefined;
   private readonly endpoints: GoogleEndpoints;
+  // A sign-in that is under way: Google's page for it, and the way to
+  // give it up.
+  private pending: {url: string; cancel: () => void} | undefined;
 
   // `builtIn` is where a release keeps the client description it was built
   // with, if it was built with one. The person's own description, in
@@ -220,7 +251,7 @@ export class Google {
     url: string,
     options: {
       parameters?: Record<string, string>;
-      method?: "POST";
+      method?: "POST" | "PATCH" | "DELETE";
       body?: string | Uint8Array<ArrayBuffer>;
       type?: string;
       missingOk?: boolean;
@@ -247,7 +278,12 @@ export class Google {
       throw new MeetingError(`Google could not be reached for ${what}.`);
     }
 
-    if (options.missingOk && response.status === 404) {
+    // Gone is as good as missing; and what is deleted is answered with
+    // nothing.
+    if (
+      (options.missingOk && [404, 410].includes(response.status)) ||
+      (response.ok && options.method === "DELETE")
+    ) {
       return undefined;
     }
 
@@ -387,6 +423,15 @@ export class Google {
     return this.stored() !== undefined;
   }
 
+  // The address of the account signed in, as kept at the sign-in; "" for a
+  // sign-in from before it was kept, and when nobody is signed in.
+  signedInAs(): string {
+    const saved = z
+      .looseObject({account: z.string().catch("")})
+      .safeParse(this.stored());
+    return saved.success ? saved.data.account : "";
+  }
+
   // The address of the signed-in account.
   async account(): Promise<string> {
     const about = z.object({user: z.object({emailAddress: z.string()})}).parse(
@@ -407,6 +452,9 @@ export class Google {
       );
     }
 
+    // One sign-in at a time: a new one takes the place of one still waiting.
+    this.pending?.cancel();
+    let cancel = (): void => undefined;
     const verifier = crypto.randomBytes(48).toString("base64url");
     const state = crypto.randomBytes(24).toString("base64url");
     const server = http.createServer();
@@ -421,6 +469,9 @@ export class Google {
         timer = setTimeout(() => {
           reject(new MeetingError("The Google sign-in was not completed."));
         }, 300_000);
+        cancel = () => {
+          reject(new MeetingError("The Google sign-in was given up."));
+        };
         server.on("request", (request, response) => {
           const asked = new URL(request.url ?? "/", redirect);
           const given = asked.searchParams.get("code");
@@ -465,6 +516,7 @@ export class Google {
         prompt: "consent",
         hd: domain,
       }).toString();
+      this.pending = {url: consent.href, cancel};
       await open(consent.href);
       const grant = await this.exchange({
         grant_type: "authorization_code",
@@ -492,12 +544,37 @@ export class Google {
           expiry: new Date(Date.now() + grant.expires_in * 1000).toISOString(),
         }),
       );
-      return await this.account();
+      // Whose account it is is kept with the sign-in, for the app to say.
+      const address = await this.account();
+      const saved = this.stored();
+      if (saved) {
+        privateWrite(
+          this.tokenFile,
+          JSON.stringify({...saved, account: address}),
+        );
+      }
+
+      return address;
     } finally {
+      if (this.pending?.cancel === cancel) {
+        this.pending = undefined;
+      }
+
       clearTimeout(timer);
       server.close();
       server.closeAllConnections();
     }
+  }
+
+  // Google's page of the sign-in that is under way, for opening it again
+  // or in another browser; undefined if none is.
+  signInPage(): string | undefined {
+    return this.pending?.url;
+  }
+
+  // Gives up the sign-in that is under way.
+  cancelSignIn(): void {
+    this.pending?.cancel();
   }
 
   // Takes the sign-in back at Google and forgets it here. Meetings already
@@ -637,6 +714,113 @@ export class Google {
   }
 
   // Checks that a document saved earlier is still the owner's alone.
+  // That this sign-in may change the calendar. One from before the app
+  // asked for that has to be made again.
+  private calendarAllowed(): void {
+    const granted = z
+      .looseObject({scopes: z.array(z.string()).catch([])})
+      .safeParse(this.stored());
+    if (!granted.success) {
+      throw new MeetingError(
+        "Not signed in to Google. Sign in with Google first.",
+      );
+    }
+
+    if (!granted.data.scopes.includes(calendarScope)) {
+      throw new MeetingError(
+        "Google was connected before the app could use your calendar. Disconnect and connect Google again on the Meetings page.",
+      );
+    }
+  }
+
+  // Puts a meeting in the person's own calendar, or changes the event it
+  // already is: its name, time, description and who is invited. Google
+  // sends the invitations and tells those invited of every change. A new
+  // event gets a Meet link. Whoever was invited before and still is keeps
+  // what they answered.
+  // `tell` says whom Google tells of it: everyone invited, or nobody, which
+  // is for trying this against a real calendar.
+  async saveEvent(
+    event: CalendarEvent,
+    tell: "all" | "none" = "all",
+  ): Promise<CalendarSaved> {
+    this.calendarAllowed();
+    if (event.id !== null && !eventId.test(event.id)) {
+      throw new MeetingError("The calendar event has an invalid identifier.");
+    }
+
+    const events = `${this.endpoints.calendar}/calendars/primary/events`;
+    const before =
+      event.id === null
+        ? []
+        : z
+            .looseObject({
+              attendees: z.array(z.looseObject({email: z.string()})).catch([]),
+            })
+            .parse(
+              await this.call("the calendar event", `${events}/${event.id}`, {
+                parameters: {fields: "attendees"},
+              }),
+            ).attendees;
+    const body = JSON.stringify({
+      summary: event.title,
+      description: event.description,
+      start: {dateTime: event.start.toISOString(), timeZone: event.zone},
+      end: {dateTime: event.end.toISOString(), timeZone: event.zone},
+      attendees: event.attendees.map(
+        (email) =>
+          before.find((one) => one.email.toLowerCase() === email) ??
+          (email === event.own?.toLowerCase()
+            ? {email, responseStatus: "accepted"}
+            : {email}),
+      ),
+      ...(event.id === null && {
+        conferenceData: {
+          createRequest: {
+            requestId: crypto.randomUUID(),
+            conferenceSolutionKey: {type: "hangoutsMeet"},
+          },
+        },
+      }),
+    });
+    const saved = savedEventSchema.safeParse(
+      await this.call(
+        "your calendar",
+        event.id === null ? events : `${events}/${event.id}`,
+        {
+          method: event.id === null ? "POST" : "PATCH",
+          parameters: {conferenceDataVersion: "1", sendUpdates: tell},
+          body,
+          type: "application/json",
+        },
+      ),
+    );
+    if (!saved.success) {
+      throw new MeetingError("The calendar returned an invalid event.");
+    }
+
+    return {
+      id: saved.data.id,
+      url: saved.data.htmlLink,
+      meet: saved.data.hangoutLink,
+    };
+  }
+
+  // Cancels an event: it leaves the calendars of everyone invited, who are
+  // told. One that is gone already is left at that.
+  async cancelEvent(id: string, tell: "all" | "none" = "all"): Promise<void> {
+    this.calendarAllowed();
+    if (!eventId.test(id)) {
+      throw new MeetingError("The calendar event has an invalid identifier.");
+    }
+
+    await this.call(
+      "cancelling the calendar event",
+      `${this.endpoints.calendar}/calendars/primary/events/${id}`,
+      {method: "DELETE", parameters: {sendUpdates: tell}, missingOk: true},
+    );
+  }
+
   async stillPrivate(id: string): Promise<void> {
     await this.ownerOnly(id, documentType);
   }

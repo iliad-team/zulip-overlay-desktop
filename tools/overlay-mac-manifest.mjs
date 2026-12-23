@@ -10,11 +10,18 @@ import path from "node:path";
 import process from "node:process";
 
 const directory = process.argv[2] ?? "dist";
-const version =
-  process.argv[3] ?? JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const version = process.argv[3] ?? manifest.version;
+// The zips are named as the packaging settings name them, which a test
+// build changes (tools/overlay-test-build.mjs).
+const named = (arch) =>
+  manifest.build.mac.artifactName
+    .replace("${version}", version)
+    .replace("${arch}", arch)
+    .replace("${ext}", "zip");
 const files = {};
 for (const arch of ["arm64", "x64"]) {
-  const name = `Iliad-Overlay-${version}-${arch}.zip`;
+  const name = named(arch);
   const file = path.join(directory, name);
   if (!fs.existsSync(file)) {
     continue;
@@ -28,7 +35,7 @@ for (const arch of ["arm64", "x64"]) {
 }
 
 if (Object.keys(files).length === 0) {
-  throw new Error(`no Iliad-Overlay-${version}-<arch>.zip in ${directory}`);
+  throw new Error(`no ${named("<arch>")} in ${directory}`);
 }
 
 const target = path.join(directory, "mac-update.json");

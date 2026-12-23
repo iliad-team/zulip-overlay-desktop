@@ -9,9 +9,27 @@ name: Overlay build
 # System Settings; Windows shows a SmartScreen warning.
 #
 # Run it from the Actions tab, or push a tag named overlay-v<version>.
+#
+# Started by hand with "test" ticked it makes a TEST BUILD instead
+# (development.md, "Test builds"): an app under its own name that talks to
+# the test copy of the overlay service, says so in its window and never
+# updates itself to a release. A tag cannot make one: the step that marks a
+# test build does not run for a tag, its script refuses a tag, and a
+# release's build fails if the mark is there all the same. With "follow"
+# ticked as well, the test build is published as the newest test build
+# (the job test-release), and updates itself to later ones.
 
 on:
   workflow_dispatch:
+    inputs:
+      test:
+        description: "Test build: an app for trying this branch against the test copy of the overlay service"
+        type: boolean
+        default: false
+      follow:
+        description: "With a test build: publish it as the newest test build, which installed test builds that follow them update to"
+        type: boolean
+        default: false
   push:
     tags: ["overlay-v[0-9]*"]
 
@@ -51,15 +69,26 @@ jobs:
           node-version: lts/*
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      - name: Mark a test build
+        if: github.event_name == 'workflow_dispatch' && inputs.test && github.ref_type != 'tag'
+        env:
+          ILIAD_TEST_FOLLOW: ${{ inputs.follow }}
+        run: node tools/overlay-test-build.mjs
+      - name: A release carries no test mark
+        if: github.ref_type == 'tag'
+        run: test ! -e build/test-build.json
       - run: node --run build
       # With Iliad's Google client description in the repository's secrets
       # (SRI_GOOGLE_CLIENT: the JSON of a desktop-app OAuth client, as Google
       # Cloud downloads it), build it into the app, so that people connect
       # Google for meetings without a file of their own. Without the secret
       # each person chooses the file in the app.
+      # A test build takes it from SRI_GOOGLE_CLIENT_TEST where the first is
+      # not set, so that test builds can carry the client before it is
+      # decided that releases do. That secret is never read for a tag.
       - name: Build in the Google client for meetings
         env:
-          SRI_GOOGLE_CLIENT: ${{ secrets.SRI_GOOGLE_CLIENT }}
+          SRI_GOOGLE_CLIENT: ${{ secrets.SRI_GOOGLE_CLIENT || (inputs.test && github.ref_type != 'tag' && secrets.SRI_GOOGLE_CLIENT_TEST) || '' }}
         run: |
           if [ -z "$SRI_GOOGLE_CLIENT" ]; then
             echo "No SRI_GOOGLE_CLIENT secret; people choose the Google client file in the app."
@@ -77,8 +106,10 @@ jobs:
           # Do not look for a Developer ID or a Windows certificate.
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: pnpm exec electron-builder ${{ matrix.flags }} --publish=never
+      # A test build is of the desktop app alone: the extension is not built
+      # for it, and nothing of it is sent to Mozilla.
       - name: Build the browser extension
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.test
         run: |
           node extension/build.mjs
           version="$(node -p 'require("./package.json").version')"
@@ -92,7 +123,7 @@ jobs:
       # store, and write the file installed copies read to find updates.
       # Without the keys this step does nothing and Firefox stays unsigned.
       - name: Sign the Firefox add-on
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.test
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
@@ -112,12 +143,13 @@ jobs:
             console.log(JSON.stringify({addons: {"overlay@iliad.ac": {updates: [{version, update_link: link}]}}}, undefined, 2));
           ' "$version" "$xpi" "$REPOSITORY" >dist/firefox-updates.json
           cat dist/firefox-updates.json
+      # For a release, and for a test build that others are to update to.
       - name: Write the macOS update manifest
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && (!inputs.test || inputs.follow)
         run: node tools/overlay-mac-manifest.mjs dist
       - uses: actions/upload-artifact@v4
         with:
-          name: iliad-overlay-${{ runner.os }}
+          name: ${{ inputs.test && 'iliad-overlay-test' || 'iliad-overlay' }}-${{ runner.os }}
           if-no-files-found: error
           retention-days: 30
           path: |
@@ -132,6 +164,67 @@ jobs:
             dist/mac-update.json
             dist/Iliad-Overlay-*.xpi
             dist/firefox-updates.json
+
+  # A test build that is to be followed goes to the pre-release "Test
+  # builds": its installers and the files that tell installed test builds of
+  # them. Only test builds made with "follow" look there (their update
+  # address is that pre-release's, written in by tools/overlay-test-build.mjs);
+  # a release looks at releases/latest, which is never a pre-release. The
+  # tag overlay-test-builds is made once and never moved: only the assets
+  # change. One place for every branch: whoever publishes last is what
+  # every following test build becomes.
+  test-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.test && inputs.follow && github.ref_type != 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Publish as the newest test build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag=overlay-test-builds
+          ls -la installers
+          for needed in latest.yml latest-linux.yml mac-update.json; do
+            test -e "installers/$needed"
+          done
+          cat >notes.md <<NOTES
+          Not a release. These are test builds of the app ("Iliad Overlay Test"): they talk to the test copy of the overlay service, install beside a released copy, and update themselves from here to the newest test build, never to a release. The newest is of the branch \`$REF_NAME\` at $SHA.
+
+          Released versions are under Releases, marked "Latest".
+          NOTES
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --prerelease --latest=false --title "Test builds (not a release)" --notes-file notes.md
+          else
+            gh release create "$tag" --prerelease --latest=false --target "$SHA" --title "Test builds (not a release)" --notes-file notes.md
+          fi
+          # The installers first, and what tells the apps of them last, so
+          # that no app is sent to a file that is not there yet.
+          told="latest.yml latest-linux.yml mac-update.json"
+          for file in installers/*; do
+            case " $told " in
+              *" $(basename "$file") "*) ;;
+              *) gh release upload "$tag" --clobber "$file" ;;
+            esac
+          done
+          for name in $told; do
+            gh release upload "$tag" --clobber "installers/$name"
+          done
+          # What earlier test builds left there goes.
+          gh release view "$tag" --json assets --jq '.assets[].name' | while read -r asset; do
+            if [ ! -e "installers/$asset" ]; then
+              gh release delete-asset "$tag" "$asset" --yes
+            fi
+          done
+          gh release view "$tag" --json assets,isPrerelease --jq '{isPrerelease, assets: [.assets[].name]}'
 
   # On a tag, gather the installers into a GitHub release. It must not be a
   # pre-release: installed apps update from releases/latest/download, and

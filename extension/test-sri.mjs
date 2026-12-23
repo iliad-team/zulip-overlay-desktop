@@ -78,7 +78,7 @@ async function page({app = true, muse, off = [], refuses = false} = {}) {
     },
   );
   const {window} = dom;
-  const seen = {muse: [], drafts: []};
+  const seen = {muse: [], drafts: [], projects: []};
   window.localStorage.setItem(`zo-token-${ME}`, "a-token-from-an-earlier-run");
   window.localStorage.setItem("zo-settings", JSON.stringify({off}));
   // Waits between polls take no real time.
@@ -94,7 +94,14 @@ async function page({app = true, muse, off = [], refuses = false} = {}) {
     const answers = {
       "/json/users/me": {user_id: ME},
       [`/json/users/${ME}`]: {user: {full_name: "Alice", is_bot: false}},
-      "/json/streams/30": {stream: {name: "general", invite_only: false}},
+      "/json/streams/30": {
+        stream: {
+          name: "general",
+          invite_only: false,
+          description: "Plans (v2) and the like",
+        },
+      },
+      "/json/streams/30/members": {subscribers: [ME, 12, "not a number"]},
     };
     const one = /^\/json\/messages\/(\d+)$/.exec(pathname);
     if (one) {
@@ -156,6 +163,13 @@ async function page({app = true, muse, off = [], refuses = false} = {}) {
 
             seen.drafts.push(structuredClone(draft));
           },
+          async sriProject(draft) {
+            if (refuses) {
+              throw new Error("not from here");
+            }
+
+            seen.projects.push(structuredClone(draft));
+          },
         }
       : {}),
   };
@@ -210,9 +224,92 @@ const own = {
   thread:
     "https://alignment-theory.zulipchat.com/#narrow/channel/30/topic/plans.20.28v2.29/near/100",
   askedBy: "Bob",
+  // The day the message was posted, here: a question is asked that day.
+  askedOn: ((posted) =>
+    [
+      posted.getFullYear(),
+      String(posted.getMonth() + 1).padStart(2, "0"),
+      String(posted.getDate()).padStart(2, "0"),
+    ].join("-"))(new Date(1_800_000_000 * 1000)),
 };
 
+// Zulip's own menu of a channel, as it draws it when the ⋮ beside the
+// channel is clicked.
+async function channelMenu({window, document}) {
+  const root = document.createElement("div");
+  root.dataset.tippyRoot = "";
+  root._tippy = {
+    hide() {
+      root.remove();
+    },
+  };
+  root.innerHTML = `<div class="popover-menu" id="stream-actions-menu-popover">
+    <ul role="menu" class="popover-menu-list" data-stream-id="30" data-name="general">
+      <li role="none" class="link-item popover-menu-list-item">
+        <a role="menuitem" class="copy_stream_link popover-menu-link" tabindex="0">
+          <span class="popover-menu-label">Copy link to channel</span></a></li>
+    </ul></div>`;
+  document.body.append(root);
+  await settle(window, 8);
+  return root;
+}
+
 const tests = {
+  async "a channel's menu has a line that hands the channel to SRI as a project"() {
+    const there = await page();
+    const menu = await channelMenu(there);
+    const items = [...menu.querySelectorAll(".popover-menu-label")].map(
+      (label) => label.textContent,
+    );
+    assert.deepEqual(items, ["Copy link to channel", "SRI project"]);
+    assert.equal(
+      menu.querySelector(".zo-sri-project .popover-menu-icon").textContent,
+      "→",
+    );
+    // What the overlay adds to Zulip's page is marked as its own.
+    assert.equal(menu.querySelectorAll("[data-zo]").length, 2);
+    menu
+      .querySelector(".zo-sri-project a")
+      .dispatchEvent(new there.window.MouseEvent("click", {bubbles: true}));
+    await settle(there.window);
+    // The channel's name, description and link, and who is in it; the menu
+    // closes as after one of Zulip's own lines.
+    assert.deepEqual(there.seen.projects, [
+      {
+        title: "general",
+        description: "Plans (v2) and the like",
+        channel:
+          "https://alignment-theory.zulipchat.com/#narrow/channel/30-general",
+        members: [ME, 12],
+      },
+    ]);
+    assert.equal(menu.isConnected, false);
+    assert.equal(there.document.querySelector(".zo-notice"), null);
+
+    // An app that does not take it says so.
+    const refusing = await page({refuses: true});
+    const refused = await channelMenu(refusing);
+    refused
+      .querySelector(".zo-sri-project a")
+      .dispatchEvent(new refusing.window.MouseEvent("click", {bubbles: true}));
+    await settle(refusing.window);
+    assert.match(
+      refusing.document.querySelector(".zo-notice").textContent,
+      /did not take the channel/,
+    );
+
+    // The browser extension has no SRI side, and the line is not there;
+    // nor is it with the feature switched off.
+    for (const without of [
+      await page({app: false}),
+      await page({off: ["sri"]}),
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      const plain = await channelMenu(without);
+      assert.equal(plain.querySelector(".zo-sri-project"), null);
+    }
+  },
+
   async "every message's menu has the item, in the desktop app only"() {
     const app = await page();
     assert.equal(app.document.querySelectorAll(".zo-sri-button").length, 2);

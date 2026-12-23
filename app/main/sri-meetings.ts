@@ -1201,6 +1201,7 @@ export class Meetings {
       return {
         state: "ready",
         connected: this.options.google.connected(),
+        account: this.options.google.signedInAs(),
         meetings: this.list(),
         problem: this.problem,
       };
@@ -1263,9 +1264,11 @@ export class Meetings {
     await this.working;
   }
 
-  async connect(open: (url: string) => void | Promise<void>): Promise<void> {
-    await this.options.google.connect(open);
+  // Resolves with the address of the account that signed in.
+  async connect(open: (url: string) => void | Promise<void>): Promise<string> {
+    const address = await this.options.google.connect(open);
     this.problem = "";
+    return address;
   }
 
   async disconnect(): Promise<void> {

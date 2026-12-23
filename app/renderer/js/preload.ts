@@ -1,6 +1,6 @@
 import {contextBridge} from "electron/renderer";
 
-import type {SriQuestionDraft} from "../../common/sri.ts";
+import type {SriProjectDraft, SriQuestionDraft} from "../../common/sri.ts";
 
 import electron_bridge, {BridgeEvent, bridgeEvents} from "./electron-bridge.ts";
 import * as NetworkError from "./pages/network.ts";
@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld("zulip_overlay", {
   // Hands the app a message to make an SRI question of (see app/main/sri.ts).
   sriQuestion: async (draft: SriQuestionDraft) =>
     ipcRenderer.invoke("sri-question-from-post", draft),
+  // And a channel to make an SRI project of.
+  sriProject: async (draft: SriProjectDraft) =>
+    ipcRenderer.invoke("sri-project-from-channel", draft),
 });
 
 ipcRenderer.on("logout", () => {

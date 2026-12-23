@@ -34,3 +34,8 @@ config.gypi
 # The Google client description a release is built with, for meetings;
 # written by the overlay build from a secret, never committed
 /build/google-client.json
+
+# What marks a test build, written by tools/overlay-test-build.mjs in the
+# build that is started by hand for one; never committed, so that no release
+# can carry it
+/build/test-build.json

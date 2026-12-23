@@ -8,8 +8,12 @@ import {
   type SriAction,
   type SriLibrary,
   type SriPaper,
+  type SriPerson,
+  type SriPlan,
   emptyLibrary,
+  personNamed,
   sriActionSchema,
+  sriGoogleDomain,
   sriLibrarySchema,
   sriViewable,
 } from "../common/sri.ts";
@@ -55,9 +59,35 @@ function remove<Item extends {id: string}>(
   items.splice(items.indexOf(find(items, id, what)), 1);
 }
 
+// The person the library knows under a name, or a new one under it.
+function personFor(library: SriLibrary, name: string): SriPerson {
+  let person = personNamed(library, name);
+  if (!person) {
+    person = {id: crypto.randomUUID(), name, zulipId: null, google: ""};
+    library.people.push(person);
+  }
+
+  return person;
+}
+
+// A meeting is about questions of its own project: one that is deleted or
+// filed elsewhere is off every meeting it no longer belongs to.
+function tidyPlans(library: SriLibrary): void {
+  const projectOf = new Map(
+    library.questions.map((question) => [question.id, question.projectId]),
+  );
+  for (const plan of library.plans) {
+    plan.items = plan.items.filter(
+      (item) => projectOf.get(item.questionId) === plan.projectId,
+    );
+  }
+}
+
 // A project's papers and questions stay, no longer filed under a project.
+// The meetings planned in it go with it.
 function removeProject(library: SriLibrary, id: string): void {
   remove(library.projects, id, "Project");
+  library.plans = library.plans.filter((plan) => plan.projectId !== id);
   for (const item of [...library.papers, ...library.questions]) {
     if (item.projectId === id) {
       item.projectId = null;
@@ -73,12 +103,27 @@ function removePaper(library: SriLibrary, id: string): void {
       answer.paperId = null;
     }
   }
+
+  // Off the meetings it was to be read before, unless its file is in Zulip
+  // for the others: then its name and that place stay.
+  for (const plan of library.plans) {
+    plan.reading = plan.reading.flatMap((one) =>
+      one.paperId === id
+        ? one.url === ""
+          ? []
+          : [{...one, paperId: null}]
+        : [one],
+    );
+  }
 }
 
 // Metadata is replaced atomically. Imported files are copies, so moving the
 // original never breaks the library. Nothing in this store uses the network.
 export class SriStore {
-  private readonly directory: string;
+  private directory: string;
+  // Nobody is signed in to Zulip: there is no library to show or to change
+  // (see sri-accounts.ts).
+  private nobody = false;
   // Files just attached for answers that are still being written.
   private readonly attached = new Set<string>();
 
@@ -86,7 +131,34 @@ export class SriStore {
     this.directory = directory;
   }
 
+  // From now on the library is the one in `directory`: another account's.
+  // Undefined when nobody is signed in: then it reads as empty and nothing
+  // can be written.
+  use(directory: string | undefined): void {
+    this.nobody = directory === undefined;
+    this.directory = directory ?? this.directory;
+    this.attached.clear();
+  }
+
+  // Where the library is kept.
+  where(): string {
+    return this.directory;
+  }
+
+  signedOut(): boolean {
+    return this.nobody;
+  }
+
+  private open(): void {
+    if (this.nobody) {
+      throw new Error(
+        "Nobody is signed in to Zulip. Sign in on the Zulip side: SRI is the library of whoever is signed in there.",
+      );
+    }
+  }
+
   private write(library: SriLibrary): SriLibrary {
+    this.open();
     const validated = sriLibrarySchema.parse(library);
     fs.mkdirSync(this.directory, {recursive: true});
     const temporary = path.join(this.directory, "library.json.tmp");
@@ -111,7 +183,7 @@ export class SriStore {
 
   read(): SriLibrary {
     const file = path.join(this.directory, "library.json");
-    return fs.existsSync(file)
+    return !this.nobody && fs.existsSync(file)
       ? sriLibrarySchema.parse(JSON.parse(fs.readFileSync(file, "utf8")))
       : emptyLibrary();
   }
@@ -167,7 +239,10 @@ export class SriStore {
 
   // A library that has never had them gets the sample questions, each sent
   // to Anthropic and answered, so both panels have something to show. One
-  // that got them before their answers had key points is given those, once.
+  // that got them before their answers had key points is given those, once;
+  // and one that got them stamped with the day it was seeded, as if they
+  // had been asked and answered that day, has them marked as the examples
+  // they are, which show no day.
   seedSamples(): SriLibrary {
     const library = this.read();
     if (library.sampled && library.sampleRound >= sampleRound) {
@@ -185,6 +260,16 @@ export class SriStore {
           earlier.summary = sample.answer.summary;
         }
 
+        const asked = library.questions.find(
+          (question) =>
+            question.id === earlier?.questionId &&
+            question.text === sample.question.text &&
+            question.askedBy === sample.question.askedBy,
+        );
+        if (asked) {
+          asked.sample = true;
+        }
+
         continue;
       }
 
@@ -196,6 +281,9 @@ export class SriStore {
         createdAt: now,
         sentTo: "anthropic",
         sentAt: now,
+        askedOn: null,
+        people: [],
+        sample: true,
       });
       library.answers.push({
         ...sample.answer,
@@ -204,6 +292,7 @@ export class SriStore {
         paperId: null,
         createdAt: now,
         from: "anthropic",
+        answeredOn: null,
       });
     }
 
@@ -218,6 +307,7 @@ export class SriStore {
     projectId: string | null,
     ofAnswer = false,
   ): Promise<SriLibrary> {
+    this.open();
     const initial = this.read();
     if (
       projectId !== null &&
@@ -308,6 +398,7 @@ export class SriStore {
   // Adds a Markdown document written here, rather than copied from a file,
   // and says which artifact it became.
   addDocument(title: string, markdown: string, tag: string): string {
+    this.open();
     const id = crypto.randomUUID();
     const fileName = `${id}.md`;
     const file = path.join(this.directory, "papers", fileName);
@@ -362,6 +453,33 @@ export class SriStore {
     return this.write(library);
   }
 
+  // A change made to the library as a whole, by the code that brings
+  // shared projects together with it (sri-share.ts).
+  change(mutate: (draft: SriLibrary) => void): SriLibrary {
+    const library = this.read();
+    mutate(library);
+    return this.write(library);
+  }
+
+  // Notes the event a planned meeting is in Google Calendar, or with null
+  // that it is in the calendar no longer.
+  setPlanEvent(id: string, event: SriPlan["event"]): SriLibrary {
+    const library = this.read();
+    find(library.plans, id, "Meeting").event = event;
+    return this.write(library);
+  }
+
+  // Links a Google account to the person at this computer, if Zulip has
+  // said who that is and no account is linked to them yet.
+  linkOwnGoogle(address: string): void {
+    const library = this.read();
+    const me = library.people.find((one) => one.id === library.me);
+    if (me?.google === "" && address.includes("@")) {
+      me.google = address.trim().toLowerCase();
+      this.write(library);
+    }
+  }
+
   act(input: SriAction): SriLibrary {
     const action = sriActionSchema.parse(input);
     const library = this.read();
@@ -382,6 +500,8 @@ export class SriStore {
     // longer names it has been written.
     const orphans: string[] = [];
     switch (action.type) {
+      // Whoever makes a project is in it, as its owner, once Zulip has
+      // said who that is.
       case "create-project": {
         library.projects.push({
           id: crypto.randomUUID(),
@@ -391,7 +511,190 @@ export class SriStore {
           tasks: [],
           createdAt: now,
           openedAt: null,
+          members:
+            library.me === null ? [] : [{personId: library.me, role: "owner"}],
+          channel: action.channel,
+          shared: false,
+          left: false,
+          channelPeople: [],
         });
+        break;
+      }
+
+      case "add-task": {
+        const project = find(library.projects, action.projectId, "Project");
+        if (action.planId !== null) {
+          const plan = find(library.plans, action.planId, "Meeting");
+          if (plan.projectId !== project.id) {
+            throw new Error("A meeting's next steps are its own project's.");
+          }
+        }
+
+        if (action.ownerId !== null) {
+          find(library.people, action.ownerId, "Person");
+        }
+
+        project.tasks.push({
+          id: crypto.randomUUID(),
+          text: action.text,
+          done: false,
+          ownerId: action.ownerId,
+          planId: action.planId,
+        });
+        break;
+      }
+
+      case "set-task": {
+        const step = find(
+          find(library.projects, action.projectId, "Project").tasks,
+          action.id,
+          "Next step",
+        );
+        if (action.done !== undefined) {
+          step.done = action.done;
+        }
+
+        if (action.ownerId !== undefined) {
+          if (action.ownerId !== null) {
+            find(library.people, action.ownerId, "Person");
+          }
+
+          step.ownerId = action.ownerId;
+        }
+
+        break;
+      }
+
+      case "delete-task": {
+        remove(
+          find(library.projects, action.projectId, "Project").tasks,
+          action.id,
+          "Next step",
+        );
+        break;
+      }
+
+      case "channel-people": {
+        find(library.projects, action.id, "Project").channelPeople = [
+          ...new Set(action.people),
+        ];
+        break;
+      }
+
+      case "plan-reading": {
+        const plan = find(library.plans, action.id, "Meeting");
+        const paper = find(library.papers, action.paperId, "Artifact");
+        if (paper.ofAnswer) {
+          throw new Error("An answer's file is no artifact.");
+        }
+
+        if (!plan.reading.some((one) => one.paperId === paper.id)) {
+          plan.reading.push({
+            id: crypto.randomUUID(),
+            title: paper.title,
+            paperId: paper.id,
+            url: "",
+          });
+        }
+
+        break;
+      }
+
+      case "plan-drop-reading": {
+        const plan = find(library.plans, action.id, "Meeting");
+        plan.reading = plan.reading.filter(
+          (one) => one.id !== action.readingId,
+        );
+        break;
+      }
+
+      case "plan-reading-url": {
+        const one = find(library.plans, action.id, "Meeting").reading.find(
+          (each) => each.id === action.readingId,
+        );
+        if (one) {
+          one.url = action.url;
+        }
+
+        break;
+      }
+
+      // A Zulip account is known by its number: its name follows Zulip's,
+      // and someone added by hand under that name turns out to be it. A new
+      // one whose address is in the organization's Google domain is taken
+      // to have that Google account. Nobody is taken out of the library.
+      case "sync-people": {
+        for (const account of action.people) {
+          const known =
+            library.people.find((one) => one.zulipId === account.zulipId) ??
+            library.people.find(
+              (one) =>
+                one.zulipId === null &&
+                one.name.toLowerCase() === account.name.toLowerCase(),
+            );
+          const address = account.email.trim().toLowerCase();
+          const google = address.endsWith(`@${sriGoogleDomain}`) ? address : "";
+          if (known) {
+            if (known.zulipId === null && known.google === "") {
+              known.google = google;
+            }
+
+            known.name = account.name;
+            known.zulipId = account.zulipId;
+          } else {
+            library.people.push({
+              id: crypto.randomUUID(),
+              name: account.name,
+              zulipId: account.zulipId,
+              google,
+            });
+          }
+        }
+
+        library.me =
+          library.people.find((one) => one.zulipId === action.me)?.id ??
+          library.me;
+        break;
+      }
+
+      case "link-google": {
+        find(library.people, action.personId, "Person").google = action.google;
+        break;
+      }
+
+      case "add-member": {
+        const project = find(library.projects, action.id, "Project");
+        const {id} = personFor(library, action.name);
+        if (project.members.every((one) => one.personId !== id)) {
+          // A project nobody is in yet gets its first owner.
+          project.members.push({
+            personId: id,
+            role: project.members.length === 0 ? "owner" : "member",
+          });
+        }
+
+        break;
+      }
+
+      case "member-role": {
+        const member = find(
+          library.projects,
+          action.id,
+          "Project",
+        ).members.find((one) => one.personId === action.personId);
+        if (!member) {
+          throw new Error("Member not found.");
+        }
+
+        member.role = action.role;
+        break;
+      }
+
+      case "drop-member": {
+        const project = find(library.projects, action.id, "Project");
+        project.members = project.members.filter(
+          (one) => one.personId !== action.personId,
+        );
         break;
       }
 
@@ -401,7 +704,204 @@ export class SriStore {
           description: action.description,
           notes: action.notes,
           tasks: action.tasks,
+          ...(action.channel !== undefined && {channel: action.channel}),
         });
+        break;
+      }
+
+      case "plan-meeting": {
+        find(library.projects, action.projectId, "Project");
+        const question =
+          action.questionId === null
+            ? undefined
+            : find(library.questions, action.questionId, "Question");
+        if (question && question.projectId !== action.projectId) {
+          throw new Error("A meeting is about questions of its own project.");
+        }
+
+        library.plans.push({
+          id: crypto.randomUUID(),
+          projectId: action.projectId,
+          title:
+            action.title ??
+            (question
+              ? `Meeting on ${question.text}`.slice(0, 240)
+              : "Meeting"),
+          date: null,
+          time: null,
+          zone: "",
+          minutes: 60,
+          // Whoever plans a meeting is in it, once Zulip has said who that
+          // is; they can take themselves out like anyone else.
+          people: library.me === null ? [] : [{personId: library.me, role: ""}],
+          guests: [],
+          items: question
+            ? [
+                {
+                  questionId: question.id,
+                  goal: "",
+                  ownerId: null,
+                  success: "",
+                  toTry: "",
+                  tried: "",
+                  outcome: "",
+                },
+              ]
+            : [],
+          reading: [],
+          held: false,
+          thread: "",
+          event: null,
+          createdAt: now,
+        });
+        break;
+      }
+
+      case "save-plan": {
+        Object.assign(find(library.plans, action.id, "Meeting"), {
+          title: action.title,
+          date: action.date,
+          time: action.time,
+          minutes: action.minutes,
+          ...(action.zone !== undefined && {zone: action.zone}),
+        });
+        break;
+      }
+
+      case "plan-guest": {
+        const plan = find(library.plans, action.id, "Meeting");
+        plan.guests = plan.guests.filter((one) => one !== action.email);
+        if (action.on) {
+          plan.guests.push(action.email);
+        }
+
+        break;
+      }
+
+      case "plan-question": {
+        const plan = find(library.plans, action.id, "Meeting");
+        const question = find(library.questions, action.questionId, "Question");
+        if (!action.on) {
+          plan.items = plan.items.filter(
+            (item) => item.questionId !== question.id,
+          );
+        } else if (question.projectId !== plan.projectId) {
+          throw new Error("A meeting is about questions of its own project.");
+        } else if (
+          plan.items.every((item) => item.questionId !== question.id)
+        ) {
+          plan.items.push({
+            questionId: question.id,
+            goal: "",
+            ownerId: null,
+            success: "",
+            toTry: "",
+            tried: "",
+            outcome: "",
+          });
+        }
+
+        break;
+      }
+
+      case "plan-item": {
+        const {type, id, questionId, ...changes} = action;
+        const item = find(library.plans, id, "Meeting").items.find(
+          (one) => one.questionId === questionId,
+        );
+        if (!item) {
+          throw new Error("That question is not on this meeting.");
+        }
+
+        if (changes.ownerId !== undefined && changes.ownerId !== null) {
+          find(library.people, changes.ownerId, "Person");
+        }
+
+        Object.assign(
+          item,
+          Object.fromEntries(
+            Object.entries(changes).filter(([, value]) => value !== undefined),
+          ),
+        );
+        break;
+      }
+
+      case "plan-person": {
+        const plan = find(library.plans, action.id, "Meeting");
+        const {id} = personFor(library, action.name);
+        if (plan.people.every((one) => one.personId !== id)) {
+          plan.people.push({personId: id, role: ""});
+        }
+
+        break;
+      }
+
+      // Someone who is in the meeting only as the owner of a goal is put in
+      // it by being given a role.
+      case "plan-role": {
+        const plan = find(library.plans, action.id, "Meeting");
+        find(library.people, action.personId, "Person");
+        const one = plan.people.find(
+          (candidate) => candidate.personId === action.personId,
+        );
+        if (one) {
+          one.role = action.role;
+        } else {
+          plan.people.push({personId: action.personId, role: action.role});
+        }
+
+        break;
+      }
+
+      case "plan-drop-person": {
+        const plan = find(library.plans, action.id, "Meeting");
+        plan.people = plan.people.filter(
+          (one) => one.personId !== action.personId,
+        );
+        break;
+      }
+
+      case "plan-held": {
+        find(library.plans, action.id, "Meeting").held = action.held;
+        break;
+      }
+
+      case "plan-thread": {
+        find(library.plans, action.id, "Meeting").thread = action.thread;
+        break;
+      }
+
+      // One that is in the calendar is taken out of it first (see
+      // cancelPlanEvent), so that no event is left behind without it.
+      case "delete-plan": {
+        if (find(library.plans, action.id, "Meeting").event !== null) {
+          throw new Error("Cancel the meeting's calendar event first.");
+        }
+
+        remove(library.plans, action.id, "Meeting");
+        break;
+      }
+
+      // Acting needs seeing; the library's place on the service keeps its
+      // id once it has one.
+      case "agents": {
+        library.agents = {
+          see: action.see,
+          act: action.see && action.act,
+          space:
+            library.agents.space ?? (action.see ? crypto.randomUUID() : null),
+          // Seeing switched off, the window has taken them off the service.
+          kept: action.see ? library.agents.kept : [],
+        };
+        break;
+      }
+
+      case "agents-keep": {
+        find(library.projects, action.id, "Project");
+        if (!library.agents.kept.includes(action.id)) {
+          library.agents.kept.push(action.id);
+        }
+
         break;
       }
 
@@ -410,7 +910,19 @@ export class SriStore {
         break;
       }
 
+      // Its meetings go with it, so none of them may still be in the
+      // calendar, where its event would be left behind.
       case "delete-project": {
+        if (
+          library.plans.some(
+            (plan) => plan.projectId === action.id && plan.event !== null,
+          )
+        ) {
+          throw new Error(
+            "A meeting of this project is in Google Calendar. Cancel its event first.",
+          );
+        }
+
         removeProject(library, action.id);
         break;
       }
@@ -452,6 +964,9 @@ export class SriStore {
           threads: action.threads,
           sentTo: null,
           sentAt: null,
+          askedOn: action.askedOn,
+          people: [],
+          sample: false,
         });
         break;
       }
@@ -464,7 +979,19 @@ export class SriStore {
           projectId: action.projectId,
           askedBy: action.askedBy,
           threads: action.threads,
+          ...(action.askedOn !== undefined && {askedOn: action.askedOn}),
         });
+        break;
+      }
+
+      // Each name once, whatever its case, as it was first written.
+      case "question-people": {
+        const seen = new Set<string>();
+        find(library.questions, action.id, "Question").people =
+          action.people.filter((name) => {
+            const key = name.toLowerCase();
+            return !seen.has(key) && Boolean(seen.add(key));
+          });
         break;
       }
 
@@ -501,6 +1028,7 @@ export class SriStore {
           from: action.from,
           verdict: action.verdict,
           summary: action.summary,
+          answeredOn: action.answeredOn,
         });
         break;
       }
@@ -514,6 +1042,9 @@ export class SriStore {
           from: action.from,
           verdict: action.verdict,
           summary: action.summary,
+          ...(action.answeredOn !== undefined && {
+            answeredOn: action.answeredOn,
+          }),
         });
         break;
       }
@@ -561,6 +1092,8 @@ export class SriStore {
         break;
       }
     }
+
+    tidyPlans(library);
 
     // The file an answer names is that answer's own from then on; and an
     // answer's file that no answer names any more goes, unless it was only
