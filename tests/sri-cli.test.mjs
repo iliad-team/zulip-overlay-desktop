@@ -268,10 +268,31 @@ test("everything the tool writes is something the app reads", async (t) => {
   assert.equal(plan.items[0].outcome, "Agreed: unique.");
 
   // And what the app would send back of it is what is there: the tool left
-  // nothing in a form the app would rewrite.
+  // nothing in a form the app would rewrite. The app only says what the
+  // tool does not know of yet: that a next step is nobody's and came out of
+  // no meeting, and that nothing is to be read before the meeting.
   const back = sharedDocs(library, id);
+  const withWhatIsNew = (doc) => {
+    if (doc.kind === "project") {
+      return {
+        ...doc.body,
+        tasks: doc.body.tasks.map((step) => ({
+          ...step,
+          planId: null,
+          owner: null,
+        })),
+      };
+    }
+
+    return doc.kind === "plan" ? {...doc.body, reading: []} : doc.body;
+  };
+
   for (const doc of read.docs) {
-    assert.deepEqual(back.get(`${doc.kind}/${doc.id}`), doc.body, doc.kind);
+    assert.deepEqual(
+      back.get(`${doc.kind}/${doc.id}`),
+      withWhatIsNew(doc),
+      doc.kind,
+    );
   }
 
   // Everything can be read back in words, by a part of its name.

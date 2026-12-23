@@ -217,11 +217,21 @@ it is kept).
   Meetings with a transcript and the Google sign-in are not
   part of this: they are kept under the home folder and are this
   computer's.
-- **Overview** is the start page, kept to three short lists: what waits
-  for the person (meetings to look at, artifacts not yet marked, questions
-  not sent, next steps open; a kind with nothing waiting is left out), what
-  is coming up, and what was touched last. It repeats no panel: the column
-  beside it already says how much each holds. Above every page is a command
+- The side is called **Central command** where people read its name
+  (`workspaceName` in `app/common/sri.ts`, one place to change it); the
+  code, the library's folder, this file and the feature register keep
+  "SRI", and so do the overlay's two lines on the Zulip side ("→ SRI
+  question", "SRI project") and the tool in `sri-cli/`.
+- **Overview** is the start page, built around what the person has to do
+  and the meetings ahead (`homePanel`). "Your to-dos" are the open next
+  steps of the projects that are the person's or nobody's yet, ticked off
+  where they stand; one line under them says what else waits (meetings to
+  look at, artifacts not yet marked, questions not sent). "Upcoming
+  meetings" are the planned meetings and events ahead (`ahead`), a meeting
+  with who leads it, its agenda and what is to be read. "Projects" says
+  for each project, in its colour (`projectColor`: the colour Zulip shows
+  its channel in, or one of its own by its id), its next meeting, how its
+  questions stand and its first open next steps. Above every page is a command
   line (Cmd/Ctrl+K) that searches everything and runs commands; typing words
   nothing matches offers to ask them as a question or to start a project
   with that name.
@@ -512,7 +522,19 @@ it is kept).
   channel**, a link shown under its title that opens on the Zulip side.
   All of this is kept on this computer like the rest of the library:
   nobody is told that they were added, and nobody else sees the project,
-  until it is shared (below).
+  until it is on the overlay service (below), which it is from when it is
+  made. A next step (`tasks`) says whose it is (`ownerId`) and the planned
+  meeting it came out of (`planId`), and is changed one at a time
+  (`add-task`, `set-task`, `delete-task`), so that two people's changes
+  to different steps do not meet. A channel made for a project goes into
+  Zulip's channel folder "Projects" (`projectsFolder`): the folder is
+  looked for by name, made if Zulip lets the person (an administrator),
+  and otherwise the channel is made outside it and the notice says so.
+  For a project with a channel, its owner's app keeps the project's
+  people and the channel's the same (`syncChannelPeople`, once a minute):
+  `channelPeople` of the project, this computer's own, holds who was in
+  both when they were last compared, which is what tells an addition on
+  one side from a removal on the other.
 - **Planned meetings** (`plans` in the library, `SriPlan`) are a second
   kind of meeting beside those with a transcript: one that is still to be
   held. A planned meeting lives in one project and is about questions of
@@ -554,10 +576,21 @@ it is kept).
     project yet, it asks for the new project's name.
   - Its name, day, time and length are changed with Edit. **Mark as held**
     gives each question a box for what was agreed and what happens next.
+  - Its page shows the people as names across the top (**Add members**
+    opens the full list with roles) and keeps the middle for the agenda and
+    the **to-dos**: next steps of the project with this meeting as their
+    `planId`. **To read beforehand** (`reading`) names artifacts of this
+    library; `paperId` is this computer's own and is not shared, the name
+    and, once the file is in Zulip, its `url` are.
+  - In a calendar the meeting is named by `planName` (project, question,
+    how many more, who leads: whoever is in it as Lead, failing that as
+    Moderator), and its description begins with `planAgenda`.
   - **Post as a thread in the project's Zulip channel** posts the meeting
     as it stands (`planMarkdown`) into the channel the project names, in a
-    topic made of its day and name, under the name of whoever is signed in
-    to Zulip (`zulipPost` in `sri-zulip.ts`). The link to the thread is
+    topic made of its day and name (`planTopic`), under the name of whoever is signed in
+    to Zulip (`zulipPost` in `sri-zulip.ts`). What is to be read is put in
+    Zulip first (`sendReading`, `zulipUpload`), so that the thread links
+    to it. The link to the thread is
     kept; posting again goes to the same thread. With no Zulip tab open on
     that organization nothing is posted, and the page says so.
   - **Google Calendar** (the section of that name on a planned meeting's
@@ -582,11 +615,14 @@ it is kept).
     changed in Google Calendar itself is not read back.
     A sign-in from before the app asked for the calendar cannot do any of
     this and says so: Google has to be disconnected and connected again.
-- **Shared projects.** A project is shared with the people in it by the
-  button under its name; the overlay service then keeps it and gives it
-  to them and to nobody else. It needs a service that keeps projects (its
-  `/health` says `"projects": true`); against one that does not, nothing
-  is offered.
+- **Shared projects.** Every project is kept on the overlay service for
+  the people in it, from when it is made: a project that is neither
+  `shared` nor `left` is put there at the next bringing up to date
+  (`putOnServer`). `left` says that it was there and is not any more for
+  this person (taken out, or gone there); such a project is put back only
+  when asked ("Save it there again"). It needs a service that keeps
+  projects (its `/health` says `"projects": true`); against one that does
+  not, projects stay on the computer and their pages say so.
   - **What is shared** (`sharedDocs` in `app/common/sri-share.ts`): the
     project (name, description, notes, next steps, channel), each of its
     questions, their answers, each planned meeting, and for each person in
@@ -761,8 +797,10 @@ restore`), which the app then receives like any project the person
   description or in a question or answer, is shown by its channel and topic
   and opens that conversation on the Zulip side. Notes are text with live
   links until clicked, then a box to type in.
-- **Events** lists what is coming up (a retreat, a deadline), nearest first,
-  the sprint as a line with the events marked on it, and what is past. An
+- **Events** have no page of their own in the column: the Meetings page
+  lists what is coming up, planned meetings and events (a retreat, a
+  deadline) together, nearest first, then
+  the sprint as a line with the events marked on it, and at its foot what is past. An
   event has a page of its own: when and where it is, and details typed into
   where they are read (the plan, who is coming, links to Zulip threads),
   saved when the box is left. Its name, days and place are changed with
@@ -770,17 +808,17 @@ restore`), which the app then receives like any project the person
   `SriStore.seedSchedule` moves it into the list.
 - The bar also counts down to the nearest event ("Group retreat in 10
   days") and to the end of the sprint ("23 days left until the end of the
-  sprint"). A new library has neither: nothing is made up for the bar to
-  count down to, as if it were real. Events are added with New event, and
-  the sprint is set under Events. A click on the event's notice shows the
+  sprint", with the weeks beside the days from a week on). There is a
+  sprint a month: where none was set, or the one set is over, the bar
+  counts down to the end of the calendar month (`currentSprint`); no event
+  is made up. Events are added with New event, and
+  the sprint is set on the Meetings page. A click on the event's notice shows the
   event's page; a click on the sprint changes its name and dates. The ×
   hides that event's notice, which makes way for the next event's, until
   the event is next changed.
-- The **Command panel style** box at the bottom of SRI's left column switches
-  to a starship-console look. It changes colours, shapes and type only (the
-  last section of `sri.css`) and is remembered on this computer. The box is
-  at the same place in both looks, so a second click on the same spot
-  switches back; the numbers that make it so are explained at `.sri-skin`.
+- The command **Command panel style** of the command line switches
+  to a starship-console look and back. It changes colours, shapes and type only (the
+  last section of `sri.css`) and is remembered on this computer.
 
 To do:
 

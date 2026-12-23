@@ -2,7 +2,16 @@ import {z} from "zod";
 
 const title = z.string().trim().min(1).max(240);
 const projectLink = z.uuid().nullable();
-const task = z.object({id: z.uuid(), text: title, done: z.boolean()});
+// A next step of a project: something to do. `ownerId` is whose it is to
+// do and `planId` the planned meeting it came out of; both were added
+// later and are null where nobody said.
+const task = z.object({
+  id: z.uuid(),
+  text: title,
+  done: z.boolean(),
+  ownerId: z.uuid().nullable().default(null),
+  planId: z.uuid().nullable().default(null),
+});
 
 // A calendar day in local time, without a time of day or a zone.
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/v);
@@ -82,9 +91,17 @@ export const sriProjectSchema = z.object({
   openedAt: z.string().nullable(),
   members: members.default([]), // Added later, as is the channel
   channel: channelLink.default(""),
-  // Shared with the people in it through the overlay service (see
-  // sri-share.ts). Then the service says who is in it.
+  // Kept on the overlay service for the people in it (see sri-share.ts),
+  // which then says who is in it. A project is put there by itself once
+  // it is made; `left` says that it was there and is not any more for this
+  // person (taken out of it, or it is gone there), so that it is not put
+  // back unasked.
   shared: z.boolean().default(false),
+  left: z.boolean().default(false),
+  // The Zulip accounts that were last seen both in the project and in its
+  // channel: what tells someone newly put in one from someone taken out of
+  // the other (see SriWorkspace.syncChannelPeople). This computer's own.
+  channelPeople: z.array(z.number().int().positive()).max(2000).default([]),
 });
 
 const questionText = z.string().trim().min(1).max(500);
@@ -242,6 +259,20 @@ export const sriPlanSchema = z.object({
   // of this meeting only and are not kept among the library's people.
   guests: z.array(z.email().max(200)).max(100).default([]),
   items: z.array(planItem).max(50),
+  // What is to be read before the meeting: artifacts of this library
+  // (`paperId`, this computer's own) and, once the file was put in Zulip
+  // for the others, where it is there (`url`).
+  reading: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        title,
+        paperId: z.uuid().nullable().default(null),
+        url: z.string().max(2000).default(""),
+      }),
+    )
+    .max(50)
+    .default([]),
   held: z.boolean().default(false),
   thread: z.string().max(2000).default(""),
   // The event it is in Google Calendar, once it was put there: the event's
@@ -418,6 +449,47 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     thread: z.union([z.literal(""), z.url({protocol: /^https$/v}).max(2000)]),
   }),
   z.object({type: z.literal("delete-plan"), id: z.uuid()}),
+  // An artifact is put on a meeting as something to read before it, or
+  // taken off; `plan-reading-url` notes where its file is in Zulip.
+  z.object({type: z.literal("plan-reading"), id: z.uuid(), paperId: z.uuid()}),
+  z.object({
+    type: z.literal("plan-drop-reading"),
+    id: z.uuid(),
+    readingId: z.uuid(),
+  }),
+  z.object({
+    type: z.literal("plan-reading-url"),
+    id: z.uuid(),
+    readingId: z.uuid(),
+    url: z.union([z.literal(""), z.url({protocol: /^https$/v}).max(2000)]),
+  }),
+  // A next step of a project, on its own: added (with whose it is and the
+  // meeting it came out of), changed, or removed.
+  z.object({
+    type: z.literal("add-task"),
+    projectId: z.uuid(),
+    text: title,
+    ownerId: z.uuid().nullable().default(null),
+    planId: z.uuid().nullable().default(null),
+  }),
+  z.object({
+    type: z.literal("set-task"),
+    projectId: z.uuid(),
+    id: z.uuid(),
+    done: z.boolean().optional(),
+    ownerId: z.uuid().nullable().optional(),
+  }),
+  z.object({
+    type: z.literal("delete-task"),
+    projectId: z.uuid(),
+    id: z.uuid(),
+  }),
+  // Who was last seen both in a project and in its Zulip channel.
+  z.object({
+    type: z.literal("channel-people"),
+    id: z.uuid(),
+    people: z.array(z.number().int().positive()).max(2000),
+  }),
   // What the person's agents may see and have done (see `agents` above).
   z.object({type: z.literal("agents"), see: z.boolean(), act: z.boolean()}),
   // A project was put on the service for agents alone.
@@ -748,6 +820,113 @@ export function questionPlans(
   };
 }
 
+// The next steps that came out of a planned meeting, which are its
+// project's.
+export function planSteps(
+  library: SriLibrary,
+  planId: string,
+): SriProject["tasks"] {
+  return library.projects.flatMap((project) =>
+    project.tasks.filter((step) => step.planId === planId),
+  );
+}
+
+// Who leads a planned meeting: whoever is in it as Lead, failing that as
+// Moderator.
+export function planLead(
+  library: SriLibrary,
+  plan: SriPlan,
+): SriPerson | undefined {
+  const people = planPeople(library, plan);
+  const as = (role: string): SriPerson | undefined =>
+    people.find((one) => one.role.trim().toLowerCase() === role)?.person;
+  return as("lead") ?? as("moderator");
+}
+
+// The questions a planned meeting is about, in its order.
+function planQuestions(library: SriLibrary, plan: SriPlan): string[] {
+  return plan.items.map(
+    (item) =>
+      library.questions.find((one) => one.id === item.questionId)?.text ??
+      "A question since deleted",
+  );
+}
+
+// Whether a planned meeting's name is one that was made up for it and
+// says nothing of its own: "Meeting", or "Meeting on" a question, as that
+// was worded then.
+function planNameIsBare(plan: SriPlan, questions: string[]): boolean {
+  const name = plan.title.trim();
+  return (
+    name === "Meeting" ||
+    name.startsWith("Meeting on ") ||
+    questions.includes(name)
+  );
+}
+
+// What a planned meeting is called where its name stands alone, as in a
+// calendar: its project, the question it is about (and how many more), and
+// who leads it. A name the person gave it comes before the question.
+export function planName(
+  library: SriLibrary,
+  plan: SriPlan,
+  limit = 160,
+): string {
+  const project =
+    library.projects.find((one) => one.id === plan.projectId)?.title ?? "";
+  const questions = planQuestions(library, plan);
+  const lead = planLead(library, plan);
+  const more = questions.length > 1 ? ` (+${questions.length - 1} more)` : "";
+  const led = lead ? ` · led by ${lead.name}` : "";
+  const start = project === "" ? "" : `${project}: `;
+  const own = planNameIsBare(plan, questions) ? "" : plan.title.trim();
+  const about =
+    questions.length === 0
+      ? plan.title.trim()
+      : own === ""
+        ? questions[0]!
+        : `${own}: ${questions[0]!}`;
+  // What is cut short is the question, not who leads.
+  const room = Math.max(20, limit - start.length - more.length - led.length);
+  const cut =
+    about.length > room ? `${about.slice(0, room - 1).trimEnd()}…` : about;
+  return `${start}${cut}${more}${led}`;
+}
+
+// The same in the few words a Zulip topic has room for, after its day.
+export function planTopic(library: SriLibrary, plan: SriPlan): string {
+  const questions = planQuestions(library, plan);
+  const name =
+    questions.length > 0 && planNameIsBare(plan, questions)
+      ? questions[0]!
+      : plan.title;
+  return [plan.date ?? "", name].join(" ").trim().slice(0, 60).trim();
+}
+
+// The agenda of a planned meeting in a few lines, for the top of what a
+// calendar shows of it: who leads, and the questions in their order, each
+// with what the meeting is to reach on it.
+export function planAgenda(library: SriLibrary, plan: SriPlan): string {
+  const project =
+    library.projects.find((one) => one.id === plan.projectId)?.title ?? "";
+  const lead = planLead(library, plan);
+  const questions = planQuestions(library, plan);
+  return [
+    [project, lead ? `led by ${lead.name}` : ""].filter(Boolean).join(" · "),
+    ...(questions.length === 0
+      ? ["Agenda: no question yet."]
+      : [
+          "Agenda:",
+          ...questions.map((text, index) => {
+            const goal = plan.items[index]!.goal.trim().split("\n")[0] ?? "";
+            return `${index + 1}. ${text}${goal === "" ? "" : ` (goal: ${goal})`}`;
+          }),
+        ]),
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 // A planned meeting as text for its thread in Zulip: when it is and who is
 // in it, then each question with what the meeting is to reach on it; once
 // it was held, what was agreed.
@@ -757,6 +936,7 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
     library.people.find((one) => one.id === id)?.name ?? "";
   const line = (label: string, text: string): string[] =>
     text.trim() === "" ? [] : [`- **${label}:** ${text.trim()}`];
+  const steps = planSteps(library, plan.id);
   const when =
     plan.date === null
       ? "No day yet"
@@ -803,8 +983,38 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
         ...(plan.held ? line("Agreed", item.outcome) : []),
       ];
     }),
+    // What is to be read before it: a link where the file is in Zulip.
+    ...(plan.reading.length === 0
+      ? []
+      : [
+          "",
+          "**To read beforehand**",
+          ...plan.reading.map((one) =>
+            one.url === "" ? `- ${one.title}` : `- [${one.title}](${one.url})`,
+          ),
+        ]),
+    // The next steps that came out of it, with whose each is.
+    ...(steps.length === 0
+      ? []
+      : [
+          "",
+          "**To do**",
+          ...steps.map(
+            (step) =>
+              `- ${step.done ? "✔ " : ""}${step.text}${
+                name(step.ownerId) === "" ? "" : ` (${name(step.ownerId)})`
+              }`,
+          ),
+        ]),
   ].join("\n");
 }
+
+// What this side of the app is called where people read its name. The
+// code, the library's folder and the research collection keep "SRI".
+export const workspaceName = "Central command";
+
+// The channel folder in Zulip that the channels made for projects go into.
+export const projectsFolder = "Projects";
 
 export function emptyLibrary(): SriLibrary {
   return {
@@ -1017,27 +1227,59 @@ export function eventText(
 const count = (days: number): string =>
   `${days} ${days === 1 ? "day" : "days"}`;
 
-// The sprint's countdown and how much of it is over (0 to 1), or undefined
-// without a sprint. The sprint's name is written to read inside a sentence
-// ("the sprint", "Sprint 14").
+// A number of days in weeks as well, for a week or more: " (3 weeks and 1
+// day)"; nothing for less than a week.
+function inWeeks(days: number): string {
+  if (days < 7) {
+    return "";
+  }
+
+  const weeks = Math.floor(days / 7);
+  const rest = days % 7;
+  return ` (${weeks} ${weeks === 1 ? "week" : "weeks"}${
+    rest === 0 ? "" : ` and ${count(rest)}`
+  })`;
+}
+
+// The sprint that is counted down to: the one that was set, until it is
+// over; otherwise the calendar month, since there is a sprint a month.
+// `set` says which.
+export function currentSprint(
+  schedule: SriSchedule | null,
+  today: string,
+): {label: string; start: string; end: string; set: boolean} {
+  const set = schedule?.sprint;
+  if (set && set.end >= today) {
+    return {...set, set: true};
+  }
+
+  const [year, month] = today.split("-").map(Number);
+  const first = new Date(year!, month! - 1, 1);
+  return {
+    label: `the ${first.toLocaleDateString("en", {month: "long"})} sprint`,
+    start: toDay(first),
+    end: toDay(new Date(year!, month!, 0)),
+    set: false,
+  };
+}
+
+// The sprint's countdown, in days and in weeks, and how much of it is over
+// (0 to 1). The sprint's name is written to read inside a sentence ("the
+// sprint", "Sprint 14").
 export function sprintStatus(
   schedule: SriSchedule | null,
   today: string,
-): {text: string; done: number; left: number} | undefined {
-  if (!schedule?.sprint) {
-    return undefined;
-  }
-
-  const {label: name, start, end} = schedule.sprint;
+): {text: string; done: number; left: number} {
+  const {label: name, start, end} = currentSprint(schedule, today);
   const length = Math.max(1, daysBetween(start, end));
   const left = daysBetween(today, end);
   const before = daysBetween(today, start);
   const done = Math.min(1, Math.max(0, daysBetween(start, today) / length));
   let text;
   if (before > 0) {
-    text = `${name} starts in ${count(before)}`;
+    text = `${name} starts in ${count(before)}${inWeeks(before)}`;
   } else if (left > 0) {
-    text = `${count(left)} left until the end of ${name}`;
+    text = `${count(left)}${inWeeks(left)} left until the end of ${name}`;
   } else if (left === 0) {
     text = `last day of ${name}`;
   } else {

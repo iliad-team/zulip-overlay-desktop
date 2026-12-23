@@ -127,6 +127,30 @@ export function registerSri(window: BrowserWindow): void {
   // so that a library full of papers does not hold everything else up.
   const filesAt = (space: string): string =>
     `${overlayServiceUrl}/projects/${space}/files`;
+  ipcMain.handle("sri-paper-data", async (event, id, most) => {
+    authorize(event);
+    const paper = store
+      .read()
+      .papers.find((one) => one.id === z.uuid().parse(id) && !one.ofAnswer);
+    if (!paper || paper.size > z.number().int().positive().parse(most)) {
+      return undefined;
+    }
+
+    try {
+      const body = await fs.promises.readFile(store.paperPath(paper.id));
+      // Named as the artifact is, not as its copy in the library.
+      const ending = path.extname(paper.fileName);
+      const name = paper.title.replaceAll(/[\\\/:*?"<>\|\p{Cc}]/gv, " ").trim();
+      return {
+        name: name.toLowerCase().endsWith(ending.toLowerCase())
+          ? name
+          : `${name}${ending}`,
+        data: body.toString("base64"),
+      };
+    } catch {
+      return undefined;
+    }
+  });
   ipcMain.handle("sri-files-mirror", async (event, token, limit) => {
     authorize(event);
     const sign = z.string().min(1).max(400).parse(token);

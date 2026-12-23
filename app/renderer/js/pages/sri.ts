@@ -47,11 +47,14 @@ import {
   zonePlace,
   zulipChannelLink,
   planMarkdown,
+  planTopic,
   sprintStatus,
   sriDestinations,
   sriActionSchema,
   sriVerdicts,
+  projectsFolder,
   threadLabel,
+  workspaceName,
   toDay,
   upcomingEvents,
   zulipChannel,
@@ -92,7 +95,10 @@ import {
 } from "./sri-views.ts";
 import {
   zulipChannelMembers,
+  zulipChannelPeople,
+  zulipColors,
   zulipCreateChannel,
+  zulipUpload,
   zulipMe,
   zulipPeople,
   zulipPost,
@@ -105,13 +111,16 @@ import {
 // that was all they were.
 const pages = [
   ["home", "Overview"],
-  ["questions", "Questions & answers"],
   ["meetings", "Meetings"],
   ["projects", "My projects"],
+  ["questions", "Questions & answers"],
   ["papers", "My artifacts"],
-  ["events", "Events"],
   ["agents", "Agents"],
 ] as const;
+
+// The largest file that is put in Zulip as something to read before a
+// meeting; Zulip itself takes no more than about this.
+const readingLimit = 20_000_000;
 
 // What the page asks of the window around it.
 type Hooks = {
@@ -316,6 +325,16 @@ export class SriWorkspace {
   private planBusy = false; // Google is being asked about its event
   // Who is in the Zulip channel of the open meeting's project.
   private channelMembers: Set<number> | undefined;
+  // Whether a planned meeting's people are shown in full, with the ways to
+  // add to them, or as the names across its top alone.
+  private planPeopleOpen = false;
+  // The colour Zulip gives each channel for whoever is signed in.
+  private channelColors = new Map<number, string>();
+  private channelSyncing = false;
+  private shareableAsked = 0; // When the service last said what it keeps
+  // Whom Zulip would not put in a channel or take out of it, so that it is
+  // not asked again every minute: "project/account/in" or ".../out".
+  private readonly channelRefused = new Set<string>();
   private reader: View["reader"]; // The artifact whose page is open
   private editingNotes = false;
   private eventId: string | undefined; // The event whose page is open
@@ -576,7 +595,7 @@ export class SriWorkspace {
       this.eventDialog(this.library.events.find((item) => item.id === id));
     },
     "delete-event": (id) => {
-      this.page = "events";
+      this.page = "meetings";
       void this.send({type: "delete-event", id}, "Event deleted.");
     },
     "edit-event-detail": () => {
@@ -736,9 +755,35 @@ export class SriWorkspace {
       }
     },
     "delete-step": (id) => {
-      void this.saveProject(this.projectId, (project) => ({
-        tasks: project.tasks.filter((task) => task.id !== id),
-      }));
+      const project = this.library.projects.find((one) =>
+        one.tasks.some((task) => task.id === id),
+      );
+      if (project) {
+        void this.flushNotes().then(async () =>
+          this.send({type: "delete-task", projectId: project.id, id}),
+        );
+      }
+    },
+    // The people of a planned meeting, with what each is there as and the
+    // ways to add to them, are shown or folded away again.
+    "plan-people": () => {
+      this.planPeopleOpen = !this.planPeopleOpen;
+      this.render();
+      if (this.planPeopleOpen) {
+        this.main.querySelector<HTMLElement>(".sri-plan-person-input")?.focus();
+      }
+    },
+    "plan-drop-reading": (id) => {
+      if (this.planId !== undefined) {
+        void this.send({
+          type: "plan-drop-reading",
+          id: this.planId,
+          readingId: id,
+        });
+      }
+    },
+    "plan-upload": () => {
+      void this.uploadReading();
     },
     filter: (id) => {
       this.filter = filters.find(([name]) => name === id)?.[0] ?? "all";
@@ -823,12 +868,8 @@ export class SriWorkspace {
     root.innerHTML = html`
       <aside class="sri-rail">
         <div class="sri-rail-head"></div>
-        <nav class="sri-nav" aria-label="SRI panels"></nav>
+        <nav class="sri-nav" aria-label="Panels"></nav>
         <div class="sri-rail-fill"></div>
-        <label class="sri-skin" title="A starship-console look for this page">
-          <input class="sri-skin-box" type="checkbox" data-change="skin" />
-          <span class="sri-skin-label">Command panel style</span>
-        </label>
         <p class="sri-local">Kept on this computer only</p>
       </aside>
       <div class="sri-body">
@@ -874,7 +915,6 @@ export class SriWorkspace {
     );
     const skin = readSkin();
     document.body.classList.toggle("sri-console", skin);
-    root.querySelector<HTMLInputElement>(".sri-skin-box")!.checked = skin;
     this.listen();
     this.render();
     void this.countMeetings();
@@ -884,9 +924,18 @@ export class SriWorkspace {
     let ticks = 0;
     const timer = setInterval(() => {
       ticks += 1;
-      const shared = this.library.projects.some((one) => one.shared);
+      const shared = this.library.projects.some(
+        (one) => one.shared || !one.left,
+      );
       if (this.root.hidden) {
         return;
+      }
+
+      // Once a minute: who is in each project's Zulip channel, and the
+      // colours Zulip gives the channels.
+      if (ticks % 4 === 0) {
+        void this.syncChannelPeople();
+        void this.loadColors();
       }
 
       // Signed out of Zulip, or in as someone else: SRI follows.
@@ -930,8 +979,9 @@ export class SriWorkspace {
 
   private async apply(action: SriAction): Promise<void> {
     this.library = await ipcRenderer.invoke("sri-action", action);
-    // What was changed in a shared project is sent on a moment later.
-    if (this.library.projects.some((one) => one.shared)) {
+    // What was changed in a project is sent on a moment later, and a
+    // project that was just made is put on the service.
+    if (this.library.projects.some((one) => one.shared || !one.left)) {
       clearTimeout(this.syncTimer);
       this.syncTimer = setTimeout(() => {
         void this.syncShared();
@@ -1036,7 +1086,17 @@ export class SriWorkspace {
 
   // One round of it; says in words how it went.
   private async syncOnce(): Promise<string> {
+    // A service that kept no projects may have been replaced by one that
+    // does: it is asked again every ten minutes.
+    if (
+      this.shareable === false &&
+      Date.now() - this.shareableAsked > 10 * 60_000
+    ) {
+      this.shareable = undefined;
+    }
+
     if (this.shareable === undefined) {
+      this.shareableAsked = Date.now();
       const health = await this.service("GET", "/health");
       if (health.status !== 200) {
         return `Not up to date: ${this.refusal(health)}.`;
@@ -1057,6 +1117,24 @@ export class SriWorkspace {
     }
 
     await this.keepForAgents();
+    // A project is kept on the service from when it is made: one that is
+    // not there yet is put there now, with the people in it.
+    let problem = "";
+    for (const project of this.library.projects) {
+      if (!project.shared && !project.left) {
+        // eslint-disable-next-line no-await-in-loop
+        const put = await this.putOnServer(project.id);
+        problem = put.problem === "" ? problem : put.problem;
+        if (put.without > 0) {
+          this.notify(
+            `${project.title} is saved on Iliad's server. ${plural(put.without, "person", "people")} without a Zulip account ${
+              put.without === 1 ? "is" : "are"
+            } not in it there.`,
+          );
+        }
+      }
+    }
+
     const listed = await this.service("GET", "/projects");
     const list = shareListSchema.safeParse(listed.body);
     if (listed.status !== 200 || !list.success) {
@@ -1065,7 +1143,6 @@ export class SriWorkspace {
 
     let step = await this.shareStep({step: "revs"});
     const mine = new Set(list.data.projects.map((one) => one.id));
-    let problem = "";
     for (const id of new Set([...mine, ...Object.keys(step.revs)])) {
       if (!mine.has(id)) {
         // Left, taken out, or the project is gone: what is here stays.
@@ -1144,25 +1221,8 @@ export class SriWorkspace {
       this.spaceMade = space;
     }
 
-    for (const project of this.library.projects) {
-      if (
-        !project.shared &&
-        project.members.every((member) => member.personId === me.id)
-      ) {
-        // eslint-disable-next-line no-await-in-loop
-        const made = await this.service("POST", "/projects", {id: project.id});
-        if (made.status === 200 || made.status === 409) {
-          // eslint-disable-next-line no-await-in-loop
-          await this.shareStep({step: "begin", id: project.id});
-          // Remembered as there for agents, to be taken off with them.
-          // eslint-disable-next-line no-await-in-loop
-          this.library = await ipcRenderer.invoke("sri-action", {
-            type: "agents-keep",
-            id: project.id,
-          });
-        }
-      }
-    }
+    // The projects are on the service whatever this says: every project
+    // is kept there from when it is made (see syncOnce).
   }
 
   // The sign-in to the overlay service, from the Zulip page.
@@ -1620,26 +1680,8 @@ export class SriWorkspace {
         this.spaceMade = undefined;
       }
 
-      for (const project of this.library.projects) {
-        // Those that were there for agents alone; one the person shared
-        // themselves stays shared.
-        if (
-          project.shared &&
-          project.members.length <= 1 &&
-          before.kept.includes(project.id)
-        ) {
-          // eslint-disable-next-line no-await-in-loop
-          const left = await this.service(
-            "PUT",
-            `/projects/${project.id}/members/${me.zulipId}`,
-            {role: null},
-          );
-          if (left.status === 200) {
-            // eslint-disable-next-line no-await-in-loop
-            await this.shareStep({step: "end", id: project.id});
-          }
-        }
-      }
+      // The projects stay where they are: every project is kept on the
+      // service, for the people in it, whatever agents may see.
     }
 
     await this.send(
@@ -1649,8 +1691,8 @@ export class SriWorkspace {
           ? act
             ? "Your agents can now act through this app."
             : "Your agents can no longer act through this app."
-          : "Your agents now see everything in your SRI."
-        : "Taken off the server again: your agents see only the projects you share.",
+          : `Your agents now see everything in your ${workspaceName}.`
+        : "Taken off the server again: your agents see only the projects you are in.",
     );
     void this.syncShared();
   }
@@ -1674,28 +1716,32 @@ export class SriWorkspace {
     this.changed();
   }
 
-  // Begins to share a project with the people in it: the service is told
-  // of it and of them, and everything of it is sent.
-  private async shareProject(id: string): Promise<void> {
+  // Puts a project on the overlay service for the people in it: the
+  // service is told of it and of them, and everything of it is sent with
+  // the next bringing up to date. Says why it could not be (`problem`), and
+  // how many of its people have no Zulip account and so are not in it
+  // there.
+  private async putOnServer(
+    id: string,
+  ): Promise<{problem: string; without: number}> {
     const project = this.library.projects.find((one) => one.id === id);
     const me = this.library.people.find((one) => one.id === this.library.me);
     if (!project) {
-      return;
+      return {problem: "", without: 0};
     }
 
     if (me?.zulipId === null || me === undefined) {
-      this.notify(
-        "Not shared: open the organization in the Zulip tab once, so that the app knows which account is yours.",
-        true,
-      );
-      return;
+      return {
+        problem:
+          "open the organization in the Zulip tab once, so that the app knows which account is yours",
+        without: 0,
+      };
     }
 
     const made = await this.service("POST", "/projects", {id});
-    // 409: shared already, perhaps from here and cut short; go on.
+    // 409: there already, perhaps from here and cut short; go on.
     if (made.status !== 200 && made.status !== 409) {
-      this.notify(`Not shared: ${this.refusal(made)}.`, true);
-      return;
+      return {problem: this.refusal(made), without: 0};
     }
 
     const others = project.members.flatMap((member) => {
@@ -1714,20 +1760,39 @@ export class SriWorkspace {
     }
 
     await this.shareStep({step: "begin", id});
+    return {
+      problem: "",
+      without: others.filter((one) => one.person.zulipId === null).length,
+    };
+  }
+
+  // The same, asked for by the person: of a project that is on this
+  // computer only because they were taken out of it there, or it was gone.
+  private async shareProject(id: string): Promise<void> {
+    const put = await this.putOnServer(id);
+    if (put.problem !== "") {
+      this.notify(`Not saved on Iliad's server: ${put.problem}.`, true);
+      return;
+    }
+
     await this.syncShared();
-    // Drawn afresh whatever the bringing up to date found: the project is
-    // shared now, and its page has to say so.
+    // Drawn afresh whatever the bringing up to date found: its page has to
+    // say where the project is now.
     this.redrawOwed = false;
     this.changed();
-    const left = others.filter((one) => one.person.zulipId === null).length;
+    const there =
+      this.library.projects.find((one) => one.id === id)?.shared === true;
     this.notify(
-      `Shared with the people in it.${
-        left > 0
-          ? ` ${plural(left, "person", "people")} without a Zulip account ${
-              left === 1 ? "is" : "are"
-            } not in the shared project.`
-          : ""
-      }`,
+      there
+        ? `Saved on Iliad's server for the people in it.${
+            put.without > 0
+              ? ` ${plural(put.without, "person", "people")} without a Zulip account ${
+                  put.without === 1 ? "is" : "are"
+                } not in it there.`
+              : ""
+          }`
+        : "Not saved on Iliad's server: a project of this name is there, and you are not in it. Ask one of its owners to put you in.",
+      !there,
     );
   }
 
@@ -1760,6 +1825,9 @@ export class SriWorkspace {
     await this.syncShared();
     this.redrawOwed = false;
     this.changed();
+    // Whoever was put in or taken out is put in the project's Zulip
+    // channel or taken out of it.
+    void this.syncChannelPeople();
     return done.status === 200;
   }
 
@@ -1933,7 +2001,8 @@ export class SriWorkspace {
       if (fold) {
         this.toggleFold(fold);
       } else if (go) {
-        const page = pages.find(([name]) => name === go.dataset.go)?.[0];
+        const asked = go.dataset.go === "events" ? "meetings" : go.dataset.go;
+        const page = pages.find(([name]) => name === asked)?.[0];
         this.navigate(page ?? "home");
       } else if (act) {
         this.act(act);
@@ -1968,20 +2037,37 @@ export class SriWorkspace {
       }
 
       const {change, id} = target.dataset;
-      if (change === "skin" && target instanceof HTMLInputElement) {
-        this.setSkin(target.checked);
-      } else if (
+      if (
         (change === "agents-see" || change === "agents-act") &&
         target instanceof HTMLInputElement
       ) {
         void this.setAgents(change, target.checked);
-      } else if (change === "step" && target instanceof HTMLInputElement) {
-        const done = target.checked;
-        void this.saveProject(this.projectId, (project) => ({
-          tasks: project.tasks.map((task) =>
-            task.id === id ? {...task, done} : task,
-          ),
-        }));
+      } else if (
+        id !== undefined &&
+        (change === "step" || change === "step-owner")
+      ) {
+        const project = this.library.projects.find((one) =>
+          one.tasks.some((task) => task.id === id),
+        );
+        if (project) {
+          const {checked, value} = target as HTMLInputElement;
+          void this.flushNotes().then(async () =>
+            this.send({
+              type: "set-task",
+              projectId: project.id,
+              id,
+              ...(change === "step"
+                ? {done: checked}
+                : {ownerId: value === "" ? null : value}),
+            }),
+          );
+        }
+      } else if (change === "plan-attach" && target.value !== "") {
+        void this.send({
+          type: "plan-reading",
+          id: this.planId ?? "",
+          paperId: target.value,
+        });
       } else if (id !== undefined && change?.startsWith("paper-")) {
         void this.changePaper(id, change, target);
       } else if (change === "plan-add-question" && target.value !== "") {
@@ -2304,7 +2390,6 @@ export class SriWorkspace {
 
   private setSkin(on: boolean): void {
     document.body.classList.toggle("sri-console", on);
-    this.root.querySelector<HTMLInputElement>(".sri-skin-box")!.checked = on;
     try {
       localStorage.setItem("sri-console", on ? "1" : "0");
     } catch {
@@ -3253,8 +3338,10 @@ export class SriWorkspace {
     }
   }
 
-  private navigate(page: Page, id?: string): void {
+  private navigate(to: Page, id?: string): void {
     this.leave();
+    // Events are on the page of the meetings.
+    const page = to === "events" ? "meetings" : to;
     if (page === "meetings") {
       void this.openMeetings();
     } else if (page === "meeting" && id !== undefined) {
@@ -3279,6 +3366,7 @@ export class SriWorkspace {
       this.questionId = id;
     } else if (page === "plan") {
       this.planId = id;
+      this.planPeopleOpen = false;
       // Whether Google is signed in to is asked afresh for its page, and
       // who is in the project's Zulip channel.
       void this.openMeetings();
@@ -3360,20 +3448,31 @@ export class SriWorkspace {
         break;
       }
 
+      // A next step: of the project named on the form, and where the form
+      // stands on a planned meeting's page, come out of that meeting.
       case "add-step": {
-        void this.saveProject(
-          this.projectId,
-          (project) => ({
-            tasks: [
-              ...project.tasks,
-              {id: crypto.randomUUID(), text, done: false},
-            ],
-          }),
-          true,
-          form,
-        ).then(() => {
-          this.main.querySelector<HTMLElement>(".sri-step-input")?.focus();
-        });
+        const projectId = form.dataset.project ?? this.projectId ?? "";
+        const owner = field(data, "owner");
+        const again = form.dataset.plan
+          ? ".sri-plan-todos .sri-step-input"
+          : ".sri-step-input";
+        void this.flushNotes()
+          .then(async () =>
+            this.send(
+              {
+                type: "add-task",
+                projectId,
+                text,
+                ownerId: owner === "" ? null : owner,
+                planId: form.dataset.plan ?? null,
+              },
+              "",
+              form,
+            ),
+          )
+          .then(() => {
+            this.main.querySelector<HTMLElement>(again)?.focus();
+          });
         break;
       }
 
@@ -3737,9 +3836,9 @@ export class SriWorkspace {
           <h1 class="sri-title">Signed out</h1>
         </div>
         <p class="sri-empty sri-signed-out">
-          Nobody is signed in to Zulip. SRI shows the questions, projects and
-          meetings of whoever is signed in there: sign in on the Zulip side, and
-          yours are here again.
+          Nobody is signed in to Zulip. ${workspaceName} shows the questions,
+          projects and meetings of whoever is signed in there: sign in on the
+          Zulip side, and yours are here again.
         </p>`.html;
       this.root.dataset.page = "signed-out";
       return;
@@ -3812,7 +3911,7 @@ export class SriWorkspace {
     // Where the library is kept, which a shared project changes.
     this.root.querySelector(".sri-local")!.textContent =
       this.library.projects.some((one) => one.shared)
-        ? "Kept on this computer; shared projects also on Iliad's server"
+        ? "Kept on this computer; projects also on Iliad's server"
         : "Kept on this computer only";
     this.root.querySelector(".sri-drop-overlay")!.textContent =
       `Drop files to add them to ${
@@ -3830,7 +3929,8 @@ export class SriWorkspace {
       artifact: "papers",
       reading: "papers",
       meeting: "meetings",
-      event: "events",
+      event: "meetings",
+      events: "meetings",
     };
     const current = owners[this.page] ?? this.page;
     const {projects, questions, events} = this.library;
@@ -3896,6 +3996,8 @@ export class SriWorkspace {
       questionId: this.questionId,
       planId: this.planId,
       planBusy: this.planBusy,
+      planPeopleOpen: this.planPeopleOpen,
+      channelColors: this.channelColors,
       otherLibraries: this.otherLibraries,
       channelMembers: this.channelMembers,
       shareState: this.shareState,
@@ -4751,6 +4853,7 @@ export class SriWorkspace {
           name: project.title.slice(0, 60),
           description: project.description.slice(0, 1024),
           members: me?.zulipId ? members : [],
+          folder: projectsFolder,
         }),
       );
     } catch {
@@ -4772,6 +4875,7 @@ export class SriWorkspace {
           id: z.number().int().positive(),
           origin: z.url(),
           existed: z.boolean().catch(false),
+          filed: z.boolean().catch(false),
         }),
         z.object({ok: z.literal(false), error: z.string().catch("")}),
       ])
@@ -4799,8 +4903,339 @@ export class SriWorkspace {
       },
       made.data.existed
         ? `A channel named ${name} was there already: the project is linked to it.`
-        : `Made the private channel ${name}, with ${plural(Math.max(1, members.length), "person", "people")} in it.`,
+        : `Made the private channel ${name}, with ${plural(Math.max(1, members.length), "person", "people")} in it${
+            made.data.filed
+              ? `, in the folder ${projectsFolder}.`
+              : `. Zulip has no channel folder named ${projectsFolder} and only an administrator can make one: once there is one, new project channels go into it.`
+          }`,
     );
+    void this.loadColors();
+  }
+
+  // The colour Zulip gives each channel for whoever is signed in, which a
+  // project discussed in that channel is shown in.
+  private async loadColors(): Promise<void> {
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(undefined, zulipScript(zulipColors));
+    } catch {
+      return;
+    }
+
+    const read = z
+      .object({colors: z.array(z.tuple([z.number(), z.string()]))})
+      .safeParse(said);
+    if (!read.success) {
+      return;
+    }
+
+    const before = JSON.stringify([...this.channelColors]);
+    this.channelColors = new Map(read.data.colors);
+    if (JSON.stringify([...this.channelColors]) !== before) {
+      this.redrawWhenIdle();
+    }
+  }
+
+  // Who is in a channel, as Zulip numbers; undefined if Zulip did not say.
+  private async channelPeople(channel: {
+    origin: string;
+    id: number;
+  }): Promise<Set<number> | undefined> {
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        channel.origin,
+        zulipScript(zulipChannelMembers, channel.id),
+      );
+    } catch {
+      return undefined;
+    }
+
+    const read = z
+      .object({members: z.array(z.number().int().positive())})
+      .safeParse(said);
+    return read.success ? new Set(read.data.members) : undefined;
+  }
+
+  // Keeps who is in a project and who is in its Zulip channel the same,
+  // for the projects this person owns: someone put in one is put in the
+  // other, and someone taken out of one is taken out of the other. Which
+  // of the two it was is told by who was in both when they were last
+  // compared (`channelPeople` of the project); the first time, nobody is
+  // taken out of either. Zulip's accounts that are not people (bots) and
+  // people the library does not know are left alone.
+  private async syncChannelPeople(): Promise<void> {
+    const me = this.library.people.find((one) => one.id === this.library.me);
+    if (this.channelSyncing || me?.zulipId === null || me === undefined) {
+      return;
+    }
+
+    this.channelSyncing = true;
+    try {
+      for (const {id} of this.library.projects) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.syncChannelOf(id, me.zulipId);
+      }
+    } finally {
+      this.channelSyncing = false;
+    }
+  }
+
+  private async syncChannelOf(id: string, mine: number): Promise<void> {
+    const project = this.library.projects.find((one) => one.id === id);
+    const channel = zulipChannel(project?.channel ?? "");
+    const byPerson = new Map(this.library.people.map((one) => [one.id, one]));
+    const own = project?.members.find(
+      (one) => byPerson.get(one.personId)?.zulipId === mine,
+    );
+    if (!project?.shared || !channel || own?.role !== "owner") {
+      return;
+    }
+
+    const inChannel = await this.channelPeople(channel);
+    // Only a list that names this person is one to act on.
+    if (!inChannel?.has(mine)) {
+      return;
+    }
+
+    const known = new Map(
+      this.library.people.flatMap((one) =>
+        one.zulipId === null ? [] : [[one.zulipId, one] as const],
+      ),
+    );
+    const inProject = new Set(
+      project.members.flatMap(
+        (one) => byPerson.get(one.personId)?.zulipId ?? [],
+      ),
+    );
+    const before = new Set(project.channelPeople);
+    const toProject = [...inChannel].filter(
+      (one) => !inProject.has(one) && !before.has(one) && known.has(one),
+    );
+    const outOfChannel = [...inChannel].filter(
+      (one) =>
+        !inProject.has(one) &&
+        before.has(one) &&
+        !this.channelRefused.has(`${id}/${one}/out`),
+    );
+    const toChannel = [...inProject].filter(
+      (one) => !inChannel.has(one) && !before.has(one),
+    );
+    const outOfProject = [...inProject].filter(
+      (one) => !inChannel.has(one) && before.has(one) && one !== mine,
+    );
+    const names = (ids: number[]): string =>
+      ids.map((one) => known.get(one)?.name ?? `account ${one}`).join(", ");
+    const place = threadLabel(project.channel);
+    const said: string[] = [];
+    const inZulip = async (people: number[], on: boolean): Promise<boolean> => {
+      let answer: unknown;
+      try {
+        answer = await this.hooks.inZulip(
+          channel.origin,
+          zulipScript(zulipChannelPeople, {
+            channel: channel.id,
+            people,
+            in: on,
+          }),
+        );
+      } catch {
+        answer = undefined;
+      }
+
+      const read = z
+        .union([
+          z.object({ok: z.literal(true)}),
+          z.object({ok: z.literal(false), error: z.string().catch("")}),
+        ])
+        .safeParse(answer);
+      if (read.success && read.data.ok) {
+        return true;
+      }
+
+      for (const one of people) {
+        this.channelRefused.add(`${id}/${one}/${on ? "in" : "out"}`);
+      }
+
+      said.push(
+        `Zulip did not ${on ? "put" : "take"} ${names(people)} ${
+          on ? "in" : "out of"
+        } ${place}${read.success && !read.data.ok ? `: ${read.data.error}` : "."}`,
+      );
+      return false;
+    };
+
+    // More than this many at once is a channel that was never the
+    // project's own: they are not all put in the project unasked.
+    if (toProject.length > 40) {
+      said.push(
+        `${place} has ${toProject.length} people who are not in ${project.title}: too many to put in the project by itself. Add those who belong in it by name.`,
+      );
+    } else {
+      for (const one of toProject) {
+        // eslint-disable-next-line no-await-in-loop
+        const put = await this.service(
+          "PUT",
+          `/projects/${id}/members/${one}`,
+          {role: "member"},
+        );
+        if (put.status === 200) {
+          inProject.add(one);
+        }
+      }
+
+      if (toProject.some((one) => inProject.has(one))) {
+        said.push(
+          `${names(toProject.filter((one) => inProject.has(one)))} ${
+            toProject.length === 1 ? "is" : "are"
+          } in ${place}, and now in ${project.title} too.`,
+        );
+      }
+    }
+
+    const fresh = toChannel.filter(
+      (one) => !this.channelRefused.has(`${id}/${one}/in`),
+    );
+    if (fresh.length > 0 && (await inZulip(fresh, true))) {
+      for (const one of fresh) {
+        inChannel.add(one);
+      }
+
+      said.push(`${names(fresh)} put in ${place}.`);
+    }
+
+    if (outOfChannel.length > 0 && (await inZulip(outOfChannel, false))) {
+      for (const one of outOfChannel) {
+        inChannel.delete(one);
+      }
+
+      said.push(`${names(outOfChannel)} taken out of ${place}.`);
+    }
+
+    for (const one of outOfProject) {
+      // eslint-disable-next-line no-await-in-loop
+      const out = await this.service("PUT", `/projects/${id}/members/${one}`, {
+        role: null,
+      });
+      if (out.status === 200) {
+        inProject.delete(one);
+        said.push(
+          `${names([one])} left ${place} and is out of ${project.title} too.`,
+        );
+      }
+    }
+
+    // In both now; and whoever could not be taken out of the channel stays
+    // known, so that they are not put back in the project.
+    const now = [
+      ...new Set([
+        ...[...inChannel].filter((one) => inProject.has(one)),
+        ...[...before].filter(
+          (one) => inChannel.has(one) && !inProject.has(one),
+        ),
+      ]),
+    ].toSorted((a, b) => a - b);
+    if (
+      JSON.stringify(now) !==
+      JSON.stringify(project.channelPeople.toSorted((a, b) => a - b))
+    ) {
+      await this.enqueue(async () =>
+        this.apply({type: "channel-people", id, people: now}),
+      ).catch(() => undefined);
+    }
+
+    if (said.length > 0) {
+      this.notify(said.join(" "));
+      await this.syncShared();
+      this.redrawWhenIdle();
+    }
+  }
+
+  // Files chosen on a planned meeting's page become artifacts of its
+  // project, and something to read before the meeting.
+  private async uploadReading(): Promise<void> {
+    const plan = this.library.plans.find((one) => one.id === this.planId);
+    if (!plan) {
+      return;
+    }
+
+    await this.run(async () => {
+      const before = new Set(this.library.papers.map((one) => one.id));
+      this.library = await ipcRenderer.invoke("sri-import", [], plan.projectId);
+      const added = artifactsOf(this.library).filter(
+        (one) => !before.has(one.id),
+      );
+      for (const paper of added) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.apply({
+          type: "plan-reading",
+          id: plan.id,
+          paperId: paper.id,
+        });
+      }
+
+      this.changed();
+      this.notify(
+        added.length > 0
+          ? `${plural(added.length, "artifact")} added, to read before the meeting.`
+          : "",
+      );
+    });
+  }
+
+  // What is to be read before a meeting is put in Zulip, so that the
+  // others can open it from the meeting's thread: each file once. Says
+  // what could not be put there.
+  private async sendReading(planId: string, origin: string): Promise<string> {
+    const plan = this.library.plans.find((one) => one.id === planId);
+    const kept: string[] = [];
+    let large = false;
+    for (const one of plan?.reading ?? []) {
+      if (one.paperId === null || one.url !== "") {
+        continue;
+      }
+
+      // eslint-disable-next-line no-await-in-loop
+      const file = await ipcRenderer
+        .invoke("sri-paper-data", one.paperId, readingLimit)
+        .catch(() => undefined);
+      let said: unknown;
+      try {
+        said =
+          file === undefined
+            ? undefined
+            : // eslint-disable-next-line no-await-in-loop
+              await this.hooks.inZulip(origin, zulipScript(zulipUpload, file));
+      } catch {
+        said = undefined;
+      }
+
+      const put = z
+        .object({ok: z.literal(true), url: z.url({protocol: /^https$/v})})
+        .safeParse(said);
+      if (put.success) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.enqueue(async () =>
+          this.apply({
+            type: "plan-reading-url",
+            id: planId,
+            readingId: one.id,
+            url: put.data.url,
+          }),
+        ).catch(() => undefined);
+      } else {
+        kept.push(one.title);
+        large ||=
+          (this.library.papers.find((paper) => paper.id === one.paperId)
+            ?.size ?? 0) > readingLimit;
+      }
+    }
+
+    return kept.length === 0
+      ? ""
+      : ` Not put in Zulip, so only on this computer: ${kept.join(", ")}.${
+          large ? " A file over 20 MB stays here." : ""
+        }`;
   }
 
   // Who is in the Zulip channel of a planned meeting's project is asked of
@@ -4860,9 +5295,10 @@ export class SriWorkspace {
       return;
     }
 
-    const topic =
-      zulipTopic(plan.thread) ??
-      [plan.date ?? "", plan.title].join(" ").trim().slice(0, 60).trim();
+    const topic = zulipTopic(plan.thread) ?? planTopic(this.library, plan);
+    // What is to be read goes into Zulip first, so that the thread links
+    // to it.
+    const kept = await this.sendReading(id, channel.origin);
     let said: unknown;
     try {
       said = await this.hooks.inZulip(
@@ -4870,7 +5306,10 @@ export class SriWorkspace {
         zulipScript(zulipPost, {
           channel: channel.id,
           topic,
-          content: planMarkdown(this.library, plan),
+          content: planMarkdown(
+            this.library,
+            this.library.plans.find((item) => item.id === id) ?? plan,
+          ),
         }),
       );
     } catch {
@@ -4900,7 +5339,7 @@ export class SriWorkspace {
         id,
         thread: zulipTopicLink(channel, topic, posted.data.id),
       },
-      `Posted in ${threadLabel(zulipTopicLink(channel, topic))}.`,
+      `Posted in ${threadLabel(zulipTopicLink(channel, topic))}.${kept}`,
     );
   }
 
@@ -5377,6 +5816,7 @@ export class SriWorkspace {
         : [];
       this.changed();
     });
+    void this.loadColors();
     void this.syncPeople();
     void this.syncShared();
   }
@@ -5574,8 +6014,10 @@ export class SriWorkspace {
       submit: "Save",
       body: html`
         <p class="sri-dialog-note">
-          Shown in the bar across the top of the window. Leave the name empty to
-          show nothing.
+          Shown in the bar across the top of the window. There is a sprint a
+          month: leave the name empty and the bar counts down to the end of the
+          month. Give one of your own here and it is counted down to until it is
+          over.
         </p>
         <label class="sri-field"
           >Name, as it reads in “days left until the end of …”
@@ -5637,7 +6079,7 @@ export function mountSri(
         Zulip
       </button>
       <button class="app-tab" data-workspace="sri" aria-pressed="false">
-        SRI
+        ${workspaceName}
       </button>
     </nav>
     ${
@@ -5672,7 +6114,7 @@ export function mountSri(
   root.id = "sri";
   root.className = "sri";
   root.hidden = true;
-  root.setAttribute("aria-label", "SRI research workspace");
+  root.setAttribute("aria-label", `${workspaceName}: the research workspace`);
 
   // The nearest event whose notice was not closed, and the sprint.
   const drawStatus = ({
@@ -5710,23 +6152,15 @@ export function mountSri(
               </button>
             </div>`
       }
-      ${
-        sprint
-          ? html`<button
-              class="app-sprint"
-              data-bar="sprint"
-              title="Edit the sprint"
-            >
-              <span class="app-sprint-track"
-                ><span
-                  class="app-sprint-fill"
-                  style="width: ${Math.round(sprint.done * 100)}%"
-                ></span
-              ></span>
-              <span class="app-sprint-text">${sprint.text}</span>
-            </button>`
-          : none
-      }
+      <button class="app-sprint" data-bar="sprint" title="Edit the sprint">
+        <span class="app-sprint-track"
+          ><span
+            class="app-sprint-fill"
+            style="width: ${Math.round(sprint.done * 100)}%"
+          ></span
+        ></span>
+        <span class="app-sprint-text">${sprint.text}</span>
+      </button>
     `.html;
   };
 

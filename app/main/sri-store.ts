@@ -103,6 +103,18 @@ function removePaper(library: SriLibrary, id: string): void {
       answer.paperId = null;
     }
   }
+
+  // Off the meetings it was to be read before, unless its file is in Zulip
+  // for the others: then its name and that place stay.
+  for (const plan of library.plans) {
+    plan.reading = plan.reading.flatMap((one) =>
+      one.paperId === id
+        ? one.url === ""
+          ? []
+          : [{...one, paperId: null}]
+        : [one],
+    );
+  }
 }
 
 // Metadata is replaced atomically. Imported files are copies, so moving the
@@ -503,7 +515,107 @@ export class SriStore {
             library.me === null ? [] : [{personId: library.me, role: "owner"}],
           channel: action.channel,
           shared: false,
+          left: false,
+          channelPeople: [],
         });
+        break;
+      }
+
+      case "add-task": {
+        const project = find(library.projects, action.projectId, "Project");
+        if (action.planId !== null) {
+          const plan = find(library.plans, action.planId, "Meeting");
+          if (plan.projectId !== project.id) {
+            throw new Error("A meeting's next steps are its own project's.");
+          }
+        }
+
+        if (action.ownerId !== null) {
+          find(library.people, action.ownerId, "Person");
+        }
+
+        project.tasks.push({
+          id: crypto.randomUUID(),
+          text: action.text,
+          done: false,
+          ownerId: action.ownerId,
+          planId: action.planId,
+        });
+        break;
+      }
+
+      case "set-task": {
+        const step = find(
+          find(library.projects, action.projectId, "Project").tasks,
+          action.id,
+          "Next step",
+        );
+        if (action.done !== undefined) {
+          step.done = action.done;
+        }
+
+        if (action.ownerId !== undefined) {
+          if (action.ownerId !== null) {
+            find(library.people, action.ownerId, "Person");
+          }
+
+          step.ownerId = action.ownerId;
+        }
+
+        break;
+      }
+
+      case "delete-task": {
+        remove(
+          find(library.projects, action.projectId, "Project").tasks,
+          action.id,
+          "Next step",
+        );
+        break;
+      }
+
+      case "channel-people": {
+        find(library.projects, action.id, "Project").channelPeople = [
+          ...new Set(action.people),
+        ];
+        break;
+      }
+
+      case "plan-reading": {
+        const plan = find(library.plans, action.id, "Meeting");
+        const paper = find(library.papers, action.paperId, "Artifact");
+        if (paper.ofAnswer) {
+          throw new Error("An answer's file is no artifact.");
+        }
+
+        if (!plan.reading.some((one) => one.paperId === paper.id)) {
+          plan.reading.push({
+            id: crypto.randomUUID(),
+            title: paper.title,
+            paperId: paper.id,
+            url: "",
+          });
+        }
+
+        break;
+      }
+
+      case "plan-drop-reading": {
+        const plan = find(library.plans, action.id, "Meeting");
+        plan.reading = plan.reading.filter(
+          (one) => one.id !== action.readingId,
+        );
+        break;
+      }
+
+      case "plan-reading-url": {
+        const one = find(library.plans, action.id, "Meeting").reading.find(
+          (each) => each.id === action.readingId,
+        );
+        if (one) {
+          one.url = action.url;
+        }
+
         break;
       }
 
@@ -636,6 +748,7 @@ export class SriStore {
                 },
               ]
             : [],
+          reading: [],
           held: false,
           thread: "",
           event: null,

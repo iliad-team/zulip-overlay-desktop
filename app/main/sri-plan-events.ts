@@ -4,8 +4,10 @@
 
 import {
   type SriLibrary,
+  planAgenda,
   planInvited,
   planMarkdown,
+  planName,
   planTimes,
 } from "../common/sri.ts";
 
@@ -48,8 +50,12 @@ export async function sendPlanEvent(
   const invited = planInvited(library, plan).addresses;
   const saved = await google.saveEvent({
     id: plan.event?.id ?? null,
-    title: plan.title,
+    // Its name in a calendar says what it is about and who leads it, and
+    // what it shows there begins with the agenda in a few lines.
+    title: planName(library, plan),
     description: [
+      planAgenda(library, plan),
+      "",
       planMarkdown(library, plan).replaceAll("**", ""),
       ...(plan.thread === "" ? [] : ["", `Thread: ${plan.thread}`]),
     ].join("\n"),

@@ -93,6 +93,13 @@ export type MainCall = {
   "sri-plan-event": (id: string, what: "send" | "cancel") => SriLibrary;
   "sri-google-sign-in": (what: "again" | "copy" | "cancel") => boolean;
   "sri-share": (step: ShareStepAsked) => ShareStepDone;
+  // An artifact's file in base64, for putting it in Zulip where a meeting
+  // names it as something to read; undefined if it is larger than `most`
+  // bytes or not there.
+  "sri-paper-data": (
+    id: string,
+    most: number,
+  ) => {name: string; data: string} | undefined;
   // Sends the library's files to its own place on the overlay service,
   // those that are not there yet, a few at a time, and takes away those
   // whose artifact is gone. `token` is the sign-in to the service, from the

@@ -429,9 +429,11 @@ test("a shared project is the same on every computer, whoever changed what", asy
   service.request(11, "PUT", `/projects/${id}/members/12`, {role: null});
   t.assert.strictEqual(sync(service, noor, id), 404);
   const kept = noor.share.end(id);
+  // It is marked as one she is out of, so that her computer does not put
+  // it back on the service by itself.
   t.assert.deepStrictEqual(
-    kept.projects.map((one) => [one.title, one.shared]),
-    [["Probe study", false]],
+    kept.projects.map((one) => [one.title, one.shared, one.left]),
+    [["Probe study", false, true]],
   );
   t.assert.deepStrictEqual(noor.share.revs(), {});
   // What she changes now goes nowhere.
@@ -439,6 +441,260 @@ test("a shared project is the same on every computer, whoever changed what", asy
   t.assert.deepStrictEqual(
     ada.store.read().projects[0].tasks.map((task) => task.text),
     ["Ada's step", "Noor's step"],
+  );
+});
+
+test("whose a next step is, the meeting it came out of and what is to be read reach the others", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const noor = await computer(t, 12);
+  const files = await fs.mkdtemp(path.join(os.tmpdir(), "sri-share-files-"));
+  t.after(async () => fs.rm(files, {recursive: true, force: true}));
+  const report = path.join(files, "Sweep_report.md");
+  await fs.writeFile(report, "# The sweep\n");
+
+  // Ada's project: a meeting with something to read before it, one next
+  // step that came out of it and is Noor's, and one that is nobody's.
+  const [project] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const {id} = project;
+  // A project that was just made is neither on the service nor left.
+  t.assert.deepStrictEqual([project.shared, project.left], [false, false]);
+  const plan = ada.store
+    .act({type: "plan-meeting", projectId: id, questionId: null})
+    .plans.at(-1);
+  await ada.store.importFiles([report], id);
+  const [paper] = ada.store.read().papers;
+  ada.store.act({type: "plan-reading", id: plan.id, paperId: paper.id});
+  const [reading] = ada.store.read().plans[0].reading;
+  const add = {type: "add-task", projectId: id};
+  ada.store.act({
+    ...add,
+    text: "Rerun the sweep",
+    ownerId: named(ada.store, "Noor Haddad").id,
+    planId: plan.id,
+  });
+  ada.store.act({...add, text: "Write it up"});
+  const [rerun, write] = ada.store.read().projects[0].tasks;
+
+  // As it is shared: whose a step is, is said by Zulip number and name, as
+  // people are everywhere; which artifact of this library there is to read
+  // is this computer's own and left out.
+  const docs = sharedDocs(ada.store.read(), id);
+  t.assert.deepStrictEqual(docs.get(`project/${id}`).tasks, [
+    {
+      id: rerun.id,
+      text: "Rerun the sweep",
+      done: false,
+      planId: plan.id,
+      owner: {z: 12, n: "Noor Haddad"},
+    },
+    {id: write.id, text: "Write it up", done: false, planId: null, owner: null},
+  ]);
+  t.assert.deepStrictEqual(docs.get(`plan/${plan.id}`).reading, [
+    {id: reading.id, title: "Sweep report", url: ""},
+  ]);
+  // Whoever a step is given to is someone of the project to the service.
+  t.assert.ok(docs.has("person/12"));
+
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  // Nothing of it changed on Ada's computer by being sent.
+  t.assert.deepStrictEqual(ada.store.read().projects[0].tasks, [rerun, write]);
+  t.assert.deepStrictEqual(ada.store.read().plans[0].reading, [reading]);
+
+  // On Noor's computer the step is hers, her library's own person; it came
+  // out of the same meeting; and what is to be read is named, without a
+  // file, since the file is on Ada's computer.
+  noor.share.begin(id);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  const hers = () => noor.store.read();
+  const herself = named(noor.store, "Noor Haddad");
+  t.assert.strictEqual(hers().me, herself.id);
+  t.assert.notStrictEqual(herself.id, named(ada.store, "Noor Haddad").id);
+  t.assert.deepStrictEqual(hers().projects[0].tasks, [
+    {...rerun, ownerId: herself.id},
+    write,
+  ]);
+  t.assert.strictEqual(hers().plans[0].id, plan.id);
+  t.assert.deepStrictEqual(hers().plans[0].reading, [
+    {id: reading.id, title: "Sweep report", paperId: null, url: ""},
+  ]);
+  t.assert.deepStrictEqual(hers().papers, []);
+  // Nothing is left for her computer to send: it has what the service has.
+  t.assert.strictEqual(sync(service, noor, id), 0);
+
+  // Ada puts the file in Zulip, and Noor ticks her step and gives the other
+  // one to Ada, at the same time. Both have all of it afterwards; the file
+  // is still Ada's artifact on her computer, and nobody's on Noor's.
+  const where = "https://chat.invalid/user_uploads/2/ab/Sweep_report.md";
+  ada.store.act({
+    type: "plan-reading-url",
+    id: plan.id,
+    readingId: reading.id,
+    url: where,
+  });
+  const set = {type: "set-task", projectId: id};
+  noor.store.act({...set, id: rerun.id, done: true});
+  noor.store.act({
+    ...set,
+    id: write.id,
+    ownerId: named(noor.store, "Ada Park").id,
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  for (const {store} of [ada, noor]) {
+    const library = store.read();
+    const zulipOf = (personId) =>
+      library.people.find((one) => one.id === personId)?.zulipId ?? null;
+    t.assert.deepStrictEqual(
+      library.projects[0].tasks.map((step) => [
+        step.text,
+        step.done,
+        zulipOf(step.ownerId),
+        step.planId,
+      ]),
+      [
+        ["Rerun the sweep", true, 12, plan.id],
+        ["Write it up", false, 11, null],
+      ],
+    );
+    t.assert.deepStrictEqual(
+      library.plans[0].reading.map((one) => [one.id, one.title, one.url]),
+      [[reading.id, "Sweep report", where]],
+    );
+  }
+
+  t.assert.strictEqual(ada.store.read().plans[0].reading[0].paperId, paper.id);
+  t.assert.strictEqual(hers().plans[0].reading[0].paperId, null);
+  t.assert.strictEqual(
+    ada.store.read().projects[0].tasks[1].ownerId,
+    ada.store.read().me,
+  );
+
+  // A step given back to nobody, and what is to be read taken off the
+  // meeting, are so for the other too.
+  ada.store.act({...set, id: write.id, ownerId: null});
+  ada.store.act({
+    type: "plan-drop-reading",
+    id: plan.id,
+    readingId: reading.id,
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  t.assert.strictEqual(hers().projects[0].tasks[1].ownerId, null);
+  t.assert.deepStrictEqual(hers().plans[0].reading, []);
+
+  // Out of it on the service, the project is marked as left, and begun
+  // again it is not: on the service once more, for the people in it.
+  const state = (store) => {
+    const [one] = store.read().projects;
+    return [one.shared, one.left];
+  };
+
+  t.assert.deepStrictEqual(state(noor.store), [true, false]);
+  noor.share.end(id);
+  t.assert.deepStrictEqual(state(noor.store), [false, true]);
+  // What a restart reads is the same.
+  t.assert.deepStrictEqual(state(new SriStore(noor.store.where())), [
+    false,
+    true,
+  ]);
+  noor.share.begin(id);
+  t.assert.deepStrictEqual(state(noor.store), [true, false]);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  t.assert.deepStrictEqual(state(noor.store), [true, false]);
+});
+
+test("next steps written without an owner, as before steps had one, are kept", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const [project] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const {id} = project;
+  ada.store.act({type: "add-task", projectId: id, text: "Ada's step"});
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+
+  // Someone whose app is older, or an agent's tool (sri-cli), adds a step
+  // as steps were written before: an id, the words, and whether it is done.
+  const shared = () =>
+    service
+      .request(12, "GET", `/projects/${id}`)
+      .body.docs.find((doc) => doc.kind === "project");
+  const theirs = {id: crypto.randomUUID(), text: "Their step", done: true};
+  const before = shared();
+  service.request(12, "POST", `/projects/${id}/docs`, {
+    changes: [
+      {
+        kind: "project",
+        id,
+        base: before.version,
+        body: {...before.body, tasks: [...before.body.tasks, theirs]},
+      },
+    ],
+  });
+
+  // It arrives beside the one made here, nobody's and of no meeting; the
+  // one made here is not lost by it, on this computer or on the service.
+  sync(service, ada, id);
+  t.assert.deepStrictEqual(
+    ada.store
+      .read()
+      .projects[0].tasks.map((step) => [
+        step.text,
+        step.done,
+        step.ownerId,
+        step.planId,
+      ]),
+    [
+      ["Ada's step", false, null, null],
+      ["Their step", true, null, null],
+    ],
+  );
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(
+    shared().body.tasks.map((step) => step.text),
+    ["Ada's step", "Their step"],
+  );
+
+  // The same for a project first heard of from the service, all of whose
+  // steps are written that way.
+  const noor = await computer(t, 12);
+  const old = shared();
+  service.request(12, "POST", `/projects/${id}/docs`, {
+    changes: [
+      {
+        kind: "project",
+        id,
+        base: old.version,
+        body: {
+          ...old.body,
+          tasks: old.body.tasks.map(({id: step, text, done}) => ({
+            id: step,
+            text,
+            done,
+          })),
+        },
+      },
+    ],
+  });
+  noor.share.begin(id);
+  sync(service, noor, id);
+  t.assert.deepStrictEqual(
+    noor.store.read().projects[0].tasks.map((step) => step.text),
+    ["Ada's step", "Their step"],
   );
 });
 

@@ -2144,8 +2144,15 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
   t.assert.deepStrictEqual(
     {...body, conferenceData: undefined},
     {
-      summary: "Widths",
+      // Its name in the calendar: the project, the name the person gave
+      // it before the question it is about, and who leads it. What it shows
+      // begins with the agenda in a few lines.
+      summary: "Probe study: Widths: Every width? · led by Ada Park",
       description: [
+        "Probe study · led by Ada Park",
+        "Agenda:",
+        "1. Every width? (goal: Agree on the widths.)",
+        "",
         "Planned: 2027-01-12 15:30, 45 minutes",
         "People: Ada Park (Lead), Sam Visitor, Noor Haddad",
         "",
@@ -2206,7 +2213,11 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
   const changed = cloud.calendar.at(-1)[3];
   t.assert.deepStrictEqual(
     [changed.summary, changed.start.dateTime, changed.conferenceData],
-    ["Widths, later", new Date(2027, 0, 13, 10, 0).toISOString(), undefined],
+    [
+      "Probe study: Widths, later: Every width? · led by Ada Park",
+      new Date(2027, 0, 13, 10, 0).toISOString(),
+      undefined,
+    ],
   );
   t.assert.deepStrictEqual(changed.attendees, [
     {email: "ada@iliad.test", responseStatus: "accepted"},

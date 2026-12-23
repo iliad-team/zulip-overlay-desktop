@@ -100,17 +100,55 @@ export async function zulipChannelMembers(channel: number): Promise<unknown> {
 
 // Makes a private channel with these people in it (the one signed in must
 // be among them), or joins them to the channel of that name if there is
-// one already. Says its number and where the organization is.
+// one already. Says its number and where the organization is. A new one
+// goes into the organization's channel folder named `folder`, which is
+// made if it is not there and Zulip lets this person make it (`filed` says
+// whether it is in it).
 export async function zulipCreateChannel(channel: {
   name: string;
   description: string;
   members: number[];
+  folder: string;
 }): Promise<unknown> {
   const token = document.querySelector<HTMLInputElement>(
     'input[name="csrfmiddlewaretoken"]',
   )?.value;
   if (token === undefined) {
     return {ok: false, error: "Nobody is signed in to Zulip there."};
+  }
+
+  let folder: number | undefined;
+  try {
+    const listed = await fetch("/json/channel_folders");
+    const folders: {
+      channel_folders?: Array<{
+        id?: number;
+        name?: string;
+        is_archived?: boolean;
+      }>;
+    } = listed.ok ? await listed.json() : {};
+    folder = (folders.channel_folders ?? []).find(
+      (one) =>
+        one.is_archived !== true &&
+        one.name?.trim().toLowerCase() === channel.folder.toLowerCase(),
+    )?.id;
+    if (folder === undefined && listed.ok) {
+      // Only an administrator's request is taken; anyone else's is refused.
+      const made = await fetch("/json/channel_folders/create", {
+        method: "POST",
+        headers: {"X-CSRFToken": token},
+        body: new URLSearchParams({
+          name: channel.folder,
+          description: "The channels of projects.",
+        }),
+      });
+      const said: {channel_folder_id?: number} = made.ok
+        ? await made.json()
+        : {};
+      folder = said.channel_folder_id;
+    }
+  } catch {
+    // An older Zulip has no folders: the channel is made without one.
   }
 
   const response = await fetch("/json/users/me/subscriptions", {
@@ -122,6 +160,7 @@ export async function zulipCreateChannel(channel: {
       ]),
       invite_only: "true",
       announce: "false",
+      ...(folder !== undefined && {folder_id: String(folder)}),
       ...(channel.members.length > 0 && {
         principals: JSON.stringify(channel.members),
       }),
@@ -147,8 +186,102 @@ export async function zulipCreateChannel(channel: {
         origin: location.origin,
         // Nobody was newly put in it: it was there, with them in it.
         existed: Object.keys(said.subscribed ?? {}).length === 0,
+        filed: folder !== undefined,
       }
     : {ok: false, error: "The channel was made, but Zulip did not say which."};
+}
+
+// The colour each channel has for whoever is signed in, by channel number:
+// Zulip gives everyone their own. Null if Zulip does not say.
+export async function zulipColors(): Promise<unknown> {
+  const response = await fetch("/json/users/me/subscriptions");
+  if (!response.ok) {
+    return null;
+  }
+
+  const said: {
+    subscriptions?: Array<{stream_id?: number; color?: string}>;
+  } = await response.json();
+  return {
+    colors: (said.subscriptions ?? []).flatMap((one) =>
+      typeof one.stream_id === "number" && typeof one.color === "string"
+        ? [[one.stream_id, one.color]]
+        : [],
+    ),
+  };
+}
+
+// Puts people into a channel (`in` true) or takes them out of it, as
+// whoever is signed in, if Zulip lets them. Says whether it was done, or
+// why not.
+export async function zulipChannelPeople(change: {
+  channel: number;
+  people: number[];
+  in: boolean;
+}): Promise<unknown> {
+  const token = document.querySelector<HTMLInputElement>(
+    'input[name="csrfmiddlewaretoken"]',
+  )?.value;
+  if (token === undefined) {
+    return {ok: false, error: "Nobody is signed in to Zulip there."};
+  }
+
+  // Zulip takes the channel by its name here.
+  const asked = await fetch(`/json/streams/${change.channel}`);
+  const found: {stream?: {name?: string}} = asked.ok ? await asked.json() : {};
+  const name = found.stream?.name;
+  if (typeof name !== "string") {
+    return {ok: false, error: "Zulip did not say which channel that is."};
+  }
+
+  const response = await fetch("/json/users/me/subscriptions", {
+    method: change.in ? "POST" : "DELETE",
+    headers: {"X-CSRFToken": token},
+    body: new URLSearchParams({
+      subscriptions: JSON.stringify(change.in ? [{name}] : [name]),
+      principals: JSON.stringify(change.people),
+    }),
+  });
+  const said: {msg?: string} = await response.json().catch(() => ({}));
+  return response.ok
+    ? {ok: true}
+    : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
+}
+
+// Puts a file into Zulip, as whoever is signed in, and says where it is
+// there. `data` is the file in base64. Others can open it once a message
+// they can read links to it.
+export async function zulipUpload(file: {
+  name: string;
+  data: string;
+}): Promise<unknown> {
+  const token = document.querySelector<HTMLInputElement>(
+    'input[name="csrfmiddlewaretoken"]',
+  )?.value;
+  if (token === undefined) {
+    return {ok: false, error: "Nobody is signed in to Zulip there."};
+  }
+
+  const raw = atob(file.data);
+  const bytes = new Uint8Array(raw.length);
+  for (let at = 0; at < raw.length; at += 1) {
+    bytes[at] = raw.codePointAt(at) ?? 0;
+  }
+
+  const form = new FormData();
+  form.append("file", new File([bytes], file.name));
+  const response = await fetch("/json/user_uploads", {
+    method: "POST",
+    headers: {"X-CSRFToken": token},
+    body: form,
+  });
+  const said: {url?: string; uri?: string; msg?: string} = await response
+    .json()
+    .catch(() => ({}));
+  const where = said.url ?? said.uri;
+  return response.ok && typeof where === "string"
+    ? {ok: true, url: new URL(where, location.origin).href}
+    : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
 }
 
 // Asks the overlay service something, with the sign-in to it that the

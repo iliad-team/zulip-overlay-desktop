@@ -62,7 +62,14 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
     title: project.title,
     description: project.description,
     notes: project.notes,
-    tasks: project.tasks,
+    // Whose a next step is, is said as people are everywhere here.
+    tasks: project.tasks.map(({ownerId, ...task}) => {
+      if (ownerId !== null) {
+        named.add(ownerId);
+      }
+
+      return {...task, owner: who(ownerId)};
+    }),
     channel: project.channel,
     createdAt: project.createdAt,
   });
@@ -88,7 +95,7 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
       continue;
     }
 
-    const {id, projectId: _, people, items, event, ...rest} = plan;
+    const {id, projectId: _, people, items, event, reading, ...rest} = plan;
     for (const one of people) {
       named.add(one.personId);
     }
@@ -107,6 +114,9 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
         return {...item, owner: who(ownerId)};
       }),
       event: event === null ? null : {...event, by: who(event.by)},
+      // Which artifact of this library something to read is, is this
+      // computer's own; its name and where it is in Zulip are shared.
+      reading: reading.map(({paperId: _paper, ...one}) => one),
     });
   }
 
@@ -472,13 +482,23 @@ export function applyDocs(
     switch (kind) {
       case "project": {
         const known = library.projects.find((one) => one.id === projectId);
+        const tasks = z
+          .array(z.looseObject({owner: z.unknown().optional()}))
+          .catch([])
+          .parse(body?.tasks);
         const read = sriProjectSchema.safeParse({
           openedAt: null,
           createdAt: new Date().toISOString(),
           ...body,
+          tasks: tasks.map(({owner, ...task}) => ({
+            ...task,
+            ownerId: personOf(library, owner)?.id ?? null,
+          })),
           id: projectId,
           members: known?.members ?? [],
           shared: true,
+          left: false,
+          channelPeople: known?.channelPeople ?? [],
           ...(known && {openedAt: known.openedAt}),
         });
         if (body !== undefined && id === projectId && read.success) {
@@ -553,22 +573,37 @@ export function applyDocs(
         }
 
         const people = z
-          .array(z.object({who: z.unknown(), role: z.string().catch("")}))
+          .array(
+            z.object({
+              who: z.unknown().optional(),
+              role: z.string().catch(""),
+            }),
+          )
           .catch([])
           .parse(body.people);
         const items = z
-          .array(z.looseObject({owner: z.unknown()}))
+          .array(z.looseObject({owner: z.unknown().optional()}))
           .catch([])
           .parse(body.items);
         const event = z
-          .looseObject({by: z.unknown()})
+          .looseObject({by: z.unknown().optional()})
           .nullable()
           .catch(null)
           .parse(body.event);
+        const here = library.plans.find((one) => one.id === id);
+        const reading = z
+          .array(z.looseObject({id: z.string()}))
+          .catch([])
+          .parse(body.reading);
         const read = sriPlanSchema.safeParse({
           ...body,
           id,
           projectId,
+          reading: reading.map((one) => ({
+            ...one,
+            paperId:
+              here?.reading.find((mine) => mine.id === one.id)?.paperId ?? null,
+          })),
           people: people.flatMap((one) => {
             const person = personOf(library, one.who);
             return person ? [{personId: person.id, role: one.role}] : [];

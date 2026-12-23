@@ -161,6 +161,7 @@ export class SriShare {
       const project = draft.projects.find((one) => one.id === projectId);
       if (project) {
         project.shared = true;
+        project.left = false;
       }
     });
     return {library, changes: this.changes(library, projectId)};
@@ -177,6 +178,8 @@ export class SriShare {
       const project = draft.projects.find((one) => one.id === projectId);
       if (project) {
         project.shared = false;
+        // Not put back there unasked (see `left` in sri.ts).
+        project.left = true;
       }
     });
   }
