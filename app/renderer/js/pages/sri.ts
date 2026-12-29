@@ -490,6 +490,8 @@ export class SriWorkspace {
   private channelColors = new Map<number, string>();
   private channelSyncing = false;
   private reminding = false; // The memos' reminders are being sent
+  // Meetings whose memo nobody else was there to be reminded of, as said once
+  private readonly nobodyToRemind = new Set<string>();
   private announcing = false; // Drafts are being said in their threads
   private shareableAsked = 0; // When the service last said what it keeps
   // Whom Zulip would not put in a channel or take out of it, so that it is
@@ -5328,18 +5330,30 @@ export class SriWorkspace {
       }
     }
 
-    if (sent > 0 || people.length === 0) {
+    if (people.length === 0) {
+      // Nobody was reminded, so the meeting is not noted as reminded: whoever
+      // joins the project before it starts still is. Said once, not every
+      // minute.
+      if (!this.nobodyToRemind.has(id)) {
+        this.nobodyToRemind.add(id);
+        this.notify(
+          `Nobody else is in ${project?.title ?? "the project"} to remind of the memo for ${plan.title}.`,
+        );
+      }
+
+      return;
+    }
+
+    if (sent > 0) {
       await this.enqueue(async () =>
         this.apply({type: "plan-reminded", id}),
       ).catch(() => undefined);
       this.notify(
-        people.length === 0
-          ? `Nobody else is in ${project?.title ?? "the project"} to remind of the memo for ${plan.title}.`
-          : `${plural(sent, "person", "people")} of ${project?.title ?? "the project"} reminded of the memo for ${plan.title}.${
-              refused.length === 0
-                ? ""
-                : ` Zulip did not take the message for ${refused.join(", ")}: tell them yourself.`
-            }`,
+        `${plural(sent, "person", "people")} of ${project?.title ?? "the project"} reminded of the memo for ${plan.title}.${
+          refused.length === 0
+            ? ""
+            : ` Zulip did not take the message for ${refused.join(", ")}: tell them yourself.`
+        }`,
         refused.length > 0,
       );
       this.redrawWhenIdle();

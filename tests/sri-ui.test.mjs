@@ -12283,6 +12283,53 @@ test("the app of whoever a checkpoint is reminds the project's other people of i
   t.assert.deepStrictEqual(await minute(2), []);
   t.assert.strictEqual(reminders().length, 5);
   t.assert.strictEqual(plan().reminded, reminded);
+
+  // The second checkpoint, with only Ada and someone without a Zulip
+  // account left in the project: there is nobody to remind, which is said
+  // once, and the meeting is not noted as one whose people were reminded,
+  // nor does its page say so.
+  const [alone, later] = [memoIds[2], () => memoPlan(2)];
+  for (const personId of [noor.id, known("Lena Brandt").id]) {
+    store.act({type: "drop-member", id: memoProject().id, personId});
+  }
+
+  store.act({
+    type: "save-plan",
+    id: alone,
+    title: "Memo sync",
+    minutes: 45,
+    ...hoursFromNow(3),
+  });
+  await lookAgain();
+  await byItself("remindMemos");
+  t.assert.strictEqual(reminders().length, 5);
+  t.assert.strictEqual(later().reminded, "");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Nobody else is in Memo study to remind of the memo for Memo sync.",
+  );
+  await openMemo(2);
+  t.assert.doesNotMatch(squashed($(".sri-memo-note")), /were reminded/v);
+  mounted.status.textContent = "";
+  await byItself("remindMemos");
+  t.assert.strictEqual(text(".sri-status"), "");
+  // Whoever joins before the meeting starts is still reminded.
+  store.act({type: "add-member", id: memoProject().id, name: "Noor Haddad"});
+  await lookAgain();
+  await byItself("remindMemos");
+  t.assert.deepStrictEqual(
+    reminders()
+      .slice(5)
+      .map(([, asked]) => asked.to),
+    [12],
+  );
+  t.assert.ok(Date.parse(later().reminded) > 0);
+  await openMemo(2);
+  t.assert.strictEqual(
+    squashed($(".sri-memo-note")),
+    `${memoAbout} The project's people were reminded today.`,
+  );
+  store.act({type: "add-member", id: memoProject().id, name: "Lena Brandt"});
 });
 
 test("a kick-off has the sprint's charter: started from what was noted at it, changed where it stands, approved, and what the round-off is held against", async (t) => {
