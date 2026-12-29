@@ -2743,7 +2743,7 @@ function memoSection(view: View, plan: SriPlan): Html {
             ? due === undefined
               ? "Give the meeting a day and a time, and its people are reminded a day before it if there is no memo."
               : owner
-                ? `If there is none by then, the app of ${owner.name}, whose meeting this is, sends each person of the project a direct message in Zulip, as soon as it is open.`
+                ? `If there is none by then, the app of ${owner.name}, whose meeting this is, sends each other person of the project a direct message in Zulip, as soon as it is open.`
                 : "This meeting has nobody whose it is, so nobody is reminded: choose someone under Add members."
             : `The project's people were reminded ${ago(plan.reminded)}.`
       }

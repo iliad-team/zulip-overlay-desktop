@@ -11883,7 +11883,7 @@ test("a checkpoint has a weekly memo, typed where it stands: its blockers stand 
   const note = () => squashed($(".sri-memo-note"));
   t.assert.strictEqual(
     note(),
-    `${memoAbout} If there is none by then, the app of Ada Park, whose meeting this is, sends each person of the project a direct message in Zulip, as soon as it is open.`,
+    `${memoAbout} If there is none by then, the app of Ada Park, whose meeting this is, sends each other person of the project a direct message in Zulip, as soon as it is open.`,
   );
   // Its four parts are boxes to type into.
   const boxes = () => $$('.sri-plan-memo [data-change="plan-memo"]');
