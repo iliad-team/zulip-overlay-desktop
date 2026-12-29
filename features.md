@@ -471,7 +471,7 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   file among the app's resources that a release's build cannot have. F0 and everything that
   uses its sign-in, which here is to the test copy. F7: Muse's service
   does not know the test copy's sign-ins, so Ask Muse does not work in a
-  test build. A1's bar, where the label stands, on the Zulip side too. S3:
+  test build, and "Draft the follow-up" (S16) says so there. A1's bar, where the label stands, on the Zulip side too. S3:
   the Google sign-in under `~/.config/sri` and the meetings under
   `~/.local/share/sri` are shared with a released copy on the same
   computer, since they are not under the app's own name.
@@ -635,7 +635,8 @@ meets. None of them has a switch.
   meeting it came out of if any, and where it stands: open, done, at risk
   or renegotiated. Renegotiating one asks for its new words and day and
   keeps the old ones; every change of where it stands is kept with who
-  made it, when, and on which meeting's page. Notes are saved
+  made it, when (shown with the day and the time of day), and on which
+  meeting's page. Notes are saved
   as they are typed. A project has people, each an owner or a member, with
   the Google account linked to each; whoever makes it is its owner. It may
   name the Zulip channel it is discussed in, as a link, or have a private
@@ -1011,7 +1012,9 @@ meets. None of them has a switch.
   checkpoint has no memo a day before it starts, the app of whoever the
   meeting is sends each other person of the project a direct message in
   Zulip, once, as soon as that app is open, and not after the meeting has
-  begun; with a memo nobody is reminded. A kick-off has the sprint's
+  begun; with a memo nobody is reminded. Where the project has nobody else
+  to remind, that is said once and the meeting is not noted as one whose
+  people were reminded, so whoever joins before it starts still is. A kick-off has the sprint's
   charter (object of study, hypothesis for the month, success criteria,
   4-week deliverables, decision criteria, the day of the decision
   meeting): started from what was noted under the kick-off's parts,
