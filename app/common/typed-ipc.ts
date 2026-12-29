@@ -90,7 +90,12 @@ export type MainCall = {
     to: "drive" | "sri",
   ) => SriMeetingNotes;
   "sri-meeting-retry": (id: string) => SriMeeting[];
-  "sri-plan-event": (id: string, what: "send" | "cancel") => SriLibrary;
+  // A planned meeting's calendar event is sent or cancelled; for one of a
+  // series, the one repeating event its meetings are occurrences of.
+  "sri-plan-event": (
+    id: string,
+    what: "send" | "cancel" | "send-series" | "cancel-series",
+  ) => SriLibrary;
   "sri-google-sign-in": (what: "again" | "copy" | "cancel") => boolean;
   "sri-share": (step: ShareStepAsked) => ShareStepDone;
   // An artifact's file in base64, for putting it in Zulip where a meeting

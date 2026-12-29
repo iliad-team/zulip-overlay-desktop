@@ -172,6 +172,13 @@ function identity(item: unknown): string | undefined {
     return item.questionId;
   }
 
+  // A change of where a next step stands: told apart by when it was made,
+  // by whom and to what, so that two made at once on two computers are
+  // both kept.
+  if (typeof item.at === "string" && typeof item.status === "string") {
+    return `${item.at}/${String(item.by)}/${item.status}`;
+  }
+
   const who = whoSchema.safeParse(item.who);
   return who.success ? String(who.data.z ?? who.data.n) : undefined;
 }

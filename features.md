@@ -630,8 +630,12 @@ meets. None of them has a switch.
 ### S5 · My projects
 
 - **Does:** A project groups artifacts, next steps, questions, notes and
-  planned meetings. A next step says whose it is to do, chosen among the
-  project's people, and the meeting it came out of if any. Notes are saved
+  planned meetings. A next step is a commitment: it says whose it is to
+  do, chosen among the project's people, the day it is to be done by, the
+  meeting it came out of if any, and where it stands: open, done, at risk
+  or renegotiated. Renegotiating one asks for its new words and day and
+  keeps the old ones; every change of where it stands is kept with who
+  made it, when, and on which meeting's page. Notes are saved
   as they are typed. A project has people, each an owner or a member, with
   the Google account linked to each; whoever makes it is its owner. It may
   name the Zulip channel it is discussed in, as a link, or have a private
@@ -772,7 +776,25 @@ meets. None of them has a switch.
   top, with "Add members" for the rest, and keeps its middle for the
   agenda (the questions) and the to-dos: next steps of the project that
   come out of the meeting, each with whose it is. Artifacts are put on a
-  meeting to be read beforehand, chosen from the library or added there. Its time is said in a time zone, this computer's
+  meeting to be read beforehand, chosen from the library or added there.
+  A meeting has a type, which says how its agenda starts out: a kick-off
+  (how the sprint is organised, object of study, hypothesis for the month,
+  success criteria, 4-week deliverables, decision criteria, week 1
+  commitments), a checkpoint (commitment check, blockers and key updates,
+  next week's commitments, with minutes for each), a round-off (review
+  against the sprint charter, the decision to continue, pivot or stop,
+  which is recorded, and a retro), or plain. The parts are named, timed
+  and noted under where they stand, and can be taken away and added to;
+  questions of the project come after them. A checkpoint's commitment
+  check shows the to-dos of the meeting before it in its series, each with
+  where it stands, to be set there; a to-do made at a meeting is due by
+  the next one unless another day is said. A meeting can repeat: every so
+  many weeks, so many times or up to a day. Each meeting of the series is
+  then a meeting of its own, with its own agenda, to-dos, record and
+  thread; the first is a kick-off, the last a round-off, those between
+  checkpoints, and each can be given another type, time, length and
+  people. A change to one of them asks whether it is for this meeting,
+  this and the following, or all; so does deleting one. Its time is said in a time zone, this computer's
   unless another is chosen, and shown in that zone and in this computer's.
   "New meeting" can make the project the meeting is to live in. A button posts the meeting as a thread in the
   project's Zulip channel, with its to-dos and links to what is to be
@@ -780,9 +802,14 @@ meets. None of them has a switch.
   with a Meet link and invites everyone in it who has a Google account
   linked; the event is brought up to date and cancelled from the same
   page. In the calendar the event is named after the project, the question
-  it is about (and how many more) and who leads it (whoever is in it as
-  Lead, failing that as Moderator), and what it shows begins with the
-  agenda in a few lines.
+  it is about (and how many more), its type and place in its series, and
+  who leads it (whoever is in it as Lead, failing that as Moderator), and
+  what it shows begins with the agenda in a few lines. A series goes into
+  the calendar as one event that repeats, with one Meet link, so that
+  those invited get one invitation; each meeting is an occurrence of it
+  with its own name and agenda, and its own time, length and people where
+  it differs, and can be brought up to date or cancelled alone, as can the
+  whole series.
 - **Where:** Desktop app, SRI side: a page of its own for each meeting, and
   lists on the Meetings page, a project's page and a question's page.
 - **Switch:** None. Nothing leaves the computer until one of the two
@@ -823,11 +850,19 @@ meets. None of them has a switch.
   bar of S6 does not count down to them. S4: what is to be read is an
   artifact of the library of whoever put it there, tagged there with the
   meeting; the others have its name and, once posted, its place in Zulip.
-  S5: a to-do of a meeting is a next step of its project.
+  S5: a to-do of a meeting is a next step of its project. A series repeats
+  by weeks only, has an end (at most 52 meetings), and its meetings that
+  were held are left alone by a change for "all". Putting a series in the
+  calendar tells those invited once of the series, and again only of a
+  meeting whose time, length or people differ from the rest; one Meet link
+  serves all its meetings. A meeting is of one project: a kick-off for
+  several projects at once is planned in one of them.
 - **Code:** `app/common/sri.ts` (`SriPlan`, `planPeople`, `planInvited`,
   `planMarkdown`, `planName`, `planAgenda`, `planTopic`, `planLead`,
-  `planSteps`); `app/main/sri-store.ts`; `app/main/sri-plan-events.ts`;
-  `app/main/sri-meetings-google.ts` (`saveEvent`, `cancelEvent`);
+  `planSteps`, `planTemplate`, `seriesOf`, `seriesScope`); `app/main/sri-store.ts`; `app/main/sri-plan-events.ts`
+  (`sendPlanEvent`, `sendSeriesEvent`, `cancelSeriesEvent`);
+  `app/main/sri-meetings-google.ts` (`saveEvent`, `instances`,
+  `cancelEvent`);
   `app/renderer/js/pages/sri-zulip.ts` (`zulipPost`, `zulipUpload`);
   `app/renderer/js/pages/sri.ts`, `sri-views.ts`.
 - **Checked by:** `tests/sri-store.test.mjs`, `tests/sri-ui.test.mjs` and
@@ -835,7 +870,9 @@ meets. None of them has a switch.
   stand-in Zulip and a stand-in Google. Posting was tried once by hand
   against the real organization; creating, changing and cancelling an
   event was tried once against Google itself, with a test account and
-  nobody notified.
+  nobody notified; so was a series: one repeating event, one occurrence
+  moved and shortened, one brought up to date alone, and the whole
+  cancelled.
 - **Since:** Not released.
 
 ### S11 · Shared projects

@@ -582,6 +582,31 @@ it is kept).
     `planId`. **To read beforehand** (`reading`) names artifacts of this
     library; `paperId` is this computer's own and is not shared, the name
     and, once the file is in Zulip, its `url` are.
+  - A meeting has a **type** (`type`: plain, kickoff, checkpoint,
+    roundoff). `planTemplate` gives the **parts** its agenda starts with
+    (`parts`: name, minutes, notes, and a `kind` that says what the part
+    shows besides: `commitments` the to-dos of the meeting before it in
+    its series, `next` this meeting's own to-dos, `decision` the
+    round-off's choice kept in `decision`, `blockers`, `text`). Giving a
+    meeting another type drops the parts nothing was noted under and puts
+    the new type's in front (`retype`).
+  - A **series** is made of meetings that are each a plan of their own,
+    held together by `series.id` (`plan-repeat`). `series.slot` is the day
+    the series' rule gives a meeting: it moves when the series is moved
+    ("this and following", "all": `seriesScope`) and stays when the one
+    meeting is moved, which is how the meeting's occurrence in the one
+    repeating calendar event is found. In Google a series is one event
+    with a rule (`sendSeriesEvent`): its time, length and people are what
+    most of its meetings have, each meeting's occurrence is then changed
+    to what that meeting is (`Google.instances`), told to those invited
+    only where its time, length or people differ; `event.master` on each
+    meeting names the repeating event. One occurrence is brought up to
+    date or cancelled by the same code as an event of its own.
+  - A next step (`tasks`) has `due`, `status` and `history`; `done` is kept
+    beside `status` and the two are made to agree when a library is read,
+    for libraries and tools that write only `done`. `set-task` records a
+    change of status with who made it and on which meeting's page, and for
+    "renegotiated" the words and day from before.
   - In a calendar the meeting is named by `planName` (project, question,
     how many more, who leads: whoever is in it as Lead, failing that as
     Moderator), and its description begins with `planAgenda`.

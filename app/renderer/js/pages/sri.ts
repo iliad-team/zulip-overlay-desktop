@@ -29,6 +29,7 @@ import {
   type SriMeetingsStep,
   type SriOtherLibrary,
   type SriPlan,
+  type SriPlanType,
   type SriProject,
   type SriProjectDraft,
   type SriQuestionDraft,
@@ -37,6 +38,7 @@ import {
   artifactsOf,
   askedDay,
   emptyLibrary,
+  daysBetween,
   eventText,
   isZone,
   knownPeople,
@@ -54,7 +56,11 @@ import {
   sriActionSchema,
   sriVerdicts,
   projectsFolder,
+  seriesOf,
+  seriesScope,
   sriFollowKinds,
+  sriPlanTypes,
+  sriStepStatuses,
   threadLabel,
   workspaceName,
   toDay,
@@ -205,6 +211,32 @@ function field(data: FormData, name: string): string {
 
 // What a planned meeting says of each of its questions, in boxes typed into.
 const planFields = ["goal", "success", "toTry", "tried", "outcome"] as const;
+
+// For a meeting of a series: which of its meetings a change is for.
+function scopeChoice(what: string): Html {
+  return html`<label class="sri-field"
+    >${what}
+    <select class="sri-select" name="scope">
+      <option value="one">This meeting</option>
+      <option value="following">This and the following meetings</option>
+      <option value="all">All meetings of the series</option>
+    </select>
+  </label>`;
+}
+
+function scopeField(data: FormData): "one" | "following" | "all" {
+  const chosen = field(data, "scope");
+  return chosen === "following" || chosen === "all" ? chosen : "one";
+}
+
+// The type of meeting chosen in a form.
+function typeField(data: FormData): SriPlanType {
+  return (
+    (Object.keys(sriPlanTypes) as SriPlanType[]).find(
+      (one) => one === field(data, "planType"),
+    ) ?? "plain"
+  );
+}
 
 // A day chosen in a form, or null if the box was left empty.
 function dayField(data: FormData, name: string): string | null {
@@ -733,13 +765,44 @@ export class SriWorkspace {
       this.planDialog(this.library.plans.find((item) => item.id === id));
     },
     "delete-plan": (id) => {
-      void this.deletePlan(id);
+      const plan = this.library.plans.find((one) => one.id === id);
+      if (plan && plan.series !== null) {
+        // One of a series: which of its meetings go is asked.
+        this.deleteSeriesDialog(plan);
+      } else {
+        void this.deletePlan(id);
+      }
     },
     "plan-event": (id) => {
       void this.planEvent(id, "send");
     },
     "plan-event-cancel": (id) => {
       void this.planEvent(id, "cancel");
+    },
+    "plan-event-series": (id) => {
+      void this.planEvent(id, "send-series");
+    },
+    "plan-event-cancel-series": (id) => {
+      void this.planEvent(id, "cancel-series");
+    },
+    "plan-drop-part": (id) => {
+      if (this.planId !== undefined) {
+        void this.send({type: "plan-part-drop", id: this.planId, partId: id});
+      }
+    },
+    "plan-people-copy": (scope) => {
+      if (this.planId !== undefined) {
+        void this.send(
+          {
+            type: "plan-people-copy",
+            id: this.planId,
+            scope: scope === "all" ? "all" : "following",
+          },
+          scope === "all"
+            ? "These are now the people of every meeting of the series that was not held yet."
+            : "These are now the people of the meetings after this one.",
+        );
+      }
     },
     "plan-drop-question": (id) => {
       if (this.planId !== undefined) {
@@ -2084,6 +2147,40 @@ export class SriWorkspace {
         return;
       }
 
+      // What is noted under a part of the agenda, its name and its minutes.
+      const part = (target as {dataset?: {change?: string; id?: string}})
+        .dataset;
+      if (
+        (target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLInputElement) &&
+        part?.id !== undefined &&
+        this.planId !== undefined &&
+        (part.change === "part-notes" ||
+          part.change === "part-title" ||
+          part.change === "part-minutes")
+      ) {
+        const typed = target.value;
+        if (part.change === "part-title" && typed.trim() === "") {
+          this.render();
+          return;
+        }
+
+        void this.quietly({
+          type: "plan-part",
+          id: this.planId,
+          partId: part.id,
+          ...(part.change === "part-notes" && {notes: typed}),
+          ...(part.change === "part-title" && {title: typed}),
+          ...(part.change === "part-minutes" && {
+            minutes:
+              typed.trim() === ""
+                ? null
+                : Math.max(0, Math.min(600, Math.round(Number(typed)) || 0)),
+          }),
+        });
+        return;
+      }
+
       if (
         !(target instanceof HTMLInputElement) &&
         !(target instanceof HTMLSelectElement)
@@ -2099,24 +2196,54 @@ export class SriWorkspace {
         void this.setAgents(change, target.checked);
       } else if (
         id !== undefined &&
-        (change === "step" || change === "step-owner")
+        (change === "step" ||
+          change === "step-owner" ||
+          change === "step-due" ||
+          change === "step-status")
       ) {
         const project = this.library.projects.find((one) =>
           one.tasks.some((task) => task.id === id),
         );
-        if (project) {
-          const {checked, value} = target as HTMLInputElement;
+        const {checked, value} = target as HTMLInputElement;
+        if (
+          project &&
+          change === "step-status" &&
+          (value === "renegotiated" || value === "renegotiated-again")
+        ) {
+          // Renegotiated: its new words and its new day are asked for.
+          this.renegotiateDialog(project.id, id);
+        } else if (project) {
+          const status = Object.keys(sriStepStatuses).find(
+            (one) => one === value,
+          ) as keyof typeof sriStepStatuses | undefined;
           void this.flushNotes().then(async () =>
             this.send({
               type: "set-task",
               projectId: project.id,
               id,
-              ...(change === "step"
-                ? {done: checked}
-                : {ownerId: value === "" ? null : value}),
+              by: this.myName(),
+              // On a meeting's page, it is at that meeting that it was set.
+              at: this.page === "plan" ? (this.planId ?? null) : null,
+              ...(change === "step" && {done: checked}),
+              ...(change === "step-owner" && {
+                ownerId: value === "" ? null : value,
+              }),
+              ...(change === "step-due" && {
+                due: /^\d{4}-\d{2}-\d{2}$/v.test(value) ? value : null,
+              }),
+              ...(change === "step-status" && status && {status}),
             }),
           );
         }
+      } else if (change === "plan-decision" && this.planId !== undefined) {
+        const decision = (["", "continue", "pivot", "stop"] as const).find(
+          (one) => one === target.value,
+        );
+        void this.send({
+          type: "plan-decision",
+          id: this.planId,
+          decision: decision ?? "",
+        });
       } else if (change === "follow-source") {
         this.followSource = target.value;
         this.render();
@@ -3524,6 +3651,7 @@ export class SriWorkspace {
                 text,
                 ownerId: owner === "" ? null : owner,
                 planId: form.dataset.plan ?? null,
+                due: dayField(data, "due"),
               },
               "",
               form,
@@ -3532,6 +3660,18 @@ export class SriWorkspace {
           .then(() => {
             this.main.querySelector<HTMLElement>(again)?.focus();
           });
+        break;
+      }
+
+      case "add-part": {
+        if (this.planId !== undefined) {
+          void this.send(
+            {type: "plan-part-add", id: this.planId, title: text},
+            "",
+            form,
+          );
+        }
+
         break;
       }
 
@@ -3957,6 +4097,13 @@ export class SriWorkspace {
       const item = plan?.items.find((one) => one.questionId === box.dataset.id);
       const name = planFields.find((one) => one === box.dataset.field);
       box.value = item && name ? item[name] : "";
+    }
+
+    for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(
+      '[data-change="part-notes"]',
+    )) {
+      box.value =
+        plan?.parts.find((one) => one.id === box.dataset.id)?.notes ?? "";
     }
 
     for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(
@@ -4630,7 +4777,7 @@ export class SriWorkspace {
   // date, or cancels the event. True if Google did it.
   private async planEvent(
     id: string,
-    what: "send" | "cancel",
+    what: "send" | "cancel" | "send-series" | "cancel-series",
   ): Promise<boolean> {
     if (this.planBusy) {
       return false;
@@ -4645,9 +4792,15 @@ export class SriWorkspace {
     this.changed();
     if (done) {
       this.notify(
-        what === "send"
-          ? "In Google Calendar. Google tells those invited."
-          : "The calendar event is cancelled. Google tells those who were invited.",
+        {
+          send: "In Google Calendar. Google tells those invited.",
+          cancel:
+            "The calendar event is cancelled. Google tells those who were invited.",
+          "send-series":
+            "The series is in Google Calendar as one event that repeats. Google tells those invited.",
+          "cancel-series":
+            "The series' calendar event is cancelled. Google tells those who were invited.",
+        }[what],
       );
     }
 
@@ -4656,14 +4809,126 @@ export class SriWorkspace {
 
   // A meeting that is in the calendar is taken out of it before it is
   // deleted; if Google cannot be asked, it stays.
-  private async deletePlan(id: string): Promise<void> {
+  private async deletePlan(
+    id: string,
+    scope: "one" | "following" | "all" = "one",
+  ): Promise<void> {
     const plan = this.library.plans.find((item) => item.id === id);
-    if (plan?.event && !(await this.planEvent(id, "cancel"))) {
+    if (!plan) {
       return;
     }
 
+    // What is in the calendar is taken out of it first: the whole repeating
+    // event where every meeting of it goes, otherwise each meeting's own.
+    const gone = seriesScope(this.library, plan, scope);
+    const master = plan.event?.master ?? "";
+    const whole =
+      master !== "" &&
+      this.library.plans
+        .filter((one) => one.event?.master === master)
+        .every((one) => gone.some((each) => each.id === one.id));
+    if (whole) {
+      if (!(await this.planEvent(id, "cancel-series"))) {
+        return;
+      }
+    } else {
+      for (const one of gone) {
+        if (
+          one.event !== null &&
+          // eslint-disable-next-line no-await-in-loop
+          !(await this.planEvent(one.id, "cancel"))
+        ) {
+          return;
+        }
+      }
+    }
+
     this.restore(this.trail.pop());
-    await this.send({type: "delete-plan", id}, "Meeting deleted.");
+    await this.send(
+      {type: "delete-plan", id, scope},
+      gone.length === 1
+        ? "Meeting deleted."
+        : `${gone.length} meetings deleted.`,
+    );
+  }
+
+  // Which meetings of a series are deleted with one of them.
+  private deleteSeriesDialog(plan: SriPlan): void {
+    let chosen: "one" | "following" | "all" | undefined;
+    const dialog = this.showDialog({
+      title: "Delete meeting",
+      submit: "Delete",
+      body: html`
+        <p class="sri-dialog-note">
+          This meeting is one of a series. Meetings that were held are kept
+          unless they are the one deleted here. A meeting's to-dos stay in the
+          project.
+        </p>
+        ${scopeChoice("Delete")}
+      `,
+      values: {scope: "one"},
+      onSubmit: async (data) => {
+        chosen = scopeField(data);
+      },
+    });
+    // Done once the dialog is shut: deleting waits its own turn.
+    dialog.addEventListener("close", () => {
+      if (chosen !== undefined) {
+        void this.deletePlan(plan.id, chosen);
+      }
+    });
+  }
+
+  // A next step is renegotiated: its new words and the day it is now to be
+  // done by. What it said before is kept in its history.
+  private renegotiateDialog(projectId: string, id: string): void {
+    const step = this.library.projects
+      .find((one) => one.id === projectId)
+      ?.tasks.find((one) => one.id === id);
+    if (!step) {
+      return;
+    }
+
+    const dialog = this.showDialog({
+      title: "Renegotiated",
+      submit: "Save",
+      body: html`
+        <p class="sri-dialog-note">
+          What it says now and when it is now due. What it said before, and its
+          day, are kept in its history.
+        </p>
+        <label class="sri-field"
+          >What is to be done
+          <input
+            class="sri-input"
+            name="text"
+            required
+            maxlength="240"
+            autofocus
+        /></label>
+        <label class="sri-field"
+          >To be done by
+          <input class="sri-input" name="due" type="date" max="9999-12-31"
+        /></label>
+      `,
+      values: {text: step.text, due: step.due ?? ""},
+      onSubmit: async (data) => {
+        await this.apply({
+          type: "set-task",
+          projectId,
+          id,
+          status: "renegotiated",
+          text: field(data, "text"),
+          due: dayField(data, "due"),
+          by: this.myName(),
+          at: this.page === "plan" ? (this.planId ?? null) : null,
+        });
+      },
+    });
+    // Given up, the choice goes back to what the step is.
+    dialog.addEventListener("close", () => {
+      this.render();
+    });
   }
 
   // A box of a planned meeting was typed into and left: what it says is
@@ -4728,6 +4993,12 @@ export class SriWorkspace {
             placeholder="${plan ? "" : "Meeting"}"
             ${plan ? html`required` : none}
         /></label>
+        <label class="sri-field"
+          >Type, which says how its agenda starts out
+          <select class="sri-select" name="planType">
+            ${choices(sriPlanTypes, plan?.type ?? "plain")}
+          </select>
+        </label>
         ${
           plan
             ? html`<div class="sri-field-pair">
@@ -4773,7 +5044,67 @@ export class SriWorkspace {
                       step="5"
                       required
                   /></label>
-                </div>`
+                </div>
+                ${
+                  plan.series === null
+                    ? html`<label class="sri-field"
+                          >Repeats
+                          <select class="sri-select" name="repeat">
+                            <option value="">Does not repeat</option>
+                            <option value="1">Every week</option>
+                            <option value="2">Every 2 weeks</option>
+                            <option value="custom">Every … weeks</option>
+                          </select>
+                        </label>
+                        <div data-repeat hidden>
+                          <label class="sri-field" data-repeat-custom hidden
+                            >Every how many weeks
+                            <input
+                              class="sri-input"
+                              name="weeks"
+                              type="number"
+                              min="1"
+                              max="52"
+                          /></label>
+                          <div class="sri-field-pair">
+                            <label class="sri-field"
+                              >Ends
+                              <select class="sri-select" name="ends">
+                                <option value="count">
+                                  After so many meetings
+                                </option>
+                                <option value="date">On a day</option>
+                              </select>
+                            </label>
+                            <label class="sri-field" data-ends="count"
+                              >Meetings in all
+                              <input
+                                class="sri-input"
+                                name="count"
+                                type="number"
+                                min="2"
+                                max="52"
+                            /></label>
+                            <label class="sri-field" data-ends="date" hidden
+                              >The last day it may be on
+                              <input
+                                class="sri-input"
+                                name="until"
+                                type="date"
+                                max="9999-12-31"
+                            /></label>
+                          </div>
+                          <p class="sri-dialog-note">
+                            Each meeting of the series is a meeting of its own,
+                            with its own agenda, to-dos and thread. The first
+                            becomes a kick-off, the last a round-off and those
+                            between checkpoints; each can be given another type.
+                          </p>
+                        </div>`
+                    : scopeChoice(
+                        "Its name, time and length are changed for, and a change of day moves",
+                      )
+                }`
             : html`<label class="sri-field"
                   >Project
                   <select class="sri-select" name="projectId">
@@ -4806,9 +5137,17 @@ export class SriWorkspace {
             // The zone it has, or this computer's for one that has none.
             zone: plan.zone === "" ? localZone() : plan.zone,
             minutes: String(plan.minutes),
+            planType: plan.type,
+            repeat: "",
+            weeks: "3",
+            ends: "count",
+            count: "5",
+            until: "",
+            scope: "one",
           }
         : {
             title: "",
+            planType: "plain",
             // The project last looked at, if it is still there.
             projectId: (this.project() ?? projects[0])?.id ?? "",
             project: "",
@@ -4837,6 +5176,7 @@ export class SriWorkspace {
             projectId,
             questionId: null,
             ...(title !== "" && {title}),
+            planType: typeField(data),
           });
           this.leave();
           this.planId = this.library.plans.at(-1)?.id;
@@ -4861,6 +5201,36 @@ export class SriWorkspace {
           );
         }
 
+        // How it repeats, if it is to: every so many weeks, so many times
+        // or up to a day.
+        const repeat = field(data, "repeat");
+        const weeks = Math.round(
+          Number(repeat === "custom" ? field(data, "weeks") : repeat),
+        );
+        let count = 0;
+        if (repeat !== "") {
+          if (date === null) {
+            throw new Error("A series starts on a day: say the day.");
+          }
+
+          if (!(weeks >= 1 && weeks <= 52)) {
+            throw new Error("Say every how many weeks, from 1 to 52.");
+          }
+
+          const until = dayField(data, "until");
+          count =
+            field(data, "ends") === "date"
+              ? until === null
+                ? 0
+                : Math.floor(daysBetween(date, until) / (weeks * 7)) + 1
+              : Math.round(Number(field(data, "count")));
+          if (!(count >= 2 && count <= 52)) {
+            throw new Error(
+              "A series has from 2 to 52 meetings: say how many, or a last day that leaves room for a second one.",
+            );
+          }
+        }
+
         await this.apply({
           type: "save-plan",
           id: plan.id,
@@ -4869,9 +5239,61 @@ export class SriWorkspace {
           time: /^\d{2}:\d{2}$/v.test(time) ? time : null,
           minutes: Number(field(data, "minutes")),
           zone,
+          planType: typeField(data),
+          scope: scopeField(data),
         });
+        if (repeat !== "") {
+          await this.apply({type: "plan-repeat", id: plan.id, weeks, count});
+          // What was planned, by the types the meetings were given.
+          const made = seriesOf(
+            this.library,
+            this.library.plans.find((one) => one.id === plan.id) ?? plan,
+          );
+          const kinds = (Object.keys(sriPlanTypes) as SriPlanType[]).flatMap(
+            (type) => {
+              const many = made.filter((one) => one.type === type).length;
+              const name = sriPlanTypes[type].toLowerCase();
+              // One kick-off and one round-off, and so many checkpoints.
+              return many === 0
+                ? []
+                : [
+                    type === "checkpoint"
+                      ? plural(many, name)
+                      : many === 1
+                        ? `a ${name}`
+                        : `${many} ${name}s`,
+                  ];
+            },
+          );
+          this.notify(
+            `${count} meetings planned, one every ${weeks === 1 ? "week" : `${weeks} weeks`}: ${
+              kinds.length > 1
+                ? `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)!}`
+                : (kinds[0] ?? "")
+            }.`,
+          );
+        }
       },
     });
+    // What a series needs to know is asked only when it is to repeat.
+    const repeats = dialog.querySelector<HTMLSelectElement>('[name="repeat"]');
+    const ends = dialog.querySelector<HTMLSelectElement>('[name="ends"]');
+    const showRepeat = (): void => {
+      const how = dialog.querySelector<HTMLElement>("[data-repeat]");
+      const custom = dialog.querySelector<HTMLElement>("[data-repeat-custom]");
+      if (repeats && how && custom) {
+        how.hidden = repeats.value === "";
+        custom.hidden = repeats.value !== "custom";
+      }
+
+      for (const one of dialog.querySelectorAll<HTMLElement>("[data-ends]")) {
+        one.hidden = one.dataset.ends !== (ends?.value ?? "count");
+      }
+    };
+
+    repeats?.addEventListener("change", showRepeat);
+    ends?.addEventListener("change", showRepeat);
+    showRepeat();
     // The name of a new project is asked for only when one is to be made.
     const chosen =
       dialog.querySelector<HTMLSelectElement>('[name="projectId"]');

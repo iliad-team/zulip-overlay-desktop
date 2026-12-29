@@ -33,6 +33,11 @@ import {
   planLead,
   planPeople,
   planSteps,
+  seriesNeighbours,
+  seriesOf,
+  sriDecisions,
+  sriPlanTypes,
+  sriStepStatuses,
   questionPlans,
   splitAtLinks,
   currentSprint,
@@ -385,10 +390,17 @@ function projectMark(view: View, projectId: string | null): Html {
 
 type Step = SriProject["tasks"][number];
 
+// Whether a next step that is still to do is past its day.
+function overdue(step: Step, today: string): boolean {
+  return !step.done && step.due !== null && step.due < today;
+}
+
 // A next step of a project: ticked off where it stands, with whose it is
-// to do. `plain` leaves out what changes it other than the tick, for where
-// it is only looked at; `project` and `plan` name the project it is of and
-// the planned meeting it came out of.
+// to do, the day it is to be done by and where it stands (open, done, at
+// risk, renegotiated), and who set that when. `plain` leaves out what
+// changes it other than the tick, for where it is only looked at;
+// `project` and `plan` name the project it is of and the planned meeting
+// it came out of.
 function stepRow(
   view: View,
   project: SriProject,
@@ -404,7 +416,8 @@ function stepRow(
     (one) => inIt.has(one.id) || one.id === step.ownerId || one.id === me,
   );
   const owner = people.find((one) => one.id === step.ownerId);
-  return html`<li class="sri-step">
+  const late = overdue(step, toDay(new Date()));
+  return html`<li class="sri-step" data-status="${step.status}">
     <label class="sri-step-label">
       <input
         class="sri-step-box"
@@ -431,8 +444,20 @@ function stepRow(
     ${
       show.plain
         ? html`<span class="sri-row-meta sri-step-whose"
-            >${
-              owner ? (owner.id === me ? "yours" : owner.name) : "nobody's yet"
+            >${[
+              owner ? (owner.id === me ? "yours" : owner.name) : "nobody's yet",
+              step.due === null
+                ? ""
+                : `${late ? "was due" : "due"} ${shortDay(step.due)}`,
+            ]
+              .filter(Boolean)
+              .join(" · ")}${
+              step.status === "risk" || step.status === "renegotiated"
+                ? html` ·
+                    <span class="sri-step-flag"
+                      >${sriStepStatuses[step.status].toLowerCase()}</span
+                    >`
+                : none
             }</span
           >`
         : html`<select
@@ -455,6 +480,34 @@ function stepRow(
                 ),
               )}
             </select>
+            <input
+              class="sri-input sri-step-due ${late ? "sri-step-late" : ""}"
+              type="date"
+              max="9999-12-31"
+              data-change="step-due"
+              data-id="${step.id}"
+              value="${step.due ?? ""}"
+              aria-label="The day this is to be done by"
+              title="${late ? "It was due on this day" : "The day this is to be done by"}"
+            />
+            <select
+              class="sri-select sri-step-status"
+              data-change="step-status"
+              data-id="${step.id}"
+              aria-label="Where this stands"
+              title="Where this stands"
+            >
+              ${choices(sriStepStatuses, step.status)}
+              ${
+                // Choosing what is chosen already changes nothing, so a
+                // second renegotiation has an entry of its own.
+                step.status === "renegotiated"
+                  ? html`<option value="renegotiated-again">
+                      Renegotiate again…
+                    </option>`
+                  : none
+              }
+            </select>
             <button
               class="sri-link sri-danger"
               data-act="delete-step"
@@ -463,14 +516,56 @@ function stepRow(
               title="Remove"
             >
               ×
-            </button>`
+            </button>
+            ${
+              step.history.length === 0
+                ? none
+                : html`<details class="sri-step-history">
+                    <summary>
+                      ${plural(step.history.length, "change")} of where it
+                      stands
+                    </summary>
+                    <ul>
+                      ${join(
+                        step.history.toReversed().map((entry) => {
+                          const at = plans.find(
+                            (one) => one.id === entry.planId,
+                          );
+                          return html`<li>
+                            ${sriStepStatuses[entry.status]}${
+                              entry.by === "" ? "" : `, set by ${entry.by}`
+                            },
+                            ${ago(entry.at)}${
+                              at
+                                ? `, in ${at.title}${
+                                    at.date === null
+                                      ? ""
+                                      : ` of ${shortDay(at.date)}`
+                                  }`
+                                : ""
+                            }${
+                              entry.text === "" && entry.due === null
+                                ? ""
+                                : `. Before: “${entry.text}”${
+                                    entry.due === null
+                                      ? ", no day"
+                                      : `, due ${shortDay(entry.due)}`
+                                  }`
+                            }
+                          </li>`;
+                        }),
+                      )}
+                    </ul>
+                  </details>`
+            }`
     }
   </li>`;
 }
 
 // The one-line form a next step is added with: of `project`, and where
-// `planId` is given, come out of that meeting.
-function stepForm(project: SriProject, planId?: string): Html {
+// `planId` is given, come out of that meeting, to be done by `due` (the
+// next meeting of its series) unless another day is said.
+function stepForm(project: SriProject, planId?: string, due = ""): Html {
   return html`<form
     class="sri-inline-form"
     data-form="add-step"
@@ -485,6 +580,15 @@ function stepForm(project: SriProject, planId?: string): Html {
       aria-label="New next step"
       data-draft="step-${planId ?? project.id}"
       required
+    />
+    <input
+      class="sri-input sri-step-due"
+      type="date"
+      name="due"
+      max="9999-12-31"
+      value="${due}"
+      aria-label="The day it is to be done by"
+      title="The day it is to be done by"
     />
     <button class="sri-button">Add</button>
   </form>`;
@@ -533,32 +637,49 @@ function planCard(view: View, plan: SriPlan): Html {
       <span class="sri-row-meta"
         >${projectMark(view, plan.projectId)}${[
           "",
+          ...(plan.type === "plain" ? [] : [sriPlanTypes[plan.type]]),
           ...(lead ? [`led by ${lead.name}`] : []),
           plural(people, "person", "people"),
         ].join(" · ")}</span
       >
       ${
-        plan.items.length === 0
+        plan.items.length === 0 && plan.parts.length === 0
           ? html`<span class="sri-row-meta sri-agenda"
               >No question on its agenda yet.</span
             >`
           : html`<span class="sri-agenda">
               ${join(
-                plan.items.map((item, index) => {
-                  const question = library.questions.find(
-                    (one) => one.id === item.questionId,
-                  );
-                  return html`<span class="sri-agenda-item"
-                    ><span class="sri-agenda-number">${index + 1}.</span>
-                    ${question?.text ?? "A question since deleted"}${
+                [
+                  // The parts its type gives it, then the questions.
+                  ...plan.parts.map(
+                    (part) =>
+                      html`${part.title}${
+                        part.minutes === null
+                          ? none
+                          : html` <span class="sri-row-meta"
+                              >${part.minutes} min</span
+                            >`
+                      }`,
+                  ),
+                  ...plan.items.map((item) => {
+                    const question = library.questions.find(
+                      (one) => one.id === item.questionId,
+                    );
+                    return html`${question?.text ?? "A question since deleted"}${
                       item.goal.trim() === ""
                         ? none
                         : html` <span class="sri-row-meta"
                             >${item.goal.trim().split("\n")[0]!}</span
                           >`
-                    }</span
-                  >`;
-                }),
+                    }`;
+                  }),
+                ].map(
+                  (line, index) =>
+                    html`<span class="sri-agenda-item"
+                      ><span class="sri-agenda-number">${index + 1}.</span>
+                      ${line}</span
+                    >`,
+                ),
               )}
             </span>`
       }
@@ -2396,6 +2517,7 @@ function planRow(view: View, plan: SriPlan, project = false): Html {
       >
       <span class="sri-row-meta"
         >${[
+          plan.type === "plain" ? undefined : sriPlanTypes[plan.type],
           plan.held ? "Held" : undefined,
           project ? projectName(view, plan.projectId) : undefined,
           lead ? `led by ${lead.name}` : undefined,
@@ -2796,6 +2918,17 @@ function planCalendar(view: View, plan: SriPlan): Html {
         )}. Link one on the project's page, under People.`
   }`;
   const {event} = plan;
+  // The meetings of its series that are still to come: they go into the
+  // calendar together, as one event that repeats.
+  const still =
+    plan.series === null
+      ? []
+      : seriesOf(view.library, plan).filter((one) => !one.held);
+  // Where the rest of the series is in the calendar and this meeting is
+  // not (its own occurrence was cancelled), it goes in as an event of its
+  // own.
+  const alone = event === null && still.some((one) => one.event !== null);
+  const inSeries = alone ? [] : still;
   // An event is in the calendar of whoever put it there, and theirs alone
   // to change.
   const organizer = view.library.people.find((one) => one.id === event?.by);
@@ -2825,8 +2958,13 @@ function planCalendar(view: View, plan: SriPlan): Html {
     ${
       event === null
         ? html`<p class="sri-row-meta">
-              Not in the calendar. Putting it there makes an event with a Meet
-              link in your Google Calendar, and Google invites the people.
+              ${
+                inSeries.length > 1
+                  ? `Not in the calendar. Putting the series there makes one event that repeats, with one Meet link, in your Google Calendar: those invited get one invitation for its ${inSeries.length} meetings that are still to come. Each meeting is its own occurrence of it, with its own agenda, and its own time, length and people where it differs from the others.`
+                  : alone
+                    ? "Not in the calendar: this meeting's own occurrence was cancelled, while others of its series are there. Putting it there now makes an event of its own, with its own Meet link, and Google invites the people."
+                    : "Not in the calendar. Putting it there makes an event with a Meet link in your Google Calendar, and Google invites the people."
+              }
               ${who}
             </p>
             ${
@@ -2843,20 +2981,28 @@ function planCalendar(view: View, plan: SriPlan): Html {
             >
               <button
                 class="sri-button sri-primary"
-                data-act="plan-event"
+                data-act="${inSeries.length > 1 ? "plan-event-series" : "plan-event"}"
                 data-id="${plan.id}"
                 ${view.planBusy ? html`disabled` : none}
               >
                 ${
                   view.planBusy
                     ? "Asking Google…"
-                    : "Put in Google Calendar and invite"
+                    : inSeries.length > 1
+                      ? `Put the series of ${inSeries.length} in Google Calendar and invite`
+                      : "Put in Google Calendar and invite"
                 }
               </button>
               ${
-                plan.date === null || plan.time === null
+                (inSeries.length > 1 ? inSeries : [plan]).some(
+                  (one) => one.date === null || one.time === null,
+                )
                   ? html`<span class="sri-row-meta"
-                      >It needs a day and a time first.</span
+                      >${
+                        inSeries.length > 1
+                          ? "Every meeting of the series needs a day and a time first."
+                          : "It needs a day and a time first."
+                      }</span
                     >`
                   : none
               }
@@ -2892,9 +3038,35 @@ function planCalendar(view: View, plan: SriPlan): Html {
                 data-confirm="Really cancel?"
                 ${view.planBusy ? html`disabled` : none}
               >
-                Cancel the event
+                ${event.master === "" ? "Cancel the event" : "Cancel this meeting's event"}
               </button>
-            </div>`
+            </div>
+            ${
+              event.master === ""
+                ? none
+                : html`<p class="sri-row-meta sri-plan-series-event">
+                      This is one occurrence of the series' repeating event.
+                    </p>
+                    <div class="sri-form-row">
+                      <button
+                        class="sri-button"
+                        data-act="plan-event-series"
+                        data-id="${plan.id}"
+                        ${view.planBusy ? html`disabled` : none}
+                      >
+                        Update the whole series
+                      </button>
+                      <button
+                        class="sri-button sri-danger"
+                        data-act="plan-event-cancel-series"
+                        data-id="${plan.id}"
+                        data-confirm="Really cancel all?"
+                        ${view.planBusy ? html`disabled` : none}
+                      >
+                        Cancel the whole series' event
+                      </button>
+                    </div>`
+            }`
     }
   </section>`;
 }
@@ -2930,6 +3102,16 @@ function planPanel(view: View): Html {
       question.projectId === plan.projectId && !onIt.has(question.id),
   );
   const steps = planSteps(library, plan.id);
+  // Its place in its series: the commitments checked at a checkpoint are
+  // those of the meeting before it, and a to-do made here is due by the
+  // one after it.
+  const place = seriesNeighbours(library, plan);
+  const commitments = place.before ? planSteps(library, place.before.id) : [];
+  const dueNext = place.after?.date ?? "";
+  const minutes = plan.parts.reduce(
+    (sum, part) => sum + (part.minutes ?? 0),
+    0,
+  );
   const attached = new Set(plan.reading.map((one) => one.paperId));
   const papers = artifactsOf(library).filter((one) => !attached.has(one.id));
   // Who is in the meeting, across its top: the middle of the page is the
@@ -3130,6 +3312,25 @@ function planPanel(view: View): Html {
     <datalist id="sri-plan-roles">
       ${join(sriPlanRoles.map((role) => html`<option value="${role}"></option>`))}
     </datalist>
+    ${
+      plan.series === null
+        ? none
+        : html`<p class="sri-row-meta sri-plan-people-copy">
+            These are the people of this meeting alone. Use them for
+            <button
+              class="sri-link"
+              data-act="plan-people-copy"
+              data-id="following"
+            >
+              the meetings after it
+            </button>
+            or
+            <button class="sri-link" data-act="plan-people-copy" data-id="all">
+              all meetings of the series
+            </button>
+            that were not held yet.
+          </p>`
+    }
   </section>`;
   return html`
     <button class="sri-back" data-act="back">‹ Back</button>
@@ -3137,7 +3338,15 @@ function planPanel(view: View): Html {
       <div class="sri-head-text">
         <h1 class="sri-title">${plan.title}</h1>
         <p class="sri-lede">
-          ${plan.held ? "Held" : "Planned"} ·
+          ${
+            plan.type === "plain"
+              ? none
+              : html`<span class="sri-plan-type"
+                    >${sriPlanTypes[plan.type]}</span
+                  >
+                  · `
+          }${plan.held ? "Held" : "Planned"}
+          ·
           ${planWhen(plan)}${
             plan.date !== null && plan.time !== null
               ? `, ${plan.minutes} minutes`
@@ -3152,29 +3361,214 @@ function planPanel(view: View): Html {
             ${projectDot(view, plan.projectId)}${project?.title ?? "Project"}
           </button>
         </p>
+        ${
+          plan.series === null
+            ? none
+            : html`<p class="sri-lede sri-plan-series">
+                ${place.at} of ${place.of} in a series, every
+                ${plan.series.weeks === 1 ? "week" : `${plan.series.weeks} weeks`}.
+                ${
+                  place.before
+                    ? html`<button
+                        class="sri-link"
+                        data-act="show-plan"
+                        data-id="${place.before.id}"
+                        title="${place.before.date ?? ""}"
+                      >
+                        ‹ The one before
+                      </button>`
+                    : none
+                }
+                ${
+                  place.after
+                    ? html`<button
+                        class="sri-link"
+                        data-act="show-plan"
+                        data-id="${place.after.id}"
+                        title="${place.after.date ?? ""}"
+                      >
+                        The next ›
+                      </button>`
+                    : none
+                }
+              </p>`
+        }
       </div>
       <div class="sri-head-actions">
         <button class="sri-button" data-act="edit-plan" data-id="${plan.id}">
           ${plan.date === null ? "Set the day" : "Edit"}
         </button>
-        <button
-          class="sri-button sri-danger"
-          data-act="delete-plan"
-          data-id="${plan.id}"
-          data-confirm="Really delete?"
-        >
-          Delete
-        </button>
+        ${
+          plan.series === null
+            ? html`<button
+                class="sri-button sri-danger"
+                data-act="delete-plan"
+                data-id="${plan.id}"
+                data-confirm="Really delete?"
+              >
+                Delete
+              </button>`
+            : html`<button
+                class="sri-button sri-danger"
+                data-act="delete-plan"
+                data-id="${plan.id}"
+              >
+                Delete…
+              </button>`
+        }
       </div>
     </div>
     ${peopleBar} ${view.planPeopleOpen ? peoplePanel : none}
     <section class="sri-section sri-section-first sri-plan-agenda">
       <div class="sri-section-head">
         <h2 class="sri-heading">Agenda</h2>
-        <span class="sri-count">${plural(plan.items.length, "question")}</span>
+        <span class="sri-count"
+          >${[
+            plan.parts.length === 0 ? "" : plural(plan.parts.length, "part"),
+            plural(plan.items.length, "question"),
+            minutes === 0 ? "" : `${minutes} of ${plan.minutes} minutes`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}</span
+        >
       </div>
+      ${join(
+        plan.parts.map((part) => {
+          // What the part shows besides what is noted under it.
+          let body: Html = none;
+          switch (part.kind) {
+            case "commitments": {
+              body =
+                commitments.length === 0
+                  ? html`<p class="sri-row-meta sri-plans-none">
+                      ${
+                        place.before
+                          ? `No to-do came out of ${place.before.title} on ${place.before.date ?? "its day"}.`
+                          : "This is the first meeting of its series: there are no commitments from one before it. The project's open to-dos are on the project's page."
+                      }
+                    </p>`
+                  : html`<p class="sri-row-meta">
+                        What was committed to at the meeting
+                        before${
+                          place.before?.date
+                            ? ` (${shortDay(place.before.date)})`
+                            : ""
+                        },
+                        and where each stands.
+                      </p>
+                      <ul class="sri-steps sri-commitments">
+                        ${join(
+                          project
+                            ? commitments.map((step) =>
+                                stepRow(view, project, step),
+                              )
+                            : [],
+                        )}
+                      </ul>`;
+              break;
+            }
+
+            case "next": {
+              body = html`<div class="sri-plan-todos">
+                ${
+                  steps.length === 0
+                    ? html`<p class="sri-row-meta sri-plans-none">
+                        Who commits to what, by when. Each is a next step of
+                        ${project?.title ?? "the project"} and shows up on its
+                        owner's overview.
+                      </p>`
+                    : html`<ul class="sri-steps">
+                        ${join(
+                          project
+                            ? steps.map((step) => stepRow(view, project, step))
+                            : [],
+                        )}
+                      </ul>`
+                }
+                ${project ? stepForm(project, plan.id, dueNext) : none}
+              </div>`;
+              break;
+            }
+
+            case "decision": {
+              body = html`<label class="sri-field sri-plan-field"
+                >What was decided
+                <select
+                  class="sri-select sri-plan-decision"
+                  data-change="plan-decision"
+                >
+                  <option value="">Not decided yet</option>
+                  ${choices(sriDecisions, plan.decision)}
+                </select>
+              </label>`;
+              break;
+            }
+
+            case "blockers": {
+              body = html`<p class="sri-row-meta">
+                The two or three that matter most this week.
+              </p>`;
+              break;
+            }
+
+            default: {
+              break;
+            }
+          }
+
+          return html`<section
+            class="sri-block sri-plan-part"
+            data-kind="${part.kind}"
+          >
+            <h3 class="sri-block-label sri-plan-item-head sri-part-head">
+              <input
+                class="sri-input sri-part-title"
+                maxlength="240"
+                data-change="part-title"
+                data-id="${part.id}"
+                value="${part.title}"
+                aria-label="What this part of the agenda is"
+              />
+              <input
+                class="sri-input sri-part-minutes"
+                type="number"
+                min="0"
+                max="600"
+                step="5"
+                data-change="part-minutes"
+                data-id="${part.id}"
+                value="${part.minutes ?? ""}"
+                placeholder="min"
+                aria-label="Minutes given to it"
+                title="Minutes given to it"
+              />
+              <button
+                class="sri-link sri-danger"
+                data-act="plan-drop-part"
+                data-id="${part.id}"
+                aria-label="Take this part off the agenda"
+                title="Take off the agenda"
+              >
+                ×
+              </button>
+            </h3>
+            <div class="sri-block-body">
+              ${body}
+              <textarea
+                class="sri-textarea sri-part-notes"
+                rows="2"
+                maxlength="5000"
+                data-change="part-notes"
+                data-id="${part.id}"
+                placeholder="Notes"
+                aria-label="Notes on ${part.title}"
+              ></textarea>
+            </div>
+          </section>`;
+        }),
+      )}
       ${
-        plan.items.length === 0
+        plan.items.length === 0 && plan.parts.length === 0
           ? html`<p class="sri-empty">
               This meeting is about no question yet. Add the questions of
               ${project?.title ?? "its project"} it is to discuss.
@@ -3270,9 +3664,24 @@ function planPanel(view: View): Html {
               </select>
             </div>`
       }
+      <form class="sri-inline-form sri-part-add" data-form="add-part">
+        <input
+          class="sri-input"
+          name="text"
+          maxlength="240"
+          placeholder="Add a part to the agenda"
+          aria-label="A new part of the agenda"
+          data-draft="part-${plan.id}"
+          required
+        />
+        <button class="sri-button">Add</button>
+      </form>
     </section>
     ${followSection(view, plan)}
-    <section class="sri-section sri-plan-todos">
+    <section
+      class="sri-section sri-plan-todos"
+      ${plan.parts.some((part) => part.kind === "next") ? html`hidden` : none}
+    >
       <div class="sri-section-head">
         <h2 class="sri-heading">To-dos</h2>
         <span class="sri-count"
@@ -3294,7 +3703,11 @@ function planPanel(view: View): Html {
               )}
             </ul>`
       }
-      ${project ? stepForm(project, plan.id) : none}
+      ${
+        project && !plan.parts.some((part) => part.kind === "next")
+          ? stepForm(project, plan.id, dueNext)
+          : none
+      }
     </section>
     <section class="sri-section sri-plan-reading">
       <div class="sri-section-head">

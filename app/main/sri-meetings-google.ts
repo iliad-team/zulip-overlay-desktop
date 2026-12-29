@@ -78,7 +78,13 @@ export type CalendarEvent = {
   // The address of the account whose calendar it is, if it is among them:
   // whoever puts a meeting in their own calendar is coming to it.
   own?: string;
+  // For a new event that repeats: how, as the calendar says it
+  // ("RRULE:FREQ=WEEKLY;COUNT=5").
+  recurrence?: string[];
 };
+// One occurrence of a repeating event: its own event, and the day the
+// series gives it (in the series' time zone), whatever day it was moved to.
+export type CalendarInstance = CalendarSaved & {slot: string};
 export type CalendarSaved = {id: string; url: string; meet: string};
 const savedEventSchema = z.looseObject({
   id: z.string().regex(eventId),
@@ -774,6 +780,8 @@ export class Google {
             ? {email, responseStatus: "accepted"}
             : {email}),
       ),
+      ...(event.id === null &&
+        event.recurrence !== undefined && {recurrence: event.recurrence}),
       ...(event.id === null && {
         conferenceData: {
           createRequest: {
@@ -804,6 +812,60 @@ export class Google {
       url: saved.data.htmlLink,
       meet: saved.data.hangoutLink,
     };
+  }
+
+  // The occurrences of a repeating event, each an event of its own that
+  // can be changed alone.
+  async instances(id: string, zone: string): Promise<CalendarInstance[]> {
+    this.calendarAllowed();
+    if (!eventId.test(id)) {
+      throw new MeetingError("The calendar event has an invalid identifier.");
+    }
+
+    const listed = z
+      .looseObject({
+        items: z
+          .array(
+            savedEventSchema.extend({
+              originalStartTime: z
+                .looseObject({
+                  dateTime: z.string().optional(),
+                  date: z.string().optional(),
+                })
+                .optional(),
+            }),
+          )
+          .catch([]),
+      })
+      .safeParse(
+        await this.call(
+          "the meetings of the series",
+          `${this.endpoints.calendar}/calendars/primary/events/${id}/instances`,
+          {parameters: {maxResults: "250", timeZone: zone}},
+        ),
+      );
+    if (!listed.success) {
+      throw new MeetingError("The calendar returned an invalid series.");
+    }
+
+    return listed.data.items.flatMap((one) => {
+      const at = one.originalStartTime?.dateTime ?? one.originalStartTime?.date;
+      // Its day as the calendar says it in the series' zone.
+      const slot =
+        at === undefined
+          ? undefined
+          : at.length === 10
+            ? at
+            : new Intl.DateTimeFormat("en-CA", {
+                timeZone: zone,
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+              }).format(new Date(at));
+      return slot === undefined
+        ? []
+        : [{id: one.id, url: one.htmlLink, meet: one.hangoutLink, slot}];
+    });
   }
 
   // Cancels an event: it leaves the calendars of everyone invited, who are

@@ -15,11 +15,18 @@ import {
   addDays,
   emptyLibrary,
   localZone,
+  planTemplate,
+  seriesOf,
   toDay,
   zonePlace,
   zonedMoment,
 } from "../app/common/sri.ts";
-import {cancelPlanEvent, sendPlanEvent} from "../app/main/sri-plan-events.ts";
+import {
+  cancelPlanEvent,
+  cancelSeriesEvent,
+  sendPlanEvent,
+  sendSeriesEvent,
+} from "../app/main/sri-plan-events.ts";
 import {SriAccounts} from "../app/main/sri-accounts.ts";
 import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
@@ -154,10 +161,13 @@ let museSays = () => undefined;
 const calendarAsked = [];
 const calendarEvents = []; // When each was, and in which zone
 const calendarTexts = []; // What each says below its name
+const calendarTold = []; // Whom Google was to tell of each: "all" or "none"
+// The events that repeat, by id: the rule of each and when it starts.
+const calendarSeries = new Map();
 let calendarRefuses = "";
 const calendar = {
   account: async () => "ada@iliad.ac",
-  async saveEvent(event) {
+  async saveEvent(event, tell = "all") {
     if (calendarRefuses !== "") {
       throw new Error(calendarRefuses);
     }
@@ -165,18 +175,51 @@ const calendar = {
     calendarAsked.push(["save", event.id, event.title, event.attendees]);
     calendarEvents.push({start: event.start.toISOString(), zone: event.zone});
     calendarTexts.push(event.description);
+    calendarTold.push(tell);
+    // A new event is "event1", or "series1" if it repeats; one that is
+    // changed stays the event it is.
+    const id =
+      event.id ?? (event.recurrence === undefined ? "event1" : "series1");
+    if (event.id === null && event.recurrence !== undefined) {
+      calendarSeries.set(id, {rule: event.recurrence[0], start: event.start});
+    }
+
     return {
-      id: "event1",
-      url: "https://calendar.google.com/event?eid=event1",
+      id,
+      url: `https://calendar.google.com/event?eid=${id}`,
       meet: event.id === null ? "https://meet.google.com/abc-defg-hij" : "",
     };
   },
-  async cancelEvent(id) {
+  // The occurrences of an event that repeats: one every so many weeks from
+  // its start, as many as its rule says, each on its day in `zone`.
+  async instances(id, zone) {
+    if (calendarRefuses !== "") {
+      throw new Error(calendarRefuses);
+    }
+
+    calendarAsked.push(["instances", id]);
+    const {rule, start} = calendarSeries.get(id);
+    const every = Number(/INTERVAL=(?<weeks>\d+)/v.exec(rule).groups.weeks);
+    const count = Number(/COUNT=(?<times>\d+)/v.exec(rule).groups.times);
+    return Array.from({length: count}, (_, at) => ({
+      id: `${id}_${at + 1}`,
+      url: `https://calendar.google.com/event?eid=${id}_${at + 1}`,
+      meet: "https://meet.google.com/abc-defg-hij",
+      slot: new Intl.DateTimeFormat("en-CA", {
+        timeZone: zone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date(start.getTime() + at * every * 7 * 86_400_000)),
+    }));
+  },
+  async cancelEvent(id, tell = "all") {
     if (calendarRefuses !== "") {
       throw new Error(calendarRefuses);
     }
 
     calendarAsked.push(["cancel", id]);
+    calendarTold.push(tell);
   },
 };
 const opened = [];
@@ -677,11 +720,28 @@ Object.defineProperties(globalThis, {
           return {name: found.fileName, data: body.toString("base64")};
         }
 
+        // One meeting's event, or for a meeting of a series the one event
+        // that repeats, as the main process sends and cancels them.
         case "sri-plan-event": {
           const [what] = rest;
-          return what === "send"
-            ? sendPlanEvent(store, calendar, argument, "Europe/Amsterdam")
-            : cancelPlanEvent(store, calendar, argument);
+          const zone = "Europe/Amsterdam";
+          switch (what) {
+            case "send": {
+              return sendPlanEvent(store, calendar, argument, zone);
+            }
+
+            case "send-series": {
+              return sendSeriesEvent(store, calendar, argument, zone);
+            }
+
+            case "cancel-series": {
+              return cancelSeriesEvent(store, calendar, argument);
+            }
+
+            default: {
+              return cancelPlanEvent(store, calendar, argument);
+            }
+          }
         }
 
         case "sri-meetings-waiting": {
@@ -1014,16 +1074,59 @@ test("a project keeps next steps and saves notes as they are typed", async (t) =
   box.checked = true;
   box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
   await flush();
+  // Ticked, it stands as done; the other is open, and neither has a day.
+  const unsaid = {ownerId: null, planId: null, due: null};
   t.assert.deepStrictEqual(
-    store.read().projects[0].tasks.map(({id, ...task}) => task),
+    store
+      .read()
+      .projects[0].tasks.map(({id: _, history: _history, ...task}) => task),
     [
-      {text: "Read the appendix", done: true, ownerId: null, planId: null},
-      {text: "Write the summary", done: false, ownerId: null, planId: null},
+      {text: "Read the appendix", done: true, ...unsaid, status: "done"},
+      {text: "Write the summary", done: false, ...unsaid, status: "open"},
     ],
+  );
+  // That it was ticked is kept with when it was; nobody is known here yet
+  // to have done it, and it was on no meeting's page.
+  t.assert.deepStrictEqual(
+    store
+      .read()
+      .projects[0].tasks.map((task) =>
+        task.history.map(({at: _, ...set}) => set),
+      ),
+    [[{by: "", status: "done", planId: null, text: "", due: null}], []],
   );
   t.assert.deepStrictEqual(
     $$(".sri-step-box").map((one) => one.checked),
     [true, false],
+  );
+  // Each says where it stands and the day it is to be done by, which can
+  // be changed there, and what was set of it under it.
+  t.assert.deepStrictEqual(
+    $$(".sri-step").map((step) => [
+      step.dataset.status,
+      step.querySelector(".sri-step-status").value,
+      step.querySelector(".sri-step-due").value,
+      step
+        .querySelector(".sri-step-history")
+        ?.textContent.replaceAll(/\s+/gv, " ")
+        .trim(),
+    ]),
+    [
+      ["done", "done", "", "1 change of where it stands Done, today"],
+      ["open", "open", "", undefined],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    [...$(".sri-step-status").options].map((option) => [
+      option.value,
+      option.textContent.trim(),
+    ]),
+    [
+      ["open", "Open"],
+      ["done", "Done"],
+      ["risk", "At risk"],
+      ["renegotiated", "Renegotiated"],
+    ],
   );
   // Whose a step is, is chosen beside it; nobody is known here yet.
   t.assert.deepStrictEqual(
@@ -4047,6 +4150,10 @@ test("a project has people, who are the organization's Zulip accounts", async (t
         done: false,
         ownerId: named("Noor Haddad").id,
         planId: null,
+        due: null,
+        status: "open",
+        // Whose it is, is no change of where it stands.
+        history: [],
       },
     ],
   );
@@ -4054,6 +4161,98 @@ test("a project has people, who are the organization's Zulip accounts", async (t
     $(".sri-step-owner").selectedOptions[0].textContent.trim(),
     "Noor Haddad",
   );
+  // The day it is to be done by is said beside it, and taken away again by
+  // emptying the box; a day that is past is marked as late.
+  const soon = toDay(addDays(new Date(), 9));
+  const past = toDay(addDays(new Date(), -2));
+  t.assert.strictEqual($(".sri-step-due").type, "date");
+  await change(".sri-step .sri-step-due", soon);
+  t.assert.strictEqual(project().tasks[0].due, soon);
+  t.assert.deepStrictEqual(
+    [
+      $(".sri-step .sri-step-due").value,
+      $(".sri-step .sri-step-due").classList.contains("sri-step-late"),
+    ],
+    [soon, false],
+  );
+  await change(".sri-step .sri-step-due", past);
+  t.assert.strictEqual(project().tasks[0].due, past);
+  t.assert.deepStrictEqual(
+    [
+      $(".sri-step .sri-step-due").value,
+      $(".sri-step .sri-step-due").classList.contains("sri-step-late"),
+      $(".sri-step .sri-step-due").title,
+    ],
+    [past, true, "It was due on this day"],
+  );
+  await change(".sri-step .sri-step-due", "");
+  t.assert.strictEqual(project().tasks[0].due, null);
+  await change(".sri-step .sri-step-due", soon);
+  // A day is no change of where it stands either.
+  t.assert.deepStrictEqual(project().tasks[0].history, []);
+  t.assert.strictEqual($(".sri-step-history"), null);
+  // Where it stands is chosen beside it: who set it, and when, is kept
+  // under it, the last first. On a project's page it is set at no meeting.
+  await change(".sri-step-status", "risk");
+  t.assert.deepStrictEqual(
+    [project().tasks[0].status, project().tasks[0].done],
+    ["risk", false],
+  );
+  t.assert.deepStrictEqual(
+    project().tasks[0].history.map(({at: _, ...set}) => set),
+    [{by: "Ada Park", status: "risk", planId: null, text: "", due: null}],
+  );
+  t.assert.deepStrictEqual(
+    [$(".sri-step").dataset.status, $(".sri-step-status").value],
+    ["risk", "risk"],
+  );
+  // Ticked, it is done, which the choice says too; unticked, it is open.
+  const tick = async (checked) => {
+    $(".sri-step-box").checked = checked;
+    $(".sri-step-box").dispatchEvent(
+      new dom.window.Event("change", {bubbles: true}),
+    );
+    await flush();
+  };
+
+  await tick(true);
+  t.assert.deepStrictEqual(
+    [project().tasks[0].status, $(".sri-step-status").value],
+    ["done", "done"],
+  );
+  await tick(false);
+  t.assert.deepStrictEqual(
+    [project().tasks[0].status, $(".sri-step-status").value],
+    ["open", "open"],
+  );
+  // Said to be done by the choice, it is ticked.
+  await change(".sri-step-status", "done");
+  t.assert.deepStrictEqual(
+    [project().tasks[0].done, $(".sri-step-box").checked],
+    [true, true],
+  );
+  await change(".sri-step-status", "open");
+  t.assert.deepStrictEqual(
+    [project().tasks[0].done, $(".sri-step-box").checked],
+    [false, false],
+  );
+  t.assert.strictEqual(
+    text(".sri-step-history summary").trim(),
+    "5 changes of where it stands",
+  );
+  t.assert.deepStrictEqual(
+    $$(".sri-step-history li").map((line) =>
+      line.textContent.replaceAll(/\s+/gv, " ").trim(),
+    ),
+    [
+      "Open, set by Ada Park, today",
+      "Done, set by Ada Park, today",
+      "Open, set by Ada Park, today",
+      "Done, set by Ada Park, today",
+      "At risk, set by Ada Park, today",
+    ],
+  );
+  t.assert.strictEqual(project().tasks[0].due, soon);
   // Given back to nobody, and removed with the × beside it.
   await change(".sri-step-owner", "");
   t.assert.strictEqual(project().tasks[0].ownerId, null);
@@ -4634,8 +4833,11 @@ test("a meeting has what is to be done after it and what is to be read before it
   t.assert.deepStrictEqual(pills(), ["Ada Park (you)", "Noor Haddad Lead"]);
 
   // What is to be done after it, and by whom: each is a next step of its
-  // project that says which meeting it came out of.
-  const todos = () => project().tasks.map(({id: _, ...step}) => step);
+  // project that says which meeting it came out of. None has a day unless
+  // one is said, and each is open until it is said to stand otherwise.
+  const todos = () =>
+    project().tasks.map(({id: _, history: _history, ...step}) => step);
+  const open = {done: false, due: null, status: "open"};
   t.assert.strictEqual(text(".sri-plan-todos .sri-heading"), "To-dos");
   t.assert.strictEqual(text(".sri-plan-todos .sri-count"), "0 open");
   t.assert.match(
@@ -4649,9 +4851,12 @@ test("a meeting has what is to be done after it and what is to be read before it
   );
   fill(".sri-plan-todos .sri-step-input", "Rerun 32, 64 and 128");
   await submit('.sri-plan-todos [data-form="add-step"]');
+  // A plain meeting of no series proposes no day for it.
+  t.assert.strictEqual($('.sri-plan-todos [name="due"]').value, "");
   t.assert.deepStrictEqual(todos(), [
-    {text: "Rerun 32, 64 and 128", done: false, ownerId: null, planId: id},
+    {text: "Rerun 32, 64 and 128", ...open, ownerId: null, planId: id},
   ]);
+  t.assert.deepStrictEqual(project().tasks[0].history, []);
   // The box is empty again with the caret in it, for the next one.
   t.assert.strictEqual($(".sri-plan-todos .sri-step-input").value, "");
   t.assert.strictEqual(
@@ -4702,10 +4907,33 @@ test("a meeting has what is to be done after it and what is to be read before it
   box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
   await flush();
   t.assert.deepStrictEqual(todos(), [
-    {text: "Rerun 32, 64 and 128", done: true, ownerId: noor.id, planId: id},
-    {text: "Write up the widths", done: false, ownerId: ada.id, planId: id},
-    {text: "Ask Sam for the seeds", done: false, ownerId: null, planId: id},
+    {
+      text: "Rerun 32, 64 and 128",
+      done: true,
+      due: null,
+      status: "done",
+      ownerId: noor.id,
+      planId: id,
+    },
+    {text: "Write up the widths", ...open, ownerId: ada.id, planId: id},
+    {text: "Ask Sam for the seeds", ...open, ownerId: null, planId: id},
   ]);
+  // Ticked on the meeting's page, it was set done at this meeting, by
+  // whoever ticked it; whose each is, is no change of where it stands.
+  t.assert.deepStrictEqual(
+    project().tasks.map((step) => step.history.map(({at: _, ...set}) => set)),
+    [
+      [{by: "Ada Park", status: "done", planId: id, text: "", due: null}],
+      [],
+      [],
+    ],
+  );
+  // The meeting is named with its day, since the meetings of a series
+  // share a name.
+  t.assert.match(
+    text(".sri-plan-todos .sri-step-history").trim(),
+    /^1 change of where it stands Done, set by Ada Park, today, in Widths, again of [A-Z][a-z]{2} \d{1,2}$/v,
+  );
   t.assert.strictEqual(text(".sri-plan-todos .sri-count"), "2 open");
 
   // On the project's page they are among its next steps, each with the
@@ -4727,7 +4955,7 @@ test("a meeting has what is to be done after it and what is to be read before it
   await submit('[data-form="add-step"]');
   t.assert.deepStrictEqual(todos().at(-1), {
     text: "Tidy the notebook",
-    done: false,
+    ...open,
     ownerId: null,
     planId: null,
   });
@@ -5168,14 +5396,123 @@ test("the overview is the person's to-dos, the meetings ahead with their agendas
   box.checked = true;
   box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
   await flush();
-  t.assert.deepStrictEqual(
-    project().tasks.find((step) => step.id === seeds.id),
-    {...seeds, done: true},
-  );
+  // It stands as done, set by the person, at no meeting: the overview is
+  // no meeting's page.
+  const ticked = project().tasks.find((step) => step.id === seeds.id);
+  t.assert.deepStrictEqual(ticked, {
+    ...seeds,
+    done: true,
+    status: "done",
+    history: [
+      {
+        at: ticked.history[0].at,
+        by: "Ada Park",
+        status: "done",
+        planId: null,
+        text: "",
+        due: null,
+      },
+    ],
+  });
   t.assert.deepStrictEqual(
     todos().map(([words]) => words),
     ["Write up the widths", "Write the summary", "Tidy the notebook"],
   );
+  t.assert.strictEqual(text(".sri-todos .sri-count"), "3 open");
+
+  // Beside whose it is, a step says the day it is to be done by, that the
+  // day is past once it is, and that it is at risk or was renegotiated;
+  // what is open and has no day says neither. Nothing of it is changed
+  // here but the tick.
+  const whose = () =>
+    Object.fromEntries(todos().map((row) => [row[0], row[3]]));
+  const soon = addDays(new Date(), 6);
+  const past = addDays(new Date(), -3);
+  const later = addDays(new Date(), 13);
+  const dayOf = (date) =>
+    shortDay(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  const add = {type: "add-task", projectId: project().id};
+  store.act({
+    ...add,
+    text: "Send the plots",
+    ownerId: named("Ada Park").id,
+    due: toDay(soon),
+  });
+  store.act({...add, text: "Book the room", due: toDay(past)});
+  const [plots, room] = project().tasks.slice(-2);
+  await look();
+  t.assert.strictEqual(text(".sri-todos .sri-count"), "5 open");
+  t.assert.deepStrictEqual(whose(), {
+    "Write up the widths": "yours",
+    "Send the plots": `yours · due ${dayOf(soon)}`,
+    "Write the summary": "nobody's yet",
+    "Tidy the notebook": "nobody's yet",
+    "Book the room": `nobody's yet · was due ${dayOf(past)}`,
+  });
+  t.assert.strictEqual($(".sri-todos .sri-step-flag"), null);
+  const set = {type: "set-task", projectId: project().id};
+  await act({...set, id: plots.id, status: "risk"});
+  t.assert.strictEqual(
+    whose()["Send the plots"],
+    `yours · due ${dayOf(soon)} · at risk`,
+  );
+  t.assert.deepStrictEqual(
+    $$(".sri-todos .sri-step-flag").map((flag) => flag.textContent),
+    ["at risk"],
+  );
+  t.assert.strictEqual(
+    $(".sri-todos .sri-step-flag").closest(".sri-step").dataset.status,
+    "risk",
+  );
+  await act({
+    ...set,
+    id: plots.id,
+    status: "renegotiated",
+    text: "Send the plots of width 64",
+    due: toDay(later),
+  });
+  t.assert.strictEqual(
+    whose()["Send the plots of width 64"],
+    `yours · due ${dayOf(later)} · renegotiated`,
+  );
+  await act({...set, id: room.id, status: "risk"});
+  t.assert.strictEqual(
+    whose()["Book the room"],
+    `nobody's yet · was due ${dayOf(past)} · at risk`,
+  );
+  t.assert.strictEqual($(".sri-todos .sri-step-due"), null);
+  t.assert.strictEqual($(".sri-todos .sri-step-status"), null);
+  t.assert.strictEqual($(".sri-todos .sri-step-history"), null);
+  // The project's card says the same of its first steps. A day alone is
+  // no change of where a step stands, and is taken away as it was given.
+  const widths = project().tasks.find(
+    (step) => step.text === "Write up the widths",
+  );
+  await act({...set, id: widths.id, due: toDay(soon)});
+  t.assert.deepStrictEqual(
+    $$(".sri-project-card .sri-step").map((step) =>
+      step
+        .querySelector(".sri-step-whose")
+        .textContent.replaceAll(/\s+/gv, " ")
+        .trim(),
+    ),
+    [
+      "nobody's yet",
+      `yours · due ${dayOf(soon)}`,
+      "nobody's yet",
+      "Noor Haddad",
+    ],
+  );
+  await act({...set, id: widths.id, due: null});
+  t.assert.deepStrictEqual(
+    project().tasks.find((step) => step.id === widths.id),
+    widths,
+  );
+  for (const {id} of [plots, room]) {
+    store.act({type: "delete-task", projectId: project().id, id});
+  }
+
+  await look();
   t.assert.strictEqual(text(".sri-todos .sri-count"), "3 open");
 
   // Under them, in one line, what else waits, each part a way there.
@@ -5285,6 +5622,53 @@ test("the overview is the person's to-dos, the meetings ahead with their agendas
   t.assert.strictEqual(
     part(".sri-row-meta.sri-agenda"),
     "To read beforehand: Attention notes",
+  );
+  // A meeting of a type says so after its project, and the parts its type
+  // gives its agenda stand before its questions, each with the minutes it
+  // is given, numbered on. Made a plain meeting again, it is as it was.
+  const widthsAgain = () => library().plans.find((one) => one.id === plan.id);
+  const asPlanned = widthsAgain();
+  const retyped = {
+    type: "save-plan",
+    id: plan.id,
+    title: asPlanned.title,
+    date: asPlanned.date,
+    time: asPlanned.time,
+    minutes: asPlanned.minutes,
+  };
+  await act({...retyped, planType: "checkpoint"});
+  await act({
+    type: "plan-part",
+    id: plan.id,
+    partId: widthsAgain().parts[1].id,
+    minutes: null,
+  });
+  const typedCard = () => $(".sri-ahead .sri-plan-card");
+  t.assert.strictEqual(
+    typedCard()
+      .querySelector(".sri-plan-card-head + .sri-row-meta")
+      .textContent.replaceAll(/\s+/gv, " ")
+      .trim(),
+    "Probe study · Checkpoint · led by Noor Haddad · 2 people",
+  );
+  t.assert.deepStrictEqual(
+    [...typedCard().querySelectorAll(".sri-agenda-item")].map((item) =>
+      item.textContent.replaceAll(/\s+/gv, " ").trim(),
+    ),
+    [
+      "1. Commitment check 10 min",
+      "2. Blockers and key updates",
+      "3. Next week's commitments 10 min",
+      "4. Every width? Agree on the widths.",
+    ],
+  );
+  await act({...retyped, planType: "plain"});
+  t.assert.deepStrictEqual(widthsAgain(), asPlanned);
+  t.assert.deepStrictEqual(
+    [
+      ...$(".sri-ahead .sri-plan-card").querySelectorAll(".sri-agenda-item"),
+    ].map((item) => item.textContent.replaceAll(/\s+/gv, " ").trim()),
+    ["1. Every width? Agree on the widths."],
   );
   // It leads to the meeting's own page.
   await click(".sri-ahead .sri-plan-card .sri-row-main");
@@ -6450,11 +6834,31 @@ test("a project is saved on Iliad's server by itself, for the people in it, and 
     [first.text, first.owner, "ownerId" in first],
     ["Rerun 32, 64 and 128", {z: 12, n: "Noor Haddad"}, false],
   );
+  // Where a step stands, who set that and at which meeting, are there too.
+  t.assert.deepStrictEqual(
+    [first.done, first.status, first.history.map(({at: _, ...set}) => set)],
+    [
+      true,
+      "done",
+      [
+        {
+          by: "Ada Park",
+          status: "done",
+          planId: first.planId,
+          text: "",
+          due: null,
+        },
+      ],
+    ],
+  );
   t.assert.deepStrictEqual(shared().body.tasks.at(-1), {
     id: project().tasks.at(-1).id,
     text: "Shared step",
     done: false,
     planId: null,
+    due: null,
+    status: "open",
+    history: [],
     owner: null,
   });
   const meeting = docs().find(
@@ -8544,6 +8948,10 @@ test("a proposal is said yes or no to, changed first, or put back", async (t) =>
     done: false,
     ownerId: named("Noor Haddad").id,
     planId: id,
+    // The notes said no day for it; it is open, and nobody set that.
+    due: null,
+    status: "open",
+    history: [],
   });
   t.assert.deepStrictEqual(
     $$(".sri-plan-todos .sri-step-text").map((one) => one.textContent),
@@ -9382,6 +9790,1578 @@ test("accepting all says why one was not done, wherever it stands among them", a
   );
   t.assert.strictEqual(zulipRan("zulipPost").length, posted);
   t.assert.strictEqual(text(".sri-status"), `1 proposal done. ${noThread}`);
+});
+
+// ------------------------------------ types, parts, commitments and series
+
+// A day so many weeks after a week from now, and so many days after that:
+// whenever this is run, the meetings below are all still to come.
+const ahead = (weeks = 0, days = 0) =>
+  toDay(addDays(new Date(), 7 + 7 * weeks + days));
+// A day as the page says it in few words: "Jan 12".
+const dayShown = (day) => {
+  const [year, month, date] = day.split("-").map(Number);
+  return shortDay(year, month, date);
+};
+
+// The series of meetings made below, in their order, and its project.
+let sprintIds = [];
+const sprintPlan = (at) =>
+  store.read().plans.find((one) => one.id === sprintIds[at]);
+const sprintProject = () =>
+  store.read().projects.find((one) => one.title === "Sprint study");
+const sprintStep = (words) =>
+  sprintProject().tasks.find((step) => step.text === words);
+// The page of one of them, opened from the Meetings page.
+const openSprint = async (at) => {
+  await click('.sri-nav-item[data-go="meetings"]');
+  await click(`[data-act="show-plan"][data-id="${sprintIds[at]}"]`);
+  await flush();
+};
+
+// What was changed in the store behind the page shows at the next look.
+const lookAgain = async () => {
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+};
+
+// The parts of the open meeting's agenda: what kind each is, its name and
+// the minutes it is given; and the part of a kind, or of a name.
+const partsShown = () =>
+  $$(".sri-plan-part").map((part) => [
+    part.dataset.kind,
+    part.querySelector(".sri-part-title").value,
+    part.querySelector(".sri-part-minutes").value,
+  ]);
+const partOf = (kind) => `.sri-plan-part[data-kind="${kind}"]`;
+const partNamed = (title) =>
+  $$(".sri-plan-part").find(
+    (part) => part.querySelector(".sri-part-title").value === title,
+  );
+const startsWith = (type) =>
+  planTemplate(type).map((part) => [
+    part.kind,
+    part.title,
+    part.minutes === null ? "" : String(part.minutes),
+  ]);
+const choicesOf = (select) =>
+  [...select.options].map((option) => [
+    option.value,
+    option.textContent.trim(),
+  ]);
+// Where the open meeting says it is in its series, and where that leads.
+const seriesShown = () => [
+  squashed($(".sri-plan-series")),
+  ...$$('.sri-plan-series [data-act="show-plan"]').map((link) => [
+    link.textContent.trim(),
+    sprintIds.indexOf(link.dataset.id),
+    link.title,
+  ]),
+];
+// The row of a next step among those a selector holds, by its words.
+const stepIn = (within, words) =>
+  $$(`${within} .sri-step`).find(
+    (row) => row.querySelector(".sri-step-text").textContent === words,
+  );
+// A box of such a row is given another value, and left.
+const setIn = async (row, box, value) => {
+  const control = row.querySelector(box);
+  if (control.type === "checkbox") {
+    control.checked = value;
+  } else {
+    control.value = value;
+  }
+
+  control.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+};
+
+test("a meeting is planned as a type, and made the first of a series from its Edit dialog", async (t) => {
+  const library = () => store.read();
+  store.act({type: "create-project", title: "Sprint study", description: ""});
+  store.act({type: "add-member", id: sprintProject().id, name: "Noor Haddad"});
+  await lookAgain();
+  t.assert.deepStrictEqual(
+    sprintProject()
+      .members.map(
+        (one) =>
+          library().people.find((person) => person.id === one.personId).name,
+      )
+      .toSorted(),
+    ["Ada Park", "Noor Haddad"],
+  );
+
+  // A new meeting is said to be of a type, which is a plain meeting unless
+  // another is chosen. It has no day yet, so nothing is asked of a series.
+  await click('.sri-nav-item[data-go="meetings"]');
+  await click('[data-act="new-plan"]');
+  t.assert.strictEqual(text("dialog .sri-dialog-title"), "New meeting");
+  t.assert.deepStrictEqual(choicesOf($('dialog [name="planType"]')), [
+    ["plain", "Meeting"],
+    ["kickoff", "Kick-off"],
+    ["checkpoint", "Checkpoint"],
+    ["roundoff", "Round-off"],
+  ]);
+  t.assert.strictEqual($('dialog [name="planType"]').value, "plain");
+  for (const name of ["repeat", "scope", "date"]) {
+    t.assert.strictEqual($(`dialog [name="${name}"]`), null, name);
+  }
+
+  const plans = library().plans.length;
+  fill('dialog [name="title"]', "Midweek check");
+  $('dialog [name="projectId"]').value = sprintProject().id;
+  $('dialog [name="planType"]').value = "checkpoint";
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(library().plans.length, plans + 1);
+  const {id} = library().plans.at(-1);
+  const plan = () => library().plans.find((one) => one.id === id);
+  t.assert.deepStrictEqual(
+    [
+      plan().title,
+      plan().type,
+      plan().projectId,
+      plan().series,
+      plan().parts.map((part) => part.kind),
+    ],
+    [
+      "Midweek check",
+      "checkpoint",
+      sprintProject().id,
+      null,
+      ["commitments", "blockers", "next"],
+    ],
+  );
+
+  // Its page says its type before anything else, and its agenda has the
+  // parts a checkpoint starts out with, each with its minutes, counted
+  // against how long the meeting is.
+  t.assert.strictEqual(text(".sri-title"), "Midweek check");
+  t.assert.strictEqual(text(".sri-plan-type"), "Checkpoint");
+  t.assert.match(text(".sri-lede"), /^\s*Checkpoint · Planned · No day yet/v);
+  t.assert.strictEqual($(".sri-plan-series"), null);
+  t.assert.strictEqual(
+    text(".sri-plan-agenda .sri-count"),
+    "3 parts · 0 questions · 40 of 60 minutes",
+  );
+  t.assert.deepStrictEqual(partsShown(), startsWith("checkpoint"));
+  t.assert.deepStrictEqual(partsShown(), [
+    ["commitments", "Commitment check", "10"],
+    ["blockers", "Blockers and key updates", "20"],
+    ["next", "Next week's commitments", "10"],
+  ]);
+  t.assert.strictEqual($(".sri-plan-agenda .sri-empty"), null);
+  // With no meeting before it there is nothing to check, which it says.
+  t.assert.strictEqual(
+    squashed($(`${partOf("commitments")} .sri-plans-none`)),
+    "This is the first meeting of its series: there are no commitments from one before it. The project's open to-dos are on the project's page.",
+  );
+  t.assert.strictEqual($(".sri-commitments"), null);
+  t.assert.strictEqual(
+    squashed($(`${partOf("blockers")} .sri-block-body .sri-row-meta`)),
+    "The two or three that matter most this week.",
+  );
+  // What is committed to at it is added under the part that asks for it,
+  // and nowhere else on the page; with no meeting after it, no day is
+  // proposed for it.
+  t.assert.strictEqual($$('[data-form="add-step"]').length, 1);
+  const form = $(`${partOf("next")} div.sri-plan-todos [data-form="add-step"]`);
+  t.assert.deepStrictEqual(
+    [
+      form.dataset.project,
+      form.dataset.plan,
+      form.querySelector('[name="due"]').type,
+      form.querySelector('[name="due"]').value,
+    ],
+    [sprintProject().id, id, "date", ""],
+  );
+  t.assert.strictEqual(
+    squashed($(`${partOf("next")} .sri-plans-none`)),
+    "Who commits to what, by when. Each is a next step of Sprint study and shows up on its owner's overview.",
+  );
+  t.assert.strictEqual($("section.sri-plan-todos").hidden, true);
+  t.assert.strictEqual($(".sri-plan-decision"), null);
+  // Every part has a place for notes, and the agenda a way to add a part.
+  t.assert.deepStrictEqual(
+    $$(".sri-plan-part .sri-part-notes").map((box) => [
+      box.dataset.change,
+      box.value,
+      box.getAttribute("aria-label"),
+    ]),
+    [
+      ["part-notes", "", "Notes on Commitment check"],
+      ["part-notes", "", "Notes on Blockers and key updates"],
+      ["part-notes", "", "Notes on Next week's commitments"],
+    ],
+  );
+  t.assert.strictEqual(
+    $('.sri-plan-agenda [data-form="add-part"] input').placeholder,
+    "Add a part to the agenda",
+  );
+  // A meeting of no series is deleted as before, and its people are its
+  // own with nobody to give them to.
+  const remove = () => $('.sri-head-actions [data-act="delete-plan"]');
+  t.assert.deepStrictEqual(
+    [remove().textContent.trim(), remove().dataset.confirm],
+    ["Delete", "Really delete?"],
+  );
+  await click(".sri-plan-add-members");
+  t.assert.strictEqual($('[data-act="plan-people-copy"]'), null);
+  await click(".sri-plan-add-members");
+
+  // Given another type with Edit, it has that type's agenda: a plain
+  // meeting has no parts, and its to-dos are a part of the page again.
+  await click('[data-act="edit-plan"]');
+  t.assert.strictEqual($('dialog [name="planType"]').value, "checkpoint");
+  $('dialog [name="planType"]').value = "plain";
+  await submit("dialog form");
+  t.assert.deepStrictEqual([plan().type, plan().parts], ["plain", []]);
+  t.assert.strictEqual($(".sri-plan-type"), null);
+  t.assert.match(text(".sri-lede"), /^\s*Planned · No day yet/v);
+  t.assert.deepStrictEqual(partsShown(), []);
+  t.assert.strictEqual(text(".sri-plan-agenda .sri-count"), "0 questions");
+  t.assert.match(
+    text(".sri-plan-agenda .sri-empty"),
+    /This meeting is about no question yet\./v,
+  );
+  t.assert.deepStrictEqual(
+    [
+      $("section.sri-plan-todos").hidden,
+      $$('section.sri-plan-todos [data-form="add-step"]').length,
+      $$('[data-form="add-step"]').length,
+    ],
+    [false, 1, 1],
+  );
+
+  // A meeting that is not one of a series can be made the first of one in
+  // the same dialog. How it repeats is asked only once it is to.
+  await click('[data-act="edit-plan"]');
+  t.assert.strictEqual(text("dialog .sri-dialog-title"), "Edit meeting");
+  t.assert.strictEqual($('dialog [name="scope"]'), null);
+  t.assert.deepStrictEqual(choicesOf($('dialog [name="repeat"]')), [
+    ["", "Does not repeat"],
+    ["1", "Every week"],
+    ["2", "Every 2 weeks"],
+    ["custom", "Every … weeks"],
+  ]);
+  t.assert.deepStrictEqual(choicesOf($('dialog [name="ends"]')), [
+    ["count", "After so many meetings"],
+    ["date", "On a day"],
+  ]);
+  // Hidden or not: all of it, every how many weeks, how many, up to when.
+  const asked = () => [
+    $("dialog [data-repeat]").hidden,
+    $("dialog [data-repeat-custom]").hidden,
+    $('dialog [data-ends="count"]').hidden,
+    $('dialog [data-ends="date"]').hidden,
+  ];
+  t.assert.strictEqual($('dialog [name="repeat"]').value, "");
+  t.assert.deepStrictEqual(asked(), [true, true, false, true]);
+  await change('dialog [name="repeat"]', "custom");
+  t.assert.deepStrictEqual(asked(), [false, false, false, true]);
+  t.assert.deepStrictEqual(
+    [$('dialog [name="weeks"]').value, $('dialog [name="count"]').value],
+    ["3", "5"],
+  );
+  await change('dialog [name="ends"]', "date");
+  t.assert.deepStrictEqual(asked(), [false, false, true, false]);
+  await change('dialog [name="repeat"]', "1");
+  t.assert.deepStrictEqual(asked(), [false, true, true, false]);
+  await change('dialog [name="ends"]', "count");
+  t.assert.deepStrictEqual(asked(), [false, true, false, true]);
+  t.assert.match(
+    text("dialog [data-repeat] .sri-dialog-note"),
+    /The first becomes a kick-off, the last a round-off and those between checkpoints; each can be given another type\./v,
+  );
+
+  // A series starts on a day, has from two to 52 meetings, and is every 1
+  // to 52 weeks: otherwise the dialog says so, and nothing is saved.
+  const refused = async () => {
+    await submit("dialog form");
+    return text("dialog .sri-dialog-error");
+  };
+
+  const few =
+    "A series has from 2 to 52 meetings: say how many, or a last day that leaves room for a second one.";
+  fill('dialog [name="title"]', "Sprint sync");
+  fill('dialog [name="count"]', "4");
+  t.assert.strictEqual(
+    await refused(),
+    "A series starts on a day: say the day.",
+  );
+  fill('dialog [name="date"]', ahead());
+  fill('dialog [name="time"]', "15:30");
+  fill('dialog [name="minutes"]', "45");
+  for (const count of ["1", "53", ""]) {
+    fill('dialog [name="count"]', count);
+    // eslint-disable-next-line no-await-in-loop
+    t.assert.strictEqual(await refused(), few, count);
+  }
+
+  await change('dialog [name="ends"]', "date");
+  for (const last of ["", ahead(0, 6), ahead(0, -1)]) {
+    fill('dialog [name="until"]', last);
+    // eslint-disable-next-line no-await-in-loop
+    t.assert.strictEqual(await refused(), few, last);
+  }
+
+  await change('dialog [name="repeat"]', "custom");
+  fill('dialog [name="until"]', ahead(30));
+  for (const weeks of ["0", "53", ""]) {
+    fill('dialog [name="weeks"]', weeks);
+    // eslint-disable-next-line no-await-in-loop
+    const why = await refused();
+    t.assert.strictEqual(why, "Say every how many weeks, from 1 to 52.", weeks);
+  }
+
+  t.assert.notStrictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(
+    [plan().title, plan().date, plan().series, library().plans.length],
+    ["Midweek check", null, null, plans + 1],
+  );
+
+  // Every week up to a last day three weeks after the first: four meetings,
+  // which the page says, with what each of them is.
+  await change('dialog [name="repeat"]', "1");
+  fill('dialog [name="until"]', ahead(3, 2));
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "4 meetings planned, one every week: a kick-off, 2 checkpoints and a round-off.",
+  );
+  t.assert.strictEqual(library().plans.length, plans + 4);
+  sprintIds = seriesOf(library(), plan()).map((one) => one.id);
+  t.assert.strictEqual(sprintIds[0], id);
+  t.assert.deepStrictEqual(
+    sprintIds.map((_, at) => [
+      sprintPlan(at).title,
+      sprintPlan(at).type,
+      sprintPlan(at).date,
+      sprintPlan(at).time,
+      sprintPlan(at).minutes,
+      sprintPlan(at).series.weeks,
+      sprintPlan(at).series.slot,
+    ]),
+    [
+      ["Sprint sync", "kickoff", ahead(0), "15:30", 45, 1, ahead(0)],
+      ["Sprint sync", "checkpoint", ahead(1), "15:30", 45, 1, ahead(1)],
+      ["Sprint sync", "checkpoint", ahead(2), "15:30", 45, 1, ahead(2)],
+      ["Sprint sync", "roundoff", ahead(3), "15:30", 45, 1, ahead(3)],
+    ],
+  );
+
+  // The page is still the first one's, which is now the kick-off, the
+  // first of four: it says so, and leads to the next.
+  t.assert.strictEqual(text(".sri-title"), "Sprint sync");
+  t.assert.strictEqual(text(".sri-plan-type"), "Kick-off");
+  t.assert.match(text(".sri-lede"), /^\s*Kick-off · Planned · /v);
+  t.assert.deepStrictEqual(seriesShown(), [
+    "1 of 4 in a series, every week. The next ›",
+    ["The next ›", 1, ahead(1)],
+  ]);
+  t.assert.strictEqual(
+    text(".sri-plan-agenda .sri-count"),
+    "7 parts · 0 questions",
+  );
+  t.assert.deepStrictEqual(partsShown(), startsWith("kickoff"));
+  t.assert.strictEqual(partsShown()[6][1], "Week 1 commitments");
+  // One of a series is deleted by asking which of them go.
+  t.assert.deepStrictEqual(
+    [remove().textContent.trim(), remove().dataset.confirm],
+    ["Delete…", undefined],
+  );
+  // Its Edit dialog asks which meetings a change is for, and no longer
+  // how it repeats.
+  await click('[data-act="edit-plan"]');
+  t.assert.strictEqual($('dialog [name="repeat"]'), null);
+  t.assert.strictEqual($("dialog [data-repeat]"), null);
+  t.assert.strictEqual($('dialog [name="planType"]').value, "kickoff");
+  t.assert.strictEqual($('dialog [name="scope"]').value, "one");
+  t.assert.deepStrictEqual(choicesOf($('dialog [name="scope"]')), [
+    ["one", "This meeting"],
+    ["following", "This and the following meetings"],
+    ["all", "All meetings of the series"],
+  ]);
+  await click("dialog [data-cancel]");
+
+  // In the list of meetings each says what it is.
+  await click('.sri-nav-item[data-go="meetings"]');
+  t.assert.deepStrictEqual(
+    sprintIds.map(
+      (one) =>
+        squashed(
+          $(`[data-act="show-plan"][data-id="${one}"] .sri-row-meta`),
+        ).split(" · ")[0],
+    ),
+    ["Kick-off", "Checkpoint", "Checkpoint", "Round-off"],
+  );
+});
+
+test("the meetings of a series lead to one another, and a checkpoint checks what the meeting before it committed to", async (t) => {
+  // From the first to the last and back, by the links under the name.
+  await openSprint(0);
+  const onward = async (words) => {
+    await click(
+      $$('.sri-plan-series [data-act="show-plan"]').find(
+        (link) => link.textContent.trim() === words,
+      ),
+    );
+  };
+
+  await onward("The next ›");
+  t.assert.deepStrictEqual(seriesShown(), [
+    "2 of 4 in a series, every week. ‹ The one before The next ›",
+    ["‹ The one before", 0, ahead(0)],
+    ["The next ›", 2, ahead(2)],
+  ]);
+  t.assert.strictEqual(text(".sri-plan-type"), "Checkpoint");
+  t.assert.strictEqual(
+    text(".sri-plan-agenda .sri-count"),
+    "3 parts · 0 questions · 40 of 45 minutes",
+  );
+  await onward("The next ›");
+  t.assert.strictEqual(seriesShown()[0].slice(0, 6), "3 of 4");
+  // Nothing was committed to at the second yet, which the third says.
+  t.assert.strictEqual(
+    squashed($(`${partOf("commitments")} .sri-plans-none`)),
+    `No to-do came out of Sprint sync on ${ahead(1)}.`,
+  );
+  await onward("The next ›");
+  t.assert.deepStrictEqual(seriesShown(), [
+    "4 of 4 in a series, every week. ‹ The one before",
+    ["‹ The one before", 2, ahead(2)],
+  ]);
+  t.assert.strictEqual(text(".sri-plan-type"), "Round-off");
+  t.assert.deepStrictEqual(partsShown(), startsWith("roundoff"));
+  await onward("‹ The one before");
+  t.assert.strictEqual(seriesShown()[0].slice(0, 6), "3 of 4");
+
+  // At the kick-off, what is committed to is added under "Week 1
+  // commitments". It is due by the next meeting unless another day is
+  // said, or none.
+  await openSprint(0);
+  const next = partOf("next");
+  const commit = async (words, due) => {
+    fill(`${next} .sri-step-input`, words);
+    if (due !== undefined) {
+      fill(`${next} [name="due"]`, due);
+    }
+
+    await submit(`${next} [data-form="add-step"]`);
+  };
+
+  t.assert.strictEqual($(`${next} [name="due"]`).value, ahead(1));
+  await commit("Rerun the sweep");
+  // The box is empty again, and proposes the same day for the next one.
+  t.assert.deepStrictEqual(
+    [$(`${next} .sri-step-input`).value, $(`${next} [name="due"]`).value],
+    ["", ahead(1)],
+  );
+  await commit("Write it up", ahead(0, 3));
+  await commit("Ask Sam", "");
+  t.assert.deepStrictEqual(
+    sprintProject().tasks.map((step) => [
+      step.text,
+      step.planId,
+      step.due,
+      step.status,
+      step.history,
+    ]),
+    [
+      ["Rerun the sweep", sprintIds[0], ahead(1), "open", []],
+      ["Write it up", sprintIds[0], ahead(0, 3), "open", []],
+      ["Ask Sam", sprintIds[0], null, "open", []],
+    ],
+  );
+  // They stand under that part, each with its day.
+  t.assert.deepStrictEqual(
+    $$(`${next} div.sri-plan-todos .sri-step`).map((row) => [
+      row.querySelector(".sri-step-text").textContent,
+      row.querySelector(".sri-step-due").value,
+      row.querySelector(".sri-step-due").classList.contains("sri-step-late"),
+      row.querySelector(".sri-step-status").value,
+    ]),
+    [
+      ["Rerun the sweep", ahead(1), false, "open"],
+      ["Write it up", ahead(0, 3), false, "open"],
+      ["Ask Sam", "", false, "open"],
+    ],
+  );
+  await setIn(
+    stepIn(`${next} div.sri-plan-todos`, "Rerun the sweep"),
+    ".sri-step-owner",
+    store.read().people.find((one) => one.name === "Noor Haddad").id,
+  );
+
+  // The checkpoint after it starts with those commitments, as they stand:
+  // whose each is, its day, and where it stands, all of which are said
+  // there.
+  await onward("The next ›");
+  const check = `${partOf("commitments")} .sri-commitments`;
+  t.assert.strictEqual(
+    squashed($(`${partOf("commitments")} .sri-block-body .sri-row-meta`)),
+    `What was committed to at the meeting before (${dayShown(ahead(0))}), and where each stands.`,
+  );
+  t.assert.strictEqual($(check).tagName, "UL");
+  t.assert.deepStrictEqual(
+    $$(`${check} .sri-step`).map((row) => [
+      row.querySelector(".sri-step-text").textContent,
+      row
+        .querySelector(".sri-step-owner")
+        .selectedOptions[0].textContent.trim(),
+      row.querySelector(".sri-step-due").value,
+      row.querySelector(".sri-step-status").value,
+      row.querySelector(".sri-step-box").checked,
+    ]),
+    [
+      ["Rerun the sweep", "Noor Haddad", ahead(1), "open", false],
+      ["Write it up", "Nobody's yet", ahead(0, 3), "open", false],
+      ["Ask Sam", "Nobody's yet", "", "open", false],
+    ],
+  );
+  // The checkpoint's own to-dos are another list, still empty.
+  t.assert.strictEqual($(`${next} .sri-step`), null);
+
+  // Said to be at risk here, a commitment is: set at this meeting, by
+  // whoever is signed in, which it says under itself.
+  const history = (words) =>
+    sprintStep(words).history.map(({at: _, ...entry}) => entry);
+  await setIn(stepIn(check, "Rerun the sweep"), ".sri-step-status", "risk");
+  t.assert.deepStrictEqual(
+    [sprintStep("Rerun the sweep").status, history("Rerun the sweep")],
+    [
+      "risk",
+      [
+        {
+          by: "Ada Park",
+          status: "risk",
+          planId: sprintIds[1],
+          text: "",
+          due: null,
+        },
+      ],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    [
+      stepIn(check, "Rerun the sweep").dataset.status,
+      stepIn(check, "Rerun the sweep").querySelector(".sri-step-status").value,
+      squashed(
+        stepIn(check, "Rerun the sweep").querySelector(".sri-step-history"),
+      ),
+    ],
+    [
+      "risk",
+      "risk",
+      `1 change of where it stands At risk, set by Ada Park, today, in Sprint sync of ${dayShown(ahead(1))}`,
+    ],
+  );
+
+  // Renegotiated: the new words and the new day are asked for first, with
+  // those it has; until they are given, nothing is changed.
+  await setIn(
+    stepIn(check, "Rerun the sweep"),
+    ".sri-step-status",
+    "renegotiated",
+  );
+  t.assert.strictEqual(text("dialog .sri-dialog-title"), "Renegotiated");
+  t.assert.deepStrictEqual(
+    [
+      $('dialog [name="text"]').value,
+      $('dialog [name="due"]').value,
+      $('dialog [name="due"]').type,
+    ],
+    ["Rerun the sweep", ahead(1), "date"],
+  );
+  t.assert.strictEqual(sprintStep("Rerun the sweep").status, "risk");
+  // Given up, the step is as it was, and so is what the page chooses.
+  await click("dialog [data-cancel]");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(
+    [
+      sprintStep("Rerun the sweep").status,
+      sprintStep("Rerun the sweep").due,
+      history("Rerun the sweep").length,
+      stepIn(check, "Rerun the sweep").querySelector(".sri-step-status").value,
+    ],
+    ["risk", ahead(1), 1, "risk"],
+  );
+  // Without words it is not saved.
+  await setIn(
+    stepIn(check, "Rerun the sweep"),
+    ".sri-step-status",
+    "renegotiated",
+  );
+  fill('dialog [name="text"]', " ".repeat(3));
+  await submit("dialog form");
+  t.assert.notStrictEqual($("dialog"), null);
+  t.assert.notStrictEqual(text("dialog .sri-dialog-error"), "");
+  t.assert.strictEqual(sprintStep("Rerun the sweep").status, "risk");
+  // Saved with new words and a later day, it has both, and what it said
+  // and when it was due before are kept under it, the last change first.
+  fill('dialog [name="text"]', "Rerun the sweep at width 64");
+  fill('dialog [name="due"]', ahead(2));
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  const rerun = "Rerun the sweep at width 64";
+  t.assert.strictEqual(sprintStep("Rerun the sweep"), undefined);
+  t.assert.deepStrictEqual(
+    [
+      sprintStep(rerun).status,
+      sprintStep(rerun).done,
+      sprintStep(rerun).due,
+      sprintStep(rerun).planId,
+    ],
+    ["renegotiated", false, ahead(2), sprintIds[0]],
+  );
+  t.assert.deepStrictEqual(history(rerun), [
+    {by: "Ada Park", status: "risk", planId: sprintIds[1], text: "", due: null},
+    {
+      by: "Ada Park",
+      status: "renegotiated",
+      planId: sprintIds[1],
+      text: "Rerun the sweep",
+      due: ahead(1),
+    },
+  ]);
+  t.assert.deepStrictEqual(
+    [
+      stepIn(check, rerun).dataset.status,
+      stepIn(check, rerun).querySelector(".sri-step-status").value,
+      stepIn(check, rerun).querySelector(".sri-step-due").value,
+      squashed(stepIn(check, rerun).querySelector(".sri-step-history summary")),
+    ],
+    ["renegotiated", "renegotiated", ahead(2), "2 changes of where it stands"],
+  );
+  t.assert.deepStrictEqual(
+    [...stepIn(check, rerun).querySelectorAll(".sri-step-history li")].map(
+      (line) => squashed(line),
+    ),
+    [
+      `Renegotiated, set by Ada Park, today, in Sprint sync of ${dayShown(ahead(1))}. Before: “Rerun the sweep”, due ${dayShown(ahead(1))}`,
+      `At risk, set by Ada Park, today, in Sprint sync of ${dayShown(ahead(1))}`,
+    ],
+  );
+  // Renegotiated once more, to another day alone, it is recorded again.
+  // (The choice is first given another value: a choice that is made
+  // again is no change to a page.)
+  await setIn(stepIn(check, rerun), ".sri-step-status", "risk");
+  await setIn(stepIn(check, rerun), ".sri-step-status", "renegotiated");
+  t.assert.strictEqual($('dialog [name="text"]').value, rerun);
+  fill('dialog [name="due"]', ahead(3));
+  await submit("dialog form");
+  t.assert.deepStrictEqual(
+    history(rerun)
+      .slice(2)
+      .map((entry) => [entry.status, entry.text, entry.due]),
+    [
+      ["risk", "", null],
+      ["renegotiated", rerun, ahead(2)],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    [sprintStep(rerun).status, sprintStep(rerun).due, sprintStep(rerun).text],
+    ["renegotiated", ahead(3), rerun],
+  );
+  t.assert.strictEqual(
+    squashed(stepIn(check, rerun).querySelector(".sri-step-history summary")),
+    "4 changes of where it stands",
+  );
+  // One that had no day says so of before.
+  await setIn(stepIn(check, "Ask Sam"), ".sri-step-status", "renegotiated");
+  t.assert.strictEqual($('dialog [name="due"]').value, "");
+  fill('dialog [name="text"]', "Ask Sam or Lena");
+  await submit("dialog form");
+  t.assert.deepStrictEqual(
+    [sprintStep("Ask Sam or Lena").status, sprintStep("Ask Sam or Lena").due],
+    ["renegotiated", null],
+  );
+  t.assert.strictEqual(
+    squashed(
+      stepIn(check, "Ask Sam or Lena").querySelector(".sri-step-history li"),
+    ),
+    `Renegotiated, set by Ada Park, today, in Sprint sync of ${dayShown(ahead(1))}. Before: “Ask Sam”, no day`,
+  );
+  // Ticked here, a commitment was done by this meeting; its day changed
+  // here is no change of where it stands.
+  await setIn(stepIn(check, "Write it up"), ".sri-step-box", true);
+  t.assert.deepStrictEqual(
+    [
+      sprintStep("Write it up").done,
+      sprintStep("Write it up").status,
+      history("Write it up"),
+    ],
+    [
+      true,
+      "done",
+      [
+        {
+          by: "Ada Park",
+          status: "done",
+          planId: sprintIds[1],
+          text: "",
+          due: null,
+        },
+      ],
+    ],
+  );
+  await setIn(stepIn(check, "Write it up"), ".sri-step-due", ahead(0, 4));
+  t.assert.deepStrictEqual(
+    [sprintStep("Write it up").due, history("Write it up").length],
+    [ahead(0, 4), 1],
+  );
+  t.assert.strictEqual(
+    stepIn(check, "Write it up").querySelector(".sri-step-status").value,
+    "done",
+  );
+  // A day that is past is marked on a commitment that is still open, and
+  // not on one that is done.
+  const late = (words) => {
+    const day = stepIn(check, words).querySelector(".sri-step-due");
+    return [day.value, day.classList.contains("sri-step-late"), day.title];
+  };
+
+  const yesterday = toDay(addDays(new Date(), -1));
+  await setIn(stepIn(check, "Write it up"), ".sri-step-due", yesterday);
+  t.assert.deepStrictEqual(late("Write it up"), [
+    yesterday,
+    false,
+    "The day this is to be done by",
+  ]);
+  await setIn(stepIn(check, "Write it up"), ".sri-step-box", false);
+  t.assert.deepStrictEqual(late("Write it up"), [
+    yesterday,
+    true,
+    "It was due on this day",
+  ]);
+  await setIn(stepIn(check, "Write it up"), ".sri-step-box", true);
+  t.assert.deepStrictEqual(
+    [sprintStep("Write it up").status, late("Write it up")[1]],
+    ["done", false],
+  );
+
+  // What is committed to at the checkpoint is its own, due by the meeting
+  // after it, and stands under "Next week's commitments", not among what
+  // is checked.
+  t.assert.strictEqual($(`${next} [name="due"]`).value, ahead(2));
+  await commit("Check the seeds");
+  t.assert.deepStrictEqual(
+    [
+      sprintStep("Check the seeds").planId,
+      sprintStep("Check the seeds").due,
+      sprintStep("Check the seeds").status,
+    ],
+    [sprintIds[1], ahead(2), "open"],
+  );
+  t.assert.deepStrictEqual(
+    $$(`${next} div.sri-plan-todos .sri-step-text`).map(
+      (one) => one.textContent,
+    ),
+    ["Check the seeds"],
+  );
+  t.assert.deepStrictEqual(
+    $$(`${check} .sri-step-text`).map((one) => one.textContent),
+    [rerun, "Write it up", "Ask Sam or Lena"],
+  );
+  // The meeting after it checks that one, and none of the kick-off's.
+  await onward("The next ›");
+  t.assert.strictEqual(
+    squashed($(`${partOf("commitments")} .sri-block-body .sri-row-meta`)),
+    `What was committed to at the meeting before (${dayShown(ahead(1))}), and where each stands.`,
+  );
+  t.assert.deepStrictEqual(
+    $$(`${check} .sri-step`).map((row) => [
+      row.querySelector(".sri-step-text").textContent,
+      row.querySelector(".sri-step-due").value,
+    ]),
+    [["Check the seeds", ahead(2)]],
+  );
+  // The last meeting has none after it: nothing is proposed for the day.
+  await onward("The next ›");
+  t.assert.strictEqual($(partOf("next")), null);
+  t.assert.deepStrictEqual(
+    [
+      $("section.sri-plan-todos").hidden,
+      $('section.sri-plan-todos [data-form="add-step"] [name="due"]').value,
+    ],
+    [false, ""],
+  );
+
+  // On the overview, the project's card lists what is open of them, each
+  // with whose it is, its day and where it stands.
+  await click('.sri-nav-item[data-go="home"]');
+  const card = $$(".sri-project-card").find(
+    (one) =>
+      one.querySelector(".sri-project-card-title").textContent.trim() ===
+      "Sprint study",
+  );
+  t.assert.deepStrictEqual(
+    [...card.querySelectorAll(".sri-step")].map((row) => [
+      row.querySelector(".sri-step-text").textContent,
+      row.dataset.status,
+      squashed(row.querySelector(".sri-step-whose")),
+    ]),
+    [
+      [
+        rerun,
+        "renegotiated",
+        `Noor Haddad · due ${dayShown(ahead(3))} · renegotiated`,
+      ],
+      ["Ask Sam or Lena", "renegotiated", "nobody's yet · renegotiated"],
+      ["Check the seeds", "open", `nobody's yet · due ${dayShown(ahead(2))}`],
+    ],
+  );
+});
+
+test("the parts of an agenda are renamed, timed, noted under, added and taken away; a round-off says what was decided", async (t) => {
+  await openSprint(1);
+  const parts = () =>
+    sprintPlan(1).parts.map((part) => [
+      part.kind,
+      part.title,
+      part.minutes,
+      part.notes,
+    ]);
+  const box = (kind, what) => `${partOf(kind)} .sri-part-${what}`;
+
+  // A part's name, its minutes and what is noted under it are typed where
+  // they stand, and kept when the box is left.
+  await change(box("blockers", "title"), "Blockers");
+  t.assert.strictEqual(text(".sri-status"), "Saved.");
+  await change(box("blockers", "minutes"), "15");
+  await change(box("commitments", "minutes"), "");
+  await change(box("blockers", "notes"), "GPU quota.\nThe seeds.");
+  t.assert.deepStrictEqual(parts(), [
+    ["commitments", "Commitment check", null, ""],
+    ["blockers", "Blockers", 15, "GPU quota.\nThe seeds."],
+    ["next", "Next week's commitments", 10, ""],
+  ]);
+  // A part keeps a name: emptied, the box says again what it is called.
+  await change(box("blockers", "title"), " ".repeat(3));
+  t.assert.deepStrictEqual(
+    [sprintPlan(1).parts[1].title, $(box("blockers", "title")).value],
+    ["Blockers", "Blockers"],
+  );
+  // Minutes are whole and at most ten hours.
+  await change(box("next", "minutes"), "900");
+  t.assert.strictEqual(sprintPlan(1).parts[2].minutes, 600);
+  await change(box("next", "minutes"), "7.6");
+  t.assert.strictEqual(sprintPlan(1).parts[2].minutes, 8);
+  await change(box("next", "minutes"), "10");
+  // Drawn afresh, the page has all of it, and counts the minutes given.
+  await openSprint(1);
+  t.assert.deepStrictEqual(partsShown(), [
+    ["commitments", "Commitment check", ""],
+    ["blockers", "Blockers", "15"],
+    ["next", "Next week's commitments", "10"],
+  ]);
+  t.assert.strictEqual(
+    text(".sri-plan-agenda .sri-count"),
+    "3 parts · 0 questions · 25 of 45 minutes",
+  );
+  t.assert.deepStrictEqual(
+    [
+      $(box("blockers", "notes")).value,
+      $(box("blockers", "notes")).getAttribute("aria-label"),
+      $(box("commitments", "notes")).value,
+    ],
+    ["GPU quota.\nThe seeds.", "Notes on Blockers", ""],
+  );
+
+  // A part of one's own is added at the foot of the agenda: words, and a
+  // place for notes.
+  fill('[data-form="add-part"] input', "Any other business");
+  await submit('[data-form="add-part"]');
+  t.assert.strictEqual($('[data-form="add-part"] input').value, "");
+  t.assert.deepStrictEqual(partsShown().at(-1), [
+    "text",
+    "Any other business",
+    "",
+  ]);
+  t.assert.deepStrictEqual(parts().at(-1), [
+    "text",
+    "Any other business",
+    null,
+    "",
+  ]);
+  t.assert.strictEqual(
+    text(".sri-plan-agenda .sri-count"),
+    "4 parts · 0 questions · 25 of 45 minutes",
+  );
+  await setIn(partNamed("Any other business"), ".sri-part-notes", "Dates.");
+  t.assert.strictEqual(parts().at(-1)[3], "Dates.");
+  // What was noted elsewhere is still in its box after the page was drawn
+  // for the new part.
+  t.assert.strictEqual(
+    $(box("blockers", "notes")).value,
+    "GPU quota.\nThe seeds.",
+  );
+  // It is taken off the agenda with the × beside its name.
+  await click(
+    partNamed("Any other business").querySelector(
+      '[data-act="plan-drop-part"]',
+    ),
+  );
+  t.assert.strictEqual(partNamed("Any other business"), undefined);
+  t.assert.deepStrictEqual(
+    parts().map(([kind]) => kind),
+    ["commitments", "blockers", "next"],
+  );
+
+  // So is a part its type gave it. Without the part its to-dos stood
+  // under, a meeting has them in a section of their own again, where one
+  // is added as before, due by the next meeting.
+  await openSprint(2);
+  t.assert.deepStrictEqual(
+    [$("section.sri-plan-todos").hidden, $$('[data-form="add-step"]').length],
+    [true, 1],
+  );
+  await click($(`${partOf("next")} [data-act="plan-drop-part"]`));
+  t.assert.deepStrictEqual(
+    sprintPlan(2).parts.map((part) => part.kind),
+    ["commitments", "blockers"],
+  );
+  t.assert.deepStrictEqual(
+    [
+      $(partOf("next")),
+      $("section.sri-plan-todos").hidden,
+      $$('[data-form="add-step"]').length,
+      $('section.sri-plan-todos [data-form="add-step"] [name="due"]').value,
+    ],
+    [null, false, 1, ahead(3)],
+  );
+  t.assert.strictEqual(
+    text(".sri-plan-agenda .sri-count"),
+    "2 parts · 0 questions · 30 of 45 minutes",
+  );
+  // The commitments of the meeting before are checked while that part is
+  // on the agenda.
+  t.assert.strictEqual($$(".sri-commitments .sri-step").length, 1);
+  await click($(`${partOf("commitments")} [data-act="plan-drop-part"]`));
+  t.assert.strictEqual($(".sri-commitments"), null);
+  t.assert.deepStrictEqual(partsShown(), [
+    ["blockers", "Blockers and key updates", "20"],
+  ]);
+
+  // The round-off has a part that decides: to continue, to pivot or to
+  // stop, or nothing yet. What is chosen is the meeting's decision.
+  await openSprint(3);
+  const decision = `${partOf("decision")} .sri-plan-decision`;
+  t.assert.strictEqual($$(".sri-plan-decision").length, 1);
+  t.assert.deepStrictEqual(choicesOf($(decision)), [
+    ["", "Not decided yet"],
+    ["continue", "Continue"],
+    ["pivot", "Pivot"],
+    ["stop", "Stop"],
+  ]);
+  t.assert.deepStrictEqual(
+    [$(decision).value, sprintPlan(3).decision],
+    ["", ""],
+  );
+  for (const chosen of ["pivot", "stop", "", "continue"]) {
+    // eslint-disable-next-line no-await-in-loop
+    await change(decision, chosen);
+    t.assert.deepStrictEqual(
+      [sprintPlan(3).decision, $(decision).value],
+      [chosen, chosen],
+    );
+  }
+
+  // Why, is noted under it like under any part.
+  await change(
+    `${partOf("decision")} .sri-part-notes`,
+    "Two of three deliverables hold.",
+  );
+  t.assert.deepStrictEqual(
+    sprintPlan(3).parts.map((part) => [part.kind, part.notes]),
+    [
+      ["text", ""],
+      ["decision", "Two of three deliverables hold."],
+      ["text", ""],
+    ],
+  );
+  // The other meetings of the series decided nothing by it.
+  t.assert.deepStrictEqual(
+    sprintIds.map((_, at) => sprintPlan(at).decision),
+    ["", "", "", "continue"],
+  );
+});
+
+test("a change to a meeting of a series is for it alone, for it and those after it, or for all; its people are given to the others", async (t) => {
+  const shown = () =>
+    sprintIds.map((_, at) => {
+      const {title, date, time, minutes, series} = sprintPlan(at);
+      return [title, date, time, minutes, series.slot];
+    });
+  // One of them is changed with Edit, for the meetings chosen there.
+  const edit = async (at, values, scope) => {
+    await openSprint(at);
+    await click('[data-act="edit-plan"]');
+    t.assert.strictEqual($('dialog [name="scope"]').value, "one");
+    for (const [name, value] of Object.entries(values)) {
+      fill(`dialog [name="${name}"]`, value);
+    }
+
+    if (scope !== undefined) {
+      $('dialog [name="scope"]').value = scope;
+    }
+
+    await submit("dialog form");
+    t.assert.strictEqual($("dialog"), null);
+  };
+
+  t.assert.deepStrictEqual(shown(), [
+    ["Sprint sync", ahead(0), "15:30", 45, ahead(0)],
+    ["Sprint sync", ahead(1), "15:30", 45, ahead(1)],
+    ["Sprint sync", ahead(2), "15:30", 45, ahead(2)],
+    ["Sprint sync", ahead(3), "15:30", 45, ahead(3)],
+  ]);
+
+  // For this and the following, from the second: another name, two days
+  // later, at ten, for half an hour. The first is as it was; the others
+  // have all of it, each moved by the two days; their places in the
+  // series stay.
+  await edit(
+    1,
+    {title: "Sprint review", date: ahead(1, 2), time: "10:00", minutes: "30"},
+    "following",
+  );
+  t.assert.deepStrictEqual(shown(), [
+    ["Sprint sync", ahead(0), "15:30", 45, ahead(0)],
+    ["Sprint review", ahead(1, 2), "10:00", 30, ahead(1)],
+    ["Sprint review", ahead(2, 2), "10:00", 30, ahead(2)],
+    ["Sprint review", ahead(3, 2), "10:00", 30, ahead(3)],
+  ]);
+  t.assert.strictEqual(text(".sri-title"), "Sprint review");
+  t.assert.deepStrictEqual(seriesShown().slice(1), [
+    ["‹ The one before", 0, ahead(0)],
+    ["The next ›", 2, ahead(2, 2)],
+  ]);
+  // A commitment made there is now due by the day the next one moved to.
+  t.assert.strictEqual(
+    $(`${partOf("next")} [data-form="add-step"] [name="due"]`).value,
+    ahead(2, 2),
+  );
+
+  // For this meeting, which is what the dialog proposes: the third a day
+  // later. Its place in the series stays, and the others stay.
+  await edit(2, {date: ahead(2, 3)});
+  t.assert.deepStrictEqual(shown(), [
+    ["Sprint sync", ahead(0), "15:30", 45, ahead(0)],
+    ["Sprint review", ahead(1, 2), "10:00", 30, ahead(1)],
+    ["Sprint review", ahead(2, 3), "10:00", 30, ahead(2)],
+    ["Sprint review", ahead(3, 2), "10:00", 30, ahead(3)],
+  ]);
+  // Moved back two days from the second on, each goes back by two.
+  await edit(1, {date: ahead(1)}, "following");
+  t.assert.deepStrictEqual(
+    shown().map((one) => [one[1], one[4]]),
+    [
+      [ahead(0), ahead(0)],
+      [ahead(1), ahead(1)],
+      [ahead(2, 1), ahead(2)],
+      [ahead(3), ahead(3)],
+    ],
+  );
+  // For all, from the last: a name for every one of them, and nothing
+  // else of any.
+  await edit(3, {title: "Sprint"}, "all");
+  t.assert.deepStrictEqual(shown(), [
+    ["Sprint", ahead(0), "15:30", 45, ahead(0)],
+    ["Sprint", ahead(1), "10:00", 30, ahead(1)],
+    ["Sprint", ahead(2, 1), "10:00", 30, ahead(2)],
+    ["Sprint", ahead(3), "10:00", 30, ahead(3)],
+  ]);
+  // Each is still the type it was, with its agenda.
+  t.assert.deepStrictEqual(
+    sprintIds.map((_, at) => [
+      sprintPlan(at).type,
+      sprintPlan(at).parts.length,
+    ]),
+    [
+      ["kickoff", 7],
+      ["checkpoint", 3],
+      ["checkpoint", 1],
+      ["roundoff", 3],
+    ],
+  );
+
+  // The people of a meeting are its own. Under them, the page offers to
+  // make them those of the meetings after it, or of all.
+  const library = () => store.read();
+  const noor = library().people.find((one) => one.name === "Noor Haddad");
+  const people = () =>
+    sprintIds.map((_, at) =>
+      sprintPlan(at).people.map((one) => [
+        library().people.find((person) => person.id === one.personId).name,
+        one.role,
+      ]),
+    );
+  const alone = [["Ada Park", ""]];
+  const both = [
+    ["Ada Park", ""],
+    ["Noor Haddad", "Lead"],
+  ];
+  t.assert.deepStrictEqual(people(), [alone, alone, alone, alone]);
+  await openSprint(1);
+  await click(".sri-plan-add-members");
+  t.assert.strictEqual(
+    squashed($(".sri-plan-people-copy")),
+    "These are the people of this meeting alone. Use them for the meetings after it or all meetings of the series that were not held yet.",
+  );
+  t.assert.deepStrictEqual(
+    $$('.sri-plan-people-copy [data-act="plan-people-copy"]').map((link) => [
+      link.textContent.trim(),
+      link.dataset.id,
+    ]),
+    [
+      ["the meetings after it", "following"],
+      ["all meetings of the series", "all"],
+    ],
+  );
+  fill(".sri-plan-person-input", "Noor Haddad");
+  await submit('[data-form="plan-person"]');
+  await change(`.sri-plan-people .sri-plan-role[data-id="${noor.id}"]`, "Lead");
+  t.assert.deepStrictEqual(people(), [alone, both, alone, alone]);
+  await click('[data-act="plan-people-copy"][data-id="following"]');
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "These are now the people of the meetings after this one.",
+  );
+  t.assert.deepStrictEqual(people(), [alone, both, both, both]);
+  await click('[data-act="plan-people-copy"][data-id="all"]');
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "These are now the people of every meeting of the series that was not held yet.",
+  );
+  t.assert.deepStrictEqual(people(), [both, both, both, both]);
+  await click(".sri-plan-add-members");
+  t.assert.deepStrictEqual(pills(), ["Ada Park (you)", "Noor Haddad Lead"]);
+});
+
+test("a series is put in Google Calendar as one event that repeats, and its meetings are cancelled or deleted alone, from one on, or all", async (t) => {
+  const library = () => store.read();
+  const section = () => text(".sri-plan-calendar");
+  const button = (act) => $(`.sri-plan-calendar [data-act="${act}"]`);
+  const events = () =>
+    sprintIds.map((_, at) => [
+      sprintPlan(at)?.event?.id,
+      sprintPlan(at)?.event?.master,
+    ]);
+  const both = ["ada@iliad.ac", "noor@iliad.ac"];
+  const named = (kind, at, of = 4) =>
+    `Sprint study: Sprint, ${kind} ${at} of ${of} · led by Noor Haddad`;
+  t.after(() => {
+    calendarRefuses = "";
+  });
+
+  // Not in the calendar, a meeting of a series offers to put the whole
+  // series there, as one event: so many meetings as are still to come.
+  await openSprint(1);
+  let from = calendarAsked.length;
+  const told = calendarTold.length;
+  t.assert.match(
+    section(),
+    /Not in the calendar\. Putting the series there makes one event that repeats, with one Meet link, in your Google Calendar: those invited get one invitation for its 4 meetings that are still to come\. Each meeting is its own occurrence of it, with its own agenda, and its own time, length and people where it differs from the others\./v,
+  );
+  t.assert.match(section(), /Invited: Ada Park, Noor Haddad\./v);
+  t.assert.strictEqual(button("plan-event"), null);
+  t.assert.deepStrictEqual(
+    [
+      button("plan-event-series").textContent.trim(),
+      button("plan-event-series").dataset.id,
+    ],
+    ["Put the series of 4 in Google Calendar and invite", sprintIds[1]],
+  );
+  t.assert.doesNotMatch(section(), /needs a day and a time first/v);
+
+  // While one of them has no time, the page says so, and Google is not
+  // asked.
+  const last = {
+    type: "save-plan",
+    id: sprintIds[3],
+    title: "Sprint",
+    date: ahead(3),
+    minutes: 30,
+  };
+  store.act({...last, time: null});
+  await lookAgain();
+  t.assert.match(
+    section(),
+    /Every meeting of the series needs a day and a time first\./v,
+  );
+  await click(button("plan-event-series"));
+  t.assert.match(
+    text(".sri-status"),
+    /Every meeting of the series needs a day and a time first; one has none\./v,
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual(calendarAsked.length, from);
+  store.act({...last, time: "10:00"});
+  // One that was held is not put there, and not counted.
+  store.act({type: "plan-held", id: sprintIds[0], held: true});
+  await lookAgain();
+  t.assert.strictEqual(
+    button("plan-event-series").textContent.trim(),
+    "Put the series of 3 in Google Calendar and invite",
+  );
+  store.act({type: "plan-held", id: sprintIds[0], held: false});
+  await lookAgain();
+  t.assert.doesNotMatch(section(), /needs a day and a time first/v);
+
+  // Put there: one event that repeats, named after the project and the
+  // series, then each meeting's own occurrence under its own name. Those
+  // invited are told of the series, and again only of the meetings that
+  // differ from it: the first, at another time and longer, and the third,
+  // a day after its place.
+  await click(button("plan-event-series"));
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "The series is in Google Calendar as one event that repeats. Google tells those invited.",
+  );
+  t.assert.deepStrictEqual(calendarAsked.slice(from), [
+    ["save", null, "Sprint study: Sprint", both],
+    ["instances", "series1"],
+    ["save", "series1_1", named("kick-off", 1), both],
+    ["save", "series1_2", named("checkpoint", 2), both],
+    ["save", "series1_3", named("checkpoint", 3), both],
+    ["save", "series1_4", named("round-off", 4), both],
+  ]);
+  t.assert.deepStrictEqual(calendarTold.slice(told), [
+    "all",
+    "all",
+    "none",
+    "all",
+    "none",
+  ]);
+  t.assert.strictEqual(
+    calendarSeries.get("series1").rule,
+    "RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=4",
+  );
+  t.assert.match(
+    calendarTexts.at(-1),
+    /^Sprint study · Round-off · led by Noor Haddad\nAgenda:\n1\. Review against the sprint charter\n2\. Decision: continue, pivot or stop\n3\. Retro on the process\n\nPlanned round-off: /v,
+  );
+  t.assert.deepStrictEqual(events(), [
+    ["series1_1", "series1"],
+    ["series1_2", "series1"],
+    ["series1_3", "series1"],
+    ["series1_4", "series1"],
+  ]);
+
+  // The page of each now says it is in the calendar, as one occurrence of
+  // the series' event, with what can be done to it alone and to all.
+  const offered = () =>
+    $$('.sri-plan-calendar button[data-act^="plan-event"]').map((one) => [
+      one.dataset.act,
+      one.textContent.trim(),
+      one.dataset.id,
+    ]);
+  t.assert.match(section(), /In your Google Calendar, last sent today\./v);
+  t.assert.strictEqual(
+    squashed($(".sri-plan-series-event")),
+    "This is one occurrence of the series' repeating event.",
+  );
+  t.assert.deepStrictEqual(offered(), [
+    ["plan-event", "Update the invitation", sprintIds[1]],
+    ["plan-event-cancel", "Cancel this meeting's event", sprintIds[1]],
+    ["plan-event-series", "Update the whole series", sprintIds[1]],
+    [
+      "plan-event-cancel-series",
+      "Cancel the whole series' event",
+      sprintIds[1],
+    ],
+  ]);
+  t.assert.deepStrictEqual(
+    $$(".sri-plan-calendar [data-act='open-thread']").map(
+      (link) => link.dataset.id,
+    ),
+    [
+      "https://calendar.google.com/event?eid=series1_2",
+      "https://meet.google.com/abc-defg-hij",
+    ],
+  );
+
+  // This meeting's invitation alone is updated: the same occurrence.
+  from = calendarAsked.length;
+  await click(button("plan-event"));
+  t.assert.deepStrictEqual(calendarAsked.slice(from), [
+    ["save", "series1_2", named("checkpoint", 2), both],
+  ]);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "In Google Calendar. Google tells those invited.",
+  );
+  t.assert.deepStrictEqual(events()[1], ["series1_2", "series1"]);
+  // The whole series is updated: every meeting's occurrence, and no new
+  // event.
+  from = calendarAsked.length;
+  await click(button("plan-event-series"));
+  t.assert.deepStrictEqual(calendarAsked.slice(from), [
+    ["save", "series1_1", named("kick-off", 1), both],
+    ["save", "series1_2", named("checkpoint", 2), both],
+    ["save", "series1_3", named("checkpoint", 3), both],
+    ["save", "series1_4", named("round-off", 4), both],
+  ]);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "The series is in Google Calendar as one event that repeats. Google tells those invited.",
+  );
+
+  // This meeting's event alone is cancelled, on a second click: the
+  // others stay in the calendar.
+  await click(button("plan-event-cancel"));
+  t.assert.strictEqual(
+    button("plan-event-cancel").textContent.trim(),
+    "Really cancel?",
+  );
+  t.assert.strictEqual(sprintPlan(1).event.id, "series1_2");
+  await click(button("plan-event-cancel"));
+  t.assert.deepStrictEqual(calendarAsked.at(-1), ["cancel", "series1_2"]);
+  t.assert.match(text(".sri-status"), /The calendar event is cancelled/v);
+  t.assert.deepStrictEqual(events(), [
+    ["series1_1", "series1"],
+    [undefined, undefined],
+    ["series1_3", "series1"],
+    ["series1_4", "series1"],
+  ]);
+  // With the rest of the series there and this meeting not, the page
+  // offers to put this meeting there as an event of its own, not the
+  // series once more (which the main process would refuse: see
+  // sri-meetings.test.mjs).
+  from = calendarAsked.length;
+  t.assert.strictEqual(button("plan-event-series"), null);
+  t.assert.strictEqual(
+    button("plan-event").textContent.trim(),
+    "Put in Google Calendar and invite",
+  );
+  t.assert.match(
+    section(),
+    /this meeting's own occurrence was cancelled, while others of its series are there/v,
+  );
+
+  // The whole series' event is cancelled from the page of any meeting
+  // that is in it, on a second click; every meeting stays planned.
+  await openSprint(2);
+  await click(button("plan-event-cancel-series"));
+  t.assert.strictEqual(
+    button("plan-event-cancel-series").textContent.trim(),
+    "Really cancel all?",
+  );
+  t.assert.strictEqual(calendarAsked.length, from);
+  await click(button("plan-event-cancel-series"));
+  t.assert.deepStrictEqual(calendarAsked.slice(from), [["cancel", "series1"]]);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "The series' calendar event is cancelled. Google tells those who were invited.",
+  );
+  t.assert.deepStrictEqual(
+    events(),
+    sprintIds.map(() => [undefined, undefined]),
+  );
+  t.assert.match(section(), /Not in the calendar\. Putting the series there/v);
+  t.assert.strictEqual(sprintIds.filter((_, at) => sprintPlan(at)).length, 4);
+
+  // Put there again, for deleting.
+  await click(button("plan-event-series"));
+  t.assert.deepStrictEqual(
+    events().map(([, repeating]) => repeating),
+    ["series1", "series1", "series1", "series1"],
+  );
+
+  // Deleting one of a series asks which of them go; given up, none does.
+  const remove = async (at, scope) => {
+    await openSprint(at);
+    await click('.sri-head-actions [data-act="delete-plan"]');
+    if (scope === undefined) {
+      return;
+    }
+
+    $('dialog [name="scope"]').value = scope;
+    await submit("dialog form");
+    await flush();
+  };
+
+  const left = () => sprintIds.flatMap((_, at) => (sprintPlan(at) ? [at] : []));
+  const plans = library().plans.length;
+  await remove(3);
+  t.assert.strictEqual(text("dialog .sri-dialog-title"), "Delete meeting");
+  t.assert.match(
+    text("dialog .sri-dialog-note"),
+    /This meeting is one of a series\. Meetings that were held are kept unless they are the one deleted here\. A meeting's to-dos stay in the project\./v,
+  );
+  t.assert.deepStrictEqual(choicesOf($('dialog [name="scope"]')), [
+    ["one", "This meeting"],
+    ["following", "This and the following meetings"],
+    ["all", "All meetings of the series"],
+  ]);
+  t.assert.strictEqual($('dialog [name="scope"]').value, "one");
+  await click("dialog [data-cancel]");
+  await flush();
+  t.assert.deepStrictEqual(
+    [$("dialog"), library().plans.length, text(".sri-title")],
+    [null, plans, "Sprint"],
+  );
+
+  // If Google cannot be asked, nothing is deleted: its event would be
+  // left behind.
+  calendarRefuses = "Google cannot be reached.";
+  from = calendarAsked.length;
+  await remove(3, "one");
+  t.assert.match(text(".sri-status"), /Google cannot be reached\./v);
+  t.assert.deepStrictEqual(left(), [0, 1, 2, 3]);
+  await remove(1, "all");
+  t.assert.deepStrictEqual(left(), [0, 1, 2, 3]);
+  t.assert.strictEqual(calendarAsked.length, from);
+  calendarRefuses = "";
+
+  // This and the following, from the third: the two are taken out of the
+  // calendar one by one, since the event that repeats still has meetings,
+  // and then deleted. Their to-dos stay in the project.
+  const steps = sprintProject().tasks.length;
+  await remove(2, "following");
+  t.assert.deepStrictEqual(calendarAsked.slice(from), [
+    ["cancel", "series1_3"],
+    ["cancel", "series1_4"],
+  ]);
+  t.assert.strictEqual(text(".sri-status"), "2 meetings deleted.");
+  t.assert.deepStrictEqual(left(), [0, 1]);
+  t.assert.strictEqual(library().plans.length, plans - 2);
+  t.assert.strictEqual(sprintProject().tasks.length, steps);
+  t.assert.strictEqual($("dialog"), null);
+  // The page is no longer that of a meeting that is gone.
+  t.assert.strictEqual(text(".sri-title"), "Meetings");
+  // Those left count themselves anew.
+  await openSprint(1);
+  t.assert.deepStrictEqual(seriesShown(), [
+    "2 of 2 in a series, every week. ‹ The one before",
+    ["‹ The one before", 0, ahead(0)],
+  ]);
+
+  // All of them: every meeting of the event that repeats goes, so that
+  // event is cancelled whole, once, and then they are deleted.
+  from = calendarAsked.length;
+  await remove(1, "all");
+  t.assert.deepStrictEqual(calendarAsked.slice(from), [["cancel", "series1"]]);
+  t.assert.strictEqual(text(".sri-status"), "2 meetings deleted.");
+  t.assert.deepStrictEqual(left(), []);
+  t.assert.strictEqual(library().plans.length, plans - 4);
+  t.assert.strictEqual(text(".sri-title"), "Meetings");
+  for (const one of sprintIds) {
+    t.assert.strictEqual($(`[data-act="show-plan"][data-id="${one}"]`), null);
+  }
+
+  // What was committed to at them is still the project's, and says what
+  // was set of it; the meeting it was set at is no longer named.
+  await click('.sri-nav-item[data-go="projects"]');
+  await click(`[data-act="show-project"][data-id="${sprintProject().id}"]`);
+  t.assert.deepStrictEqual(
+    $$(".sri-step .sri-step-text").map((one) => one.textContent),
+    [
+      "Rerun the sweep at width 64",
+      "Write it up",
+      "Ask Sam or Lena",
+      "Check the seeds",
+    ],
+  );
+  t.assert.strictEqual(
+    squashed($(".sri-step-history li")),
+    `Renegotiated, set by Ada Park, today. Before: “Rerun the sweep at width 64”, due ${dayShown(ahead(2))}`,
+  );
+});
+
+test("a series is every two weeks, or every so many, and the page says what was planned of it", async (t) => {
+  const library = () => store.read();
+  const before = new Set(library().plans.map((one) => one.id));
+  t.after(async () => {
+    // What was made here, and the project of these tests, go again.
+    await click('.sri-nav-item[data-go="home"]');
+    for (const one of store.read().plans) {
+      if (!before.has(one.id)) {
+        store.act({type: "delete-plan", id: one.id});
+      }
+    }
+
+    store.act({type: "delete-project", id: sprintProject().id});
+    await lookAgain();
+  });
+  // A meeting in the project, and what is made of it with Edit: the type
+  // and the day of each of its series, and what the page then says.
+  const repeated = async (title, values) => {
+    await click('.sri-nav-item[data-go="meetings"]');
+    await click('[data-act="new-plan"]');
+    fill('dialog [name="title"]', title);
+    $('dialog [name="projectId"]').value = sprintProject().id;
+    await submit("dialog form");
+    const {id} = library().plans.at(-1);
+    await click('[data-act="edit-plan"]');
+    fill('dialog [name="date"]', ahead(0));
+    fill('dialog [name="time"]', "11:00");
+    for (const [name, value] of Object.entries(values)) {
+      // eslint-disable-next-line no-await-in-loop
+      await change(`dialog [name="${name}"]`, value);
+    }
+
+    await submit("dialog form");
+    t.assert.strictEqual($("dialog"), null);
+    return {
+      made: seriesOf(
+        library(),
+        library().plans.find((one) => one.id === id),
+      ).map((one) => [one.type, one.date, one.series.weeks]),
+      shown: squashed($(".sri-plan-series")),
+      said: text(".sri-status"),
+    };
+  };
+
+  // Every two weeks, three times.
+  t.assert.deepStrictEqual(
+    await repeated("Reading group", {repeat: "2", count: "3"}),
+    {
+      made: [
+        ["kickoff", ahead(0), 2],
+        ["checkpoint", ahead(2), 2],
+        ["roundoff", ahead(4), 2],
+      ],
+      shown: "1 of 3 in a series, every 2 weeks. The next ›",
+      said: "3 meetings planned, one every 2 weeks: a kick-off, 1 checkpoint and a round-off.",
+    },
+  );
+  // Every five weeks, as typed in, up to a day that leaves room for two.
+  t.assert.deepStrictEqual(
+    await repeated("Review", {
+      repeat: "custom",
+      weeks: "5",
+      ends: "date",
+      until: ahead(9, 6),
+    }),
+    {
+      made: [
+        ["kickoff", ahead(0), 5],
+        ["roundoff", ahead(5), 5],
+      ],
+      shown: "1 of 2 in a series, every 5 weeks. The next ›",
+      said: "2 meetings planned, one every 5 weeks: a kick-off and a round-off.",
+    },
+  );
+
+  // Of a meeting said to be a checkpoint in the same dialog: it stays one,
+  // as a meeting that has a type does, and the page does not say that a
+  // kick-off was planned where none was.
+  const typed = await repeated("Standing check", {
+    planType: "checkpoint",
+    repeat: "1",
+    count: "3",
+  });
+  t.assert.deepStrictEqual(typed.made, [
+    ["checkpoint", ahead(0), 1],
+    ["checkpoint", ahead(1), 1],
+    ["roundoff", ahead(2), 1],
+  ]);
+  t.assert.match(typed.said, /^3 meetings planned, one every week: /v);
+  t.assert.doesNotMatch(typed.said, /kick-off/v);
 });
 
 test("Zulip comes back as it was", async (t) => {

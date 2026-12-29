@@ -11,9 +11,16 @@ import {
   type SriFollowCard,
   type SriPerson,
   type SriPlan,
+  type SriPlanPart,
+  type SriPlanType,
+  addDays,
+  daysBetween,
   emptyLibrary,
   personNamed,
+  planTemplate,
+  seriesScope,
   sriActionSchema,
+  toDay,
   sriGoogleDomain,
   sriLibrarySchema,
   sriViewable,
@@ -58,6 +65,46 @@ function remove<Item extends {id: string}>(
   what: string,
 ): void {
   items.splice(items.indexOf(find(items, id, what)), 1);
+}
+
+// The parts a meeting of a type starts out with.
+function partsFor(type: SriPlanType): SriPlanPart[] {
+  return planTemplate(type).map((part) => ({
+    id: crypto.randomUUID(),
+    notes: "",
+    ...part,
+  }));
+}
+
+// Gives a meeting a type: the parts of the type it had that nothing was
+// noted under go, what was noted stays, and the new type's parts stand
+// before it.
+function retype(plan: SriPlan, type: SriPlanType): void {
+  if (plan.type === type) {
+    return;
+  }
+
+  const fresh = partsFor(type);
+  const kinds = new Set(fresh.map((part) => part.kind));
+  const noted = plan.parts
+    .filter((part) => part.notes.trim() !== "")
+    // What the new type shows in a part of its own (the to-dos, the
+    // commitments, the decision) is not shown twice: the old part keeps
+    // its name and its notes.
+    .map((part) =>
+      part.kind !== "text" && kinds.has(part.kind)
+        ? {...part, kind: "text" as const}
+        : part,
+    );
+  // What was noted always stays; the new parts as far as there is room.
+  plan.parts = [...fresh.slice(0, Math.max(0, 30 - noted.length)), ...noted];
+  plan.type = type;
+}
+
+// A day so many days after another.
+function dayAfter(day: string, days: number): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return toDay(addDays(new Date(year!, month! - 1, date, 12), days));
 }
 
 // A card of what follows from a held meeting.
@@ -554,6 +601,9 @@ export class SriStore {
           done: false,
           ownerId: action.ownerId,
           planId: action.planId,
+          due: action.due,
+          status: "open",
+          history: [],
         });
         break;
       }
@@ -564,16 +614,54 @@ export class SriStore {
           action.id,
           "Next step",
         );
-        if (action.done !== undefined) {
-          step.done = action.done;
-        }
-
         if (action.ownerId !== undefined) {
           if (action.ownerId !== null) {
             find(library.people, action.ownerId, "Person");
           }
 
           step.ownerId = action.ownerId;
+        }
+
+        // Where it stands: said outright, or by the tick that says done.
+        const status =
+          action.status ??
+          (action.done === undefined
+            ? undefined
+            : action.done
+              ? "done"
+              : step.status === "done"
+                ? "open"
+                : step.status);
+        const renegotiated = action.status === "renegotiated";
+        const reworded =
+          (action.text !== undefined && action.text !== step.text) ||
+          (action.due !== undefined && action.due !== step.due);
+        if (
+          status !== undefined &&
+          (status !== step.status || (renegotiated && reworded))
+        ) {
+          step.history = [
+            ...step.history,
+            {
+              at: now,
+              by: action.by,
+              status,
+              planId: action.at,
+              // What it said and when it was due, before it was renegotiated.
+              text: renegotiated && reworded ? step.text : "",
+              due: renegotiated && reworded ? step.due : null,
+            },
+          ].slice(-60);
+          step.status = status;
+          step.done = status === "done";
+        }
+
+        if (action.text !== undefined) {
+          step.text = action.text;
+        }
+
+        if (action.due !== undefined) {
+          step.due = action.due;
         }
 
         break;
@@ -690,6 +778,9 @@ export class SriStore {
               done: false,
               ownerId: personNamed(library, card.owner)?.id ?? null,
               planId: plan.id,
+              due: null,
+              status: "open" as const,
+              history: [],
             };
             tasks.push(step);
             break;
@@ -769,6 +860,10 @@ export class SriStore {
                   tried: "",
                   outcome: "",
                 })),
+              type: "plain" as const,
+              parts: [],
+              decision: "" as const,
+              series: null,
               reading: [],
               held: false,
               follow: null,
@@ -963,6 +1058,10 @@ export class SriStore {
                 },
               ]
             : [],
+          type: action.planType ?? "plain",
+          parts: partsFor(action.planType ?? "plain"),
+          decision: "",
+          series: null,
           reading: [],
           held: false,
           follow: null,
@@ -974,13 +1073,160 @@ export class SriStore {
       }
 
       case "save-plan": {
-        Object.assign(find(library.plans, action.id, "Meeting"), {
-          title: action.title,
-          date: action.date,
-          time: action.time,
-          minutes: action.minutes,
-          ...(action.zone !== undefined && {zone: action.zone}),
+        const plan = find(library.plans, action.id, "Meeting");
+        const was = {...plan};
+        // By how many days it is moved, which the others of its series in
+        // the scope are moved by too.
+        const moved =
+          was.date !== null && action.date !== null
+            ? daysBetween(was.date, action.date)
+            : 0;
+        for (const one of seriesScope(library, plan, action.scope)) {
+          if (one.id === plan.id) {
+            Object.assign(one, {
+              title: action.title,
+              date: action.date,
+              time: action.time,
+              minutes: action.minutes,
+              ...(action.zone !== undefined && {zone: action.zone}),
+            });
+          } else {
+            // What was changed of this one is changed of that one.
+            Object.assign(one, {
+              ...(action.title !== was.title && {title: action.title}),
+              // A time that was taken away is this meeting's alone.
+              ...(action.time !== was.time &&
+                action.time !== null &&
+                one.date !== null && {time: action.time}),
+              ...(action.minutes !== was.minutes && {minutes: action.minutes}),
+              ...(action.zone !== undefined &&
+                action.zone !== was.zone && {zone: action.zone}),
+              ...(moved !== 0 &&
+                one.date !== null && {date: dayAfter(one.date, moved)}),
+            });
+          }
+        }
+
+        // The series as a whole moved: so do the days its rule gives, for
+        // every meeting of it, held or not. Moved alone or with those
+        // after it, a meeting is elsewhere than its place in the series,
+        // which stays.
+        if (action.scope === "all" && plan.series !== null && moved !== 0) {
+          for (const one of library.plans) {
+            if (one.series?.id === plan.series.id) {
+              one.series.slot = dayAfter(one.series.slot, moved);
+            }
+          }
+        }
+
+        if (action.planType !== undefined) {
+          retype(plan, action.planType);
+        }
+
+        break;
+      }
+
+      case "plan-repeat": {
+        const plan = find(library.plans, action.id, "Meeting");
+        if (plan.series !== null) {
+          throw new Error("This meeting is one of a series already.");
+        }
+
+        if (plan.date === null) {
+          throw new Error(
+            "Give the meeting a day first: the series starts on it.",
+          );
+        }
+
+        const id = crypto.randomUUID();
+        plan.series = {id, weeks: action.weeks, slot: plan.date};
+        if (plan.type === "plain") {
+          retype(plan, "kickoff");
+        }
+
+        for (let at = 1; at < action.count; at++) {
+          const date = dayAfter(plan.date, at * action.weeks * 7);
+          const type = at === action.count - 1 ? "roundoff" : "checkpoint";
+          library.plans.push({
+            id: crypto.randomUUID(),
+            projectId: plan.projectId,
+            title: plan.title,
+            date,
+            time: plan.time,
+            zone: plan.zone,
+            minutes: plan.minutes,
+            people: plan.people.map((one) => ({...one})),
+            guests: [...plan.guests],
+            items: [],
+            type,
+            parts: partsFor(type),
+            decision: "",
+            series: {id, weeks: action.weeks, slot: date},
+            reading: [],
+            held: false,
+            follow: null,
+            thread: "",
+            event: null,
+            createdAt: now,
+          });
+        }
+
+        break;
+      }
+
+      case "plan-part": {
+        const part = find(
+          find(library.plans, action.id, "Meeting").parts,
+          action.partId,
+          "That part of the agenda",
+        );
+        Object.assign(part, {
+          ...(action.title !== undefined && {title: action.title}),
+          ...(action.minutes !== undefined && {minutes: action.minutes}),
+          ...(action.notes !== undefined && {notes: action.notes}),
         });
+        break;
+      }
+
+      case "plan-part-add": {
+        const plan = find(library.plans, action.id, "Meeting");
+        if (plan.parts.length >= 30) {
+          throw new Error("The agenda has as many parts as it can hold.");
+        }
+
+        plan.parts.push({
+          id: crypto.randomUUID(),
+          kind: "text",
+          title: action.title,
+          minutes: null,
+          notes: "",
+        });
+        break;
+      }
+
+      case "plan-part-drop": {
+        remove(
+          find(library.plans, action.id, "Meeting").parts,
+          action.partId,
+          "That part of the agenda",
+        );
+        break;
+      }
+
+      case "plan-decision": {
+        find(library.plans, action.id, "Meeting").decision = action.decision;
+        break;
+      }
+
+      case "plan-people-copy": {
+        const plan = find(library.plans, action.id, "Meeting");
+        for (const one of seriesScope(library, plan, action.scope)) {
+          if (one.id !== plan.id) {
+            one.people = plan.people.map((each) => ({...each}));
+            one.guests = [...plan.guests];
+          }
+        }
+
         break;
       }
 
@@ -1090,11 +1336,23 @@ export class SriStore {
       // One that is in the calendar is taken out of it first (see
       // cancelPlanEvent), so that no event is left behind without it.
       case "delete-plan": {
-        if (find(library.plans, action.id, "Meeting").event !== null) {
-          throw new Error("Cancel the meeting's calendar event first.");
+        const gone = seriesScope(
+          library,
+          find(library.plans, action.id, "Meeting"),
+          action.scope,
+        );
+        if (gone.some((one) => one.event !== null)) {
+          throw new Error(
+            gone.length === 1
+              ? "Cancel the meeting's calendar event first."
+              : "Cancel the calendar events of these meetings first.",
+          );
         }
 
-        remove(library.plans, action.id, "Meeting");
+        for (const one of gone) {
+          remove(library.plans, one.id, "Meeting");
+        }
+
         break;
       }
 

@@ -3414,3 +3414,99 @@ summary.sri-brief-heading:hover {
 .sri-follow-again > summary {
   cursor: pointer;
 }
+
+/* ------------------------------------------- where a next step stands */
+
+.sri-step-due {
+  flex: none;
+  width: 132px;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  font-size: 12px;
+}
+
+.sri-step-status {
+  flex: none;
+  width: 118px;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  font-size: 12px;
+}
+
+.sri-step-late {
+  border-color: var(--sri-danger);
+  color: var(--sri-danger);
+}
+
+.sri-step[data-status="risk"] .sri-step-status,
+.sri-step-flag {
+  color: var(--sri-partial);
+  font-weight: 600;
+}
+
+.sri-step[data-status="risk"] .sri-step-status {
+  border-color: var(--sri-partial);
+}
+
+.sri-step-history {
+  flex: 1 1 100%;
+  padding-left: 24px;
+  color: var(--sri-muted);
+  font-size: 12px;
+}
+
+.sri-step-history > summary {
+  cursor: pointer;
+}
+
+.sri-step-history ul {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+
+/* ------------------------------------- a meeting's type and its agenda parts */
+
+.sri-plan-type {
+  color: var(--sri-text);
+  font-weight: 650;
+}
+
+.sri-plan-series .sri-link {
+  margin-left: 8px;
+}
+
+.sri-part-head {
+  gap: 8px;
+}
+
+.sri-part-title {
+  flex: 1 1 0;
+  min-width: 0;
+  border-color: transparent;
+  background: none;
+  font-weight: 650;
+}
+
+.sri-part-title:hover,
+.sri-part-title:focus {
+  border-color: var(--sri-line-strong);
+  background: var(--sri-bg);
+}
+
+.sri-part-minutes {
+  flex: none;
+  width: 68px;
+}
+
+.sri-part-notes {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.sri-part-add {
+  margin: 8px 0 14px;
+}
+
+.sri-plan-part .sri-step:last-child {
+  border-bottom: 0;
+}
