@@ -377,7 +377,7 @@ code. Everything it adds to the page carries the attribute `data-zo`.
 
 - **Does:** A bar across the top of the window switches between **Zulip**,
   the app as it was, and **Central command**, the research workspace (S1 to
-  S16), which this register and the code call SRI, as it was named before.
+  S17), which this register and the code call SRI, as it was named before.
   The same bar counts down to the nearest event and shows the sprint (S6).
 - **Where:** Desktop app.
 - **Switch:** None. The bar is always there.
@@ -809,7 +809,11 @@ meets. None of them has a switch.
   those invited get one invitation; each meeting is an occurrence of it
   with its own name and agenda, and its own time, length and people where
   it differs, and can be brought up to date or cancelled alone, as can the
-  whole series.
+  whole series. An event that is in the person's Google Calendar already
+  is made a meeting with "From Google Calendar…", and one that repeats a
+  series, one meeting for each time it is held in the coming ten weeks:
+  nobody is invited again. Such an event that is someone else's stays
+  theirs to change, and is only unlinked from here.
 - **Where:** Desktop app, SRI side: a page of its own for each meeting, and
   lists on the Meetings page, a project's page and a question's page.
 - **Switch:** None. Nothing leaves the computer until one of the two
@@ -992,6 +996,53 @@ meets. None of them has a switch.
   channel.
 - **Since:** Not released.
 
+### S17 · A sprint's meetings: owner, weekly memo, charter and record
+
+- **Does:** A planned meeting is someone's: whoever planned it, or
+  whoever is chosen on its page. A checkpoint has a weekly memo, written
+  on its page in four short parts (current state, what changed, blockers,
+  next week's commitment): it is shown under what is to be read before
+  the meeting, and its blockers stand in the agenda's part for them. If a
+  checkpoint has no memo a day before it starts, the app of whoever the
+  meeting is sends each other person of the project a direct message in
+  Zulip, once, as soon as that app is open, and not after the meeting has
+  begun; with a memo nobody is reminded. A kick-off has the sprint's
+  charter (object of study, hypothesis for the month, success criteria,
+  4-week deliverables, decision criteria, the day of the decision
+  meeting): started from what was noted under the kick-off's parts,
+  changed where it stands and approved by a person; changed again, it is
+  to be approved again. The round-off of the series shows it above its
+  agenda. A meeting that was held has a record: a summary and the
+  decisions it took, typed in or said yes to (S16). Memos and charters
+  are listed on the page of artifacts.
+- **Where:** Desktop app, SRI side: a meeting's page, and My artifacts.
+- **Switch:** None. The reminder is sent by itself, by the app of the
+  meeting's owner alone; a meeting that is nobody's, has no day and time,
+  or is not a checkpoint, reminds nobody.
+- **Data:** Owner, memo, charter, summary and decisions are part of the
+  meeting, kept in the library and with its project on the overlay
+  service (S11). The reminder is a direct message in Zulip from the
+  owner's own account to each other person of the project who has a
+  Zulip account; it names the project, the meeting and its time. That it
+  was sent is kept on the meeting.
+- **Meets:** S10, whose meetings these are; a memo and a charter are not
+  files and so are not artifacts of S4 in the library, only listed there.
+  S9 for the people. The Zulip page of the organization for the message,
+  with the page's request token: with no such tab signed in nothing is
+  sent and it is tried again a minute later. S16 proposes a charter and
+  decisions. S13's tool reads and writes memo and charter.
+- **Code:** `app/common/sri.ts` (`memoDue`, `sprintCharter`);
+  `app/main/sri-store.ts` (`plan-owner`, `plan-memo`, `plan-reminded`,
+  `plan-charter`, `plan-charter-approve`, `plan-summary`, `plan-decided`);
+  `app/renderer/js/pages/sri.ts` (`remindMemos`, `changePlanRecord`),
+  `sri-views.ts` (`memoSection`, `charterSection`, `recordSection`);
+  `app/renderer/js/pages/sri-zulip.ts` (`zulipDirect`).
+- **Checked by:** `tests/sri-store.test.mjs`, `tests/sri-share.test.mjs`
+  and `tests/sri-ui.test.mjs`, run by the pull-request checks, with a
+  stand-in Zulip. Tried by hand in the running app. The reminder was not
+  sent to anyone for real.
+- **Since:** Not released.
+
 ### S16 · The follow-up of a meeting, drafted by Muse
 
 - **Does:** On the page of a planned meeting that was marked as held,
@@ -1006,7 +1057,17 @@ meets. None of them has a switch.
   open. Yes does what the card says: notes the agreement on the agenda,
   adds the next step, adds the answer, plans the meeting, posts the
   summary in the thread. Nothing is changed before that. A card says who
-  decided it, and one said no to can be put back.
+  decided it, and one said no to can be put back. Cards are also written
+  by the agent of whoever the meeting is, with the tool of S13, from the
+  meeting's transcript: then they may also change where an earlier to-do
+  stands (done, at risk, renegotiated with its new words and day), note a
+  decision in the meeting's record, and after a kick-off set the sprint's
+  charter; a new to-do has the day it is due by. The meeting's page says
+  where this stands: waiting for the transcript, drafted, or decided.
+  Where the meeting has a thread, the owner's app says in it, once for a
+  draft, that proposals are there to be decided. A summary said yes to is
+  kept on the meeting as its record, and copied into its thread where it
+  has one.
 - **Where:** Desktop app, SRI side: a held planned meeting's page.
 - **Switch:** None. Nothing is sent until "Draft the follow-up" is
   pressed, each time.
@@ -1120,6 +1181,13 @@ meets. None of them has a switch.
   asked, thing by thing; `sri log` what it changed itself; `sri restore`
   puts back what it removed. `sri agents` lists the agents signed in as
   the person and ends a sign-in.
+  For the follow-up of a meeting it lists the person's meetings that wait
+  for it, gives everything a draft needs in one read (agenda, the
+  commitments of the meeting before, memo, charter), and writes proposals
+  onto a meeting as cards for a person to decide in the app (S16); it sets
+  where a next step stands, its day and whose it is, and writes a memo and
+  a charter (S17). `sri-cli/after-a-meeting.md` is what a scheduled agent
+  is told to do with these.
 - **Where:** Not in the app or the extension: a file of this repository
   that is fetched and run with Node wherever the agent runs.
   `sri-cli/README.md` is what a person gives their agent; `sri help` is

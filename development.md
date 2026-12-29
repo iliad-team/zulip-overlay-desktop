@@ -666,8 +666,10 @@ it is kept).
       `lead`, `people` as `{name, role}`, `agenda` as `{id, question,
 goal, success, owner, agreed}`); `notes`, up to 60 000 characters;
       `people`, the names that may own a to-do or be in a meeting;
-      `questions`, the project's questions as `{id, text}`. No other
-      field is sent. The body can reach about 250 KiB, more than the
+      `questions`, the project's questions as `{id, text}`;
+      `commitments`, the project's to-dos that are not done as `{id,
+text, owner, due, status, fromLast}`; `nextMeeting`, the day of the
+      next meeting of the series or null. No other field is sent. The body can reach about 250 KiB, more than the
       64 KiB the compose API takes for a question. Ids are the library's
       own: Muse hands them back unchanged and reads nothing from Zulip or
       anywhere else for this, since everything it may use is in the body.
@@ -677,7 +679,12 @@ goal, success, owner, agreed}`); `notes`, up to 60 000 characters;
       carries `cards`: a list of proposals, each one of
       `followProposalSchema`:
       `{"kind": "outcome", "question": <agenda id>, "text", "source"}`,
-      `{"kind": "todo", "text", "owner": <one of people, or "">, "source"}`,
+      `{"kind": "todo", "text", "owner": <one of people, or "">, "due":
+"YYYY-MM-DD" | null, "source"}`, `{"kind": "status", "step": <a
+commitment's id>, "status": "done" | "risk" | "renegotiated" |
+"open", "text", "due", "source"}`, `{"kind": "decision", "text",
+"source"}`, `{"kind": "charter", "object", "hypothesis", "success",
+"deliverables", "criteria", "decisionDay", "source"}`,
       `{"kind": "answer", "question": <a question's id>, "text", "source"}`,
       `{"kind": "meeting", "title", "date": "YYYY-MM-DD" | null, "time":
 "HH:MM" | null, "questions": [ids], "people": [{"name", "role"}],
@@ -692,6 +699,24 @@ goal, success, owner, agreed}`); `notes`, up to 60 000 characters;
     - Who may call it: whoever may call `/ask`, by the same token. A test
       build signs in to the test copy of the overlay service, so Muse has
       to accept that copy's tokens as well, or a test build is refused.
+  - **Cards from a transcript.** Muse's service does not draft yet, and
+    the meeting's owner may run an agent instead (`sri-cli/`,
+    `after-a-meeting.md`): it reads the Meet transcript in the owner's
+    Drive and writes the cards with `sri meeting propose`, straight onto
+    the plan's document. The kinds `status` (a to-do's `stepId` and where
+    it would stand), `decision` and `charter` came with that; a card a
+    tool wrote that does not parse is left out when the document is taken
+    in (`applyDocs`), the rest stand. The owner's app says in the
+    meeting's thread that a draft is there (`announceDrafts`,
+    `follow.announced`).
+  - A meeting has an **owner** (`ownerId`), a **record** (`summary`,
+    `decisions`), for a checkpoint a **memo** (`memo`; `memoDue` is a day
+    before it starts; `remindMemos` in the owner's app sends the direct
+    messages once, `reminded`), and for a kick-off the sprint's
+    **charter** (`charter`; `sprintCharter` finds it for any meeting of
+    the series). `plan-link` makes meetings of events that are in Google
+    Calendar already (`Google.upcoming`); one that is someone else's is
+    `event.foreign` and is never changed from here.
   - `tools/muse-follow-up-stand-in.mjs` answers as Muse's service is
     meant to, with cards made up from the request and no model, for trying
     the app's side: start it and the app with

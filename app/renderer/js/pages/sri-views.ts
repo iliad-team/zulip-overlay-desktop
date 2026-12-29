@@ -7,6 +7,7 @@ import {type Html, html} from "../../../common/html.ts";
 import {
   type SriAnswer,
   type SriBrief,
+  type SriCharter,
   type SriEvent,
   type SriFollowCard,
   type SriLibrary,
@@ -35,6 +36,10 @@ import {
   planSteps,
   seriesNeighbours,
   seriesOf,
+  sprintCharter,
+  sriCharterParts,
+  sriMemoParts,
+  memoDue,
   sriDecisions,
   sriPlanTypes,
   sriStepStatuses,
@@ -1168,6 +1173,13 @@ function aheadSection(view: View): Html {
         <h2 class="sri-heading">Coming up</h2>
         <span class="sri-head-links">
           <button class="sri-link" data-act="new-plan">New meeting</button>
+          <button
+            class="sri-link"
+            data-act="link-event"
+            title="Make a meeting, or a series, of an event that is in your Google Calendar already; nobody is invited again"
+          >
+            From Google Calendar…
+          </button>
           <button class="sri-link" data-act="new-event">New event</button>
         </span>
       </div>
@@ -1382,6 +1394,24 @@ function paperHead(note: string): Html {
 // in each; above them any that have not been said to be either.
 function papersPanel(view: View): Html {
   const papers = artifactsOf(view.library);
+  // What was written on meetings' pages: memos and sprint charters.
+  const written = view.library.plans
+    .flatMap((plan) => [
+      ...(plan.memo
+        ? [{kind: "Memo", plan, by: plan.memo.by, at: plan.memo.at}]
+        : []),
+      ...(plan.charter
+        ? [
+            {
+              kind: "Sprint charter",
+              plan,
+              by: plan.charter.approvedBy || plan.charter.by,
+              at: plan.charter.approvedAt || plan.charter.at,
+            },
+          ]
+        : []),
+    ])
+    .toSorted((a, b) => b.at.localeCompare(a.at));
   const group = (
     title: string,
     kind: SriPaper["kind"],
@@ -1472,6 +1502,54 @@ function papersPanel(view: View): Html {
             "context",
             "No context yet: papers and other work by others that you keep at hand.",
           )}`
+    }
+    ${
+      written.length === 0
+        ? none
+        : html`<section class="sri-section sri-written">
+            <div class="sri-section-head">
+              <h2 class="sri-heading">Memos and sprint charters</h2>
+              <span class="sri-count">${written.length}</span>
+            </div>
+            <p class="sri-row-meta">
+              Written on their meetings' pages, and kept with the project for
+              everyone in it.
+            </p>
+            <ul class="sri-rows">
+              ${join(
+                written.map(
+                  (one) =>
+                    html`<li class="sri-row">
+                      <button
+                        class="sri-row-main sri-row-line"
+                        data-act="show-plan"
+                        data-id="${one.plan.id}"
+                      >
+                        <span class="sri-kind">${one.kind}</span>
+                        <span class="sri-row-title"
+                          >${projectDot(view, one.plan.projectId)}${
+                            projectName(view, one.plan.projectId) ?? ""
+                          }</span
+                        >
+                        <span class="sri-row-meta"
+                          >${[
+                            `${one.plan.title}${
+                              one.plan.date === null
+                                ? ""
+                                : ` of ${shortDay(one.plan.date)}`
+                            }`,
+                            one.by === "" ? "" : `by ${one.by}`,
+                            ago(one.at),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}</span
+                        >
+                      </button>
+                    </li>`,
+                ),
+              )}
+            </ul>
+          </section>`
     }
   `;
 }
@@ -2594,6 +2672,280 @@ function questionMeetings(view: View, question: SriQuestion): Html {
   </div>`;
 }
 
+// ---------------------------------------- memo, charter and the record
+
+// A box of a memo or a charter, typed into where it stands and kept when
+// it is left. Its text is put in after the markup (see render).
+function fieldBox(change: string, field: string, label: string): Html {
+  return html`<label class="sri-field sri-plan-field"
+    >${label}
+    <textarea
+      class="sri-textarea"
+      rows="2"
+      maxlength="${change === "plan-memo" ? 2000 : 3000}"
+      data-change="${change}"
+      data-field="${field}"
+    ></textarea>
+  </label>`;
+}
+
+// A checkpoint's weekly memo: a few lines on where the project stands,
+// written before the meeting. Without one a day before, the meeting's
+// owner's app reminds the project's people, once.
+function memoSection(view: View, plan: SriPlan): Html {
+  if (plan.type !== "checkpoint") {
+    return none;
+  }
+
+  const due = memoDue(plan);
+  const owner = view.library.people.find((one) => one.id === plan.ownerId);
+  const late = due !== undefined && due.getTime() < Date.now();
+  const when =
+    due === undefined
+      ? ""
+      : due.toLocaleString(undefined, {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+  return html`<section class="sri-section sri-plan-memo">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">Weekly memo</h2>
+      <span class="sri-count"
+        >${
+          plan.memo
+            ? `Written${plan.memo.by === "" ? "" : ` by ${plan.memo.by}`}, ${ago(plan.memo.at)}`
+            : due === undefined
+              ? "None yet"
+              : `None yet · ${late ? "was due" : "due"} ${when}`
+        }</span
+      >
+    </div>
+    <p class="sri-row-meta sri-memo-note">
+      Three to five lines in all, a day before the meeting. It is read before
+      the meeting, and its blockers stand in the agenda.
+      ${
+        plan.memo
+          ? ""
+          : plan.reminded === ""
+            ? due === undefined
+              ? "Give the meeting a day and a time, and its people are reminded a day before it if there is no memo."
+              : owner
+                ? `If there is none by then, the app of ${owner.name}, whose meeting this is, sends each person of the project a direct message in Zulip, as soon as it is open.`
+                : "This meeting has nobody whose it is, so nobody is reminded: choose someone under Add members."
+            : `The project's people were reminded ${ago(plan.reminded)}.`
+      }
+    </p>
+    <div class="sri-block-body sri-plan-fields">
+      ${join(
+        Object.entries(sriMemoParts).map(([field, label]) =>
+          fieldBox("plan-memo", field, label),
+        ),
+      )}
+    </div>
+    ${
+      plan.memo
+        ? html`<button
+            class="sri-link sri-danger"
+            data-act="memo-clear"
+            data-id="${plan.id}"
+            data-confirm="Really take away?"
+          >
+            Take the memo away
+          </button>`
+        : none
+    }
+  </section>`;
+}
+
+// A sprint's charter as it is read, on the meetings held against it.
+function charterShown(charter: SriCharter, of: SriPlan): Html {
+  return html`<div class="sri-charter-shown">
+    <p class="sri-row-meta">
+      The sprint's
+      charter${
+        charter.approvedBy === ""
+          ? ", not approved yet"
+          : `, approved by ${charter.approvedBy}`
+      }.
+      <button class="sri-link" data-act="show-plan" data-id="${of.id}">
+        On the kick-off
+      </button>
+    </p>
+    <dl class="sri-charter">
+      ${join(
+        Object.entries(sriCharterParts).flatMap(([field, label]) => {
+          const text = charter[field as keyof typeof sriCharterParts];
+          return text.trim() === ""
+            ? []
+            : [
+                html`<dt>${label}</dt>
+                  <dd>${text}</dd>`,
+              ];
+        }),
+      )}
+      ${
+        charter.decisionDay === null
+          ? none
+          : html`<dt>Decision meeting</dt>
+              <dd>${fullDay(charter.decisionDay)}</dd>`
+      }
+    </dl>
+  </div>`;
+}
+
+// On a kick-off: the charter of the sprint it opens, written after it
+// from what was noted, changed where it stands, and approved by a person.
+function charterSection(view: View, plan: SriPlan): Html {
+  if (plan.type !== "kickoff" && plan.charter === null) {
+    return none;
+  }
+
+  const {charter} = plan;
+  return html`<section class="sri-section sri-plan-charter">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">Sprint charter</h2>
+      <span class="sri-count"
+        >${
+          charter === null
+            ? "None yet"
+            : charter.approvedBy === ""
+              ? "Not approved yet"
+              : `Approved by ${charter.approvedBy}, ${ago(charter.approvedAt)}`
+        }</span
+      >
+    </div>
+    ${
+      charter === null
+        ? html`<p class="sri-row-meta">
+              What the sprint studies, its hypothesis for the month, what counts
+              as success, what is delivered in four weeks, by what the decision
+              is taken, and the day of the decision meeting. It is written after
+              the kick-off, and the round-off is held against it.
+            </p>
+            <div class="sri-form-row">
+              <button
+                class="sri-button"
+                data-act="charter-start"
+                data-id="${plan.id}"
+              >
+                Start it from this meeting's notes
+              </button>
+            </div>`
+        : html`<div class="sri-block-body sri-plan-fields">
+              ${join(
+                Object.entries(sriCharterParts).map(([field, label]) =>
+                  fieldBox("plan-charter", field, label),
+                ),
+              )}
+              <label class="sri-field sri-plan-field"
+                >Day of the decision meeting
+                <input
+                  class="sri-input"
+                  type="date"
+                  max="9999-12-31"
+                  data-change="plan-charter-day"
+                  value="${charter.decisionDay ?? ""}"
+                />
+              </label>
+            </div>
+            <div class="sri-form-row">
+              ${
+                charter.approvedBy === ""
+                  ? html`<button
+                      class="sri-button sri-primary"
+                      data-act="charter-approve"
+                      data-id="${plan.id}"
+                    >
+                      Approve
+                    </button>`
+                  : html`<span class="sri-row-meta"
+                      >If it is changed, it is to be approved again.</span
+                    >`
+              }
+              <button
+                class="sri-link sri-danger"
+                data-act="charter-clear"
+                data-id="${plan.id}"
+                data-confirm="Really take away?"
+              >
+                Take the charter away
+              </button>
+            </div>`
+    }
+  </section>`;
+}
+
+// A meeting's record, once it was held: what it came to and what it
+// decided. The to-dos it made are the project's, and where an earlier one
+// stands after it is in that to-do's history.
+function recordSection(view: View, plan: SriPlan): Html {
+  if (!plan.held && plan.summary === "" && plan.decisions.length === 0) {
+    return none;
+  }
+
+  return html`<section class="sri-section sri-plan-record">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">Record</h2>
+      <span class="sri-count"
+        >${plural(plan.decisions.length, "decision")}</span
+      >
+    </div>
+    <label class="sri-field sri-plan-field"
+      >Summary
+      <textarea
+        class="sri-textarea sri-plan-summary"
+        rows="3"
+        maxlength="5000"
+        data-change="plan-summary"
+        placeholder="What the meeting came to, in a few lines."
+      ></textarea>
+    </label>
+    ${
+      plan.decisions.length === 0
+        ? none
+        : html`<ul class="sri-rows sri-decisions">
+            ${join(
+              plan.decisions.map(
+                (one) =>
+                  html`<li class="sri-row sri-member">
+                    <span class="sri-member-name"
+                      >${one.text}
+                      <span class="sri-row-meta"
+                        >${one.by === "" ? "" : `${one.by}, `}${ago(one.at)}</span
+                      ></span
+                    >
+                    <button
+                      class="sri-link sri-danger"
+                      data-act="plan-undecide"
+                      data-id="${one.id}"
+                      aria-label="Take this decision off the record"
+                      title="Take off the record"
+                    >
+                      ×
+                    </button>
+                  </li>`,
+              ),
+            )}
+          </ul>`
+    }
+    <form class="sri-inline-form" data-form="add-decision">
+      <input
+        class="sri-input"
+        name="text"
+        maxlength="1000"
+        placeholder="Add a decision the meeting took"
+        aria-label="A decision the meeting took"
+        data-draft="decision-${plan.id}"
+        required
+      />
+      <button class="sri-button">Add</button>
+    </form>
+  </section>`;
+}
+
 // ------------------------------------------------- what follows a meeting
 
 // The notes Muse can be given to read for a held meeting: the research
@@ -2645,6 +2997,8 @@ function followCardRow(view: View, plan: SriPlan, card: SriFollowCard): Html {
       what = html`<span class="sri-follow-text">${card.text}</span>
         <span class="sri-row-meta"
           >${card.owner === "" ? "nobody's yet" : card.owner}${
+            card.date === null ? "" : ` · due ${shortDay(card.date)}`
+          }${
             card.owner !== "" && !personNamed(library, card.owner)
               ? " (not someone the app knows: it would be nobody's)"
               : ""
@@ -2675,6 +3029,60 @@ function followCardRow(view: View, plan: SriPlan, card: SriFollowCard): Html {
             .filter(Boolean)
             .join(" · ")}</span
         >`;
+      break;
+    }
+
+    case "status": {
+      const step = library.projects
+        .flatMap((one) => one.tasks)
+        .find((one) => one.id === card.stepId);
+      what = html`<span class="sri-follow-text"
+          >${step?.text ?? "A to-do that is gone"}</span
+        >
+        <span class="sri-row-meta"
+          >${
+            card.state === "accepted"
+              ? "Set to"
+              : `${step ? sriStepStatuses[step.status] : ""} →`
+          }
+          <strong
+            >${card.status === null ? "" : sriStepStatuses[card.status]}</strong
+          >${
+            card.state !== "accepted" &&
+            card.status === "renegotiated" &&
+            (card.text !== "" || card.date !== null)
+              ? `: ${[
+                  card.text === "" ? "" : `“${card.text}”`,
+                  card.date === null ? "" : `due ${shortDay(card.date)}`,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}`
+              : ""
+          }</span
+        >`;
+      break;
+    }
+
+    case "charter": {
+      what = html`<dl class="sri-charter">
+        ${join(
+          Object.entries(sriCharterParts).flatMap(([field, label]) => {
+            const text = card.fields[field as keyof typeof sriCharterParts];
+            return text.trim() === ""
+              ? []
+              : [
+                  html`<dt>${label}</dt>
+                    <dd>${text}</dd>`,
+                ];
+          }),
+        )}
+        ${
+          card.date === null
+            ? none
+            : html`<dt>Decision meeting</dt>
+                <dd>${fullDay(card.date)}</dd>`
+        }
+      </dl>`;
       break;
     }
 
@@ -2712,13 +3120,17 @@ function followCardRow(view: View, plan: SriPlan, card: SriFollowCard): Html {
               >
                 Yes
               </button>
-              <button
-                class="sri-button sri-small"
-                data-act="follow-edit"
-                data-id="${card.id}"
-              >
-                Edit
-              </button>
+              ${
+                card.kind === "status"
+                  ? none
+                  : html`<button
+                      class="sri-button sri-small"
+                      data-act="follow-edit"
+                      data-id="${card.id}"
+                    >
+                      Edit
+                    </button>`
+              }
               <button
                 class="sri-button sri-small"
                 data-act="follow-no"
@@ -2771,6 +3183,7 @@ function followSection(view: View, plan: SriPlan): Html {
   const source = view.followSource === "" ? sources[0]!.id : view.followSource;
   const draft = plan.follow;
   const open = draft?.cards.filter((card) => card.state === "proposed") ?? [];
+  const owner = view.library.people.find((one) => one.id === plan.ownerId);
   const ask = html`<div class="sri-follow-ask">
     <label class="sri-field"
       >What Muse reads
@@ -2818,15 +3231,25 @@ function followSection(view: View, plan: SriPlan): Html {
   return html`<section class="sri-section sri-follow">
     <div class="sri-section-head">
       <h2 class="sri-heading">After the meeting</h2>
-      ${draft ? html`<span class="sri-count">${open.length} open</span>` : none}
+      <span
+        class="sri-count sri-follow-state"
+        data-state="${draft ? (open.length > 0 ? "drafted" : "decided") : "waiting"}"
+        >${
+          draft
+            ? open.length > 0
+              ? `Drafted · ${open.length} open`
+              : "Decided"
+            : "Waiting for the transcript"
+        }</span
+      >
     </div>
     ${
       draft
         ? html`<p class="sri-row-meta sri-follow-lede">
-              Drafted by Muse from
-              ${draft.from}${draft.by === "" ? "" : `, asked by ${draft.by}`},
-              ${ago(draft.draftedAt)}. It is a model's reading of the notes:
-              nothing below is done until someone says yes to it.
+              Drafted by a model from
+              ${draft.from}${draft.by === "" ? "" : `, asked for by ${draft.by}`},
+              ${ago(draft.draftedAt)}. It is a model's reading: nothing below is
+              done until someone says yes to it.
             </p>
             ${
               open.length > 1
@@ -2859,12 +3282,14 @@ function followSection(view: View, plan: SriPlan): Html {
               </button>
             </details>`
         : html`<p class="sri-row-meta sri-follow-lede">
-              Muse can draft what follows from this meeting: what was agreed on
-              each question, the to-dos and whose they are, an answer where the
-              meeting gave one, a meeting to follow this one, and a summary for
-              its thread. You say yes or no to each. For that, the notes you
-              choose here, this meeting's agenda and the names of the project's
-              people and questions are sent to Muse's service.
+              Waiting for proposals. Once the meeting's transcript is there, the
+              agent of whoever the meeting is ${owner ? `(${owner.name})` : ""}
+              reads it and proposes here what follows: new to-dos with whose
+              they are and their day, where each earlier commitment stands, the
+              decisions, and a summary. You say yes or no to each. Muse can also
+              draft from notes you choose here; those notes, this meeting's
+              agenda and the names of the project's people and questions are
+              then sent to Muse's service.
             </p>
             ${ask}`
     }
@@ -2932,6 +3357,32 @@ function planCalendar(view: View, plan: SriPlan): Html {
   // An event is in the calendar of whoever put it there, and theirs alone
   // to change.
   const organizer = view.library.people.find((one) => one.id === event?.by);
+  if (event !== null && event.foreign) {
+    return html`<section class="sri-section sri-plan-calendar">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Google Calendar</h2>
+      </div>
+      <p class="sri-row-meta">
+        Linked to an event that was in Google Calendar already, in the calendar
+        of
+        ${organizer?.name ?? (event.organiser === "" ? "its organiser" : event.organiser)},
+        whose it is to change. Nothing was sent from here, and nothing is.
+        ${event.url === "" ? none : reference(event.url)}
+        ${event.meet === "" ? none : reference(event.meet)}
+      </p>
+      <div class="sri-form-row">
+        <button
+          class="sri-link"
+          data-act="plan-event-cancel"
+          data-id="${plan.id}"
+          title="The meeting stays here, and the event stays in the calendar"
+        >
+          Unlink it
+        </button>
+      </div>
+    </section>`;
+  }
+
   if (event !== null && organizer && organizer.id !== view.library.me) {
     return html`<section class="sri-section sri-plan-calendar">
       <div class="sri-section-head">
@@ -2962,7 +3413,9 @@ function planCalendar(view: View, plan: SriPlan): Html {
                 inSeries.length > 1
                   ? `Not in the calendar. Putting the series there makes one event that repeats, with one Meet link, in your Google Calendar: those invited get one invitation for its ${inSeries.length} meetings that are still to come. Each meeting is its own occurrence of it, with its own agenda, and its own time, length and people where it differs from the others.`
                   : alone
-                    ? "Not in the calendar: this meeting's own occurrence was cancelled, while others of its series are there. Putting it there now makes an event of its own, with its own Meet link, and Google invites the people."
+                    ? still.some((one) => one.event?.foreign)
+                      ? "Not linked to the calendar any more, while others of its series are. Putting it there now makes an event of its own in your calendar, beside the one it was linked to, and Google invites the people."
+                      : "Not in the calendar: this meeting's own occurrence was cancelled, while others of its series are there. Putting it there now makes an event of its own, with its own Meet link, and Google invites the people."
                     : "Not in the calendar. Putting it there makes an event with a Meet link in your Google Calendar, and Google invites the people."
               }
               ${who}
@@ -3008,7 +3461,9 @@ function planCalendar(view: View, plan: SriPlan): Html {
               }
             </div>`
         : html`<p class="sri-row-meta">
-              In your Google Calendar, last sent ${ago(event.sentAt)}.
+              In your Google Calendar,
+              ${event.organiser === "" ? "last sent" : "linked or last sent"}
+              ${ago(event.sentAt)}.
               ${event.url === "" ? none : reference(event.url)}
               ${event.meet === "" ? none : reference(event.meet)}
             </p>
@@ -3106,6 +3561,8 @@ function planPanel(view: View): Html {
   // those of the meeting before it, and a to-do made here is due by the
   // one after it.
   const place = seriesNeighbours(library, plan);
+  const sprint = sprintCharter(library, plan);
+  const owner = library.people.find((one) => one.id === plan.ownerId);
   const commitments = place.before ? planSteps(library, place.before.id) : [];
   const dueNext = place.after?.date ?? "";
   const minutes = plan.parts.reduce(
@@ -3312,6 +3769,24 @@ function planPanel(view: View): Html {
     <datalist id="sri-plan-roles">
       ${join(sriPlanRoles.map((role) => html`<option value="${role}"></option>`))}
     </datalist>
+    <label class="sri-field sri-plan-owner-choice"
+      >Whose meeting it is: their app reminds people of the memo, and their
+      agent reads the transcript
+      <select class="sri-select" data-change="plan-whose">
+        <option value="">Nobody</option>
+        ${join(
+          candidates.map(
+            (one) =>
+              html`<option
+                value="${one.id}"
+                ${one.id === plan.ownerId ? html`selected` : none}
+              >
+                ${one.name}
+              </option>`,
+          ),
+        )}
+      </select>
+    </label>
     ${
       plan.series === null
         ? none
@@ -3360,6 +3835,10 @@ function planPanel(view: View): Html {
           >
             ${projectDot(view, plan.projectId)}${project?.title ?? "Project"}
           </button>
+          ·
+          <span class="sri-plan-owner"
+            >${owner ? `${owner.name}'s meeting` : "nobody's meeting yet"}</span
+          >
         </p>
         ${
           plan.series === null
@@ -3419,6 +3898,7 @@ function planPanel(view: View): Html {
       </div>
     </div>
     ${peopleBar} ${view.planPeopleOpen ? peoplePanel : none}
+    ${memoSection(view, plan)}
     <section class="sri-section sri-section-first sri-plan-agenda">
       <div class="sri-section-head">
         <h2 class="sri-heading">Agenda</h2>
@@ -3432,6 +3912,11 @@ function planPanel(view: View): Html {
             .join(" · ")}</span
         >
       </div>
+      ${
+        plan.type === "roundoff" && sprint && sprint.of.id !== plan.id
+          ? charterShown(sprint.charter, sprint.of)
+          : none
+      }
       ${join(
         plan.parts.map((part) => {
           // What the part shows besides what is noted under it.
@@ -3506,8 +3991,19 @@ function planPanel(view: View): Html {
 
             case "blockers": {
               body = html`<p class="sri-row-meta">
-                The two or three that matter most this week.
-              </p>`;
+                  The two or three that matter most this week.
+                </p>
+                ${
+                  plan.memo && plan.memo.blockers.trim() !== ""
+                    ? html`<p class="sri-memo-blockers">
+                        <span class="sri-row-meta"
+                          >From the
+                          memo${plan.memo.by === "" ? "" : ` of ${plan.memo.by}`}:</span
+                        >
+                        ${plan.memo.blockers}
+                      </p>`
+                    : none
+                }`;
               break;
             }
 
@@ -3677,6 +4173,7 @@ function planPanel(view: View): Html {
         <button class="sri-button">Add</button>
       </form>
     </section>
+    ${charterSection(view, plan)} ${recordSection(view, plan)}
     ${followSection(view, plan)}
     <section
       class="sri-section sri-plan-todos"
@@ -3712,8 +4209,34 @@ function planPanel(view: View): Html {
     <section class="sri-section sri-plan-reading">
       <div class="sri-section-head">
         <h2 class="sri-heading">To read beforehand</h2>
-        <span class="sri-count">${plan.reading.length}</span>
+        <span class="sri-count"
+          >${plan.reading.length + (plan.memo ? 1 : 0)}</span
+        >
       </div>
+      ${
+        plan.memo
+          ? html`<div class="sri-memo-read">
+              <p class="sri-row-meta">
+                The weekly
+                memo${plan.memo.by === "" ? "" : `, by ${plan.memo.by}`},
+                ${ago(plan.memo.at)}
+              </p>
+              <dl class="sri-charter">
+                ${join(
+                  Object.entries(sriMemoParts).flatMap(([field, label]) => {
+                    const text = plan.memo![field as keyof typeof sriMemoParts];
+                    return text.trim() === ""
+                      ? []
+                      : [
+                          html`<dt>${label}</dt>
+                            <dd>${text}</dd>`,
+                        ];
+                  }),
+                )}
+              </dl>
+            </div>`
+          : none
+      }
       ${
         plan.reading.length === 0
           ? html`<p class="sri-row-meta sri-plans-none">

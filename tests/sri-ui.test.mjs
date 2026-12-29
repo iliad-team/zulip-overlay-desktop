@@ -53,7 +53,8 @@ registerHooks({
   },
 });
 
-const {mountSri} = await import("../app/renderer/js/pages/sri.ts");
+const {SriWorkspace, mountSri} =
+  await import("../app/renderer/js/pages/sri.ts");
 const {foldSections, foldedAtFirst, followSources, panels, projectColor} =
   await import("../app/renderer/js/pages/sri-views.ts");
 const {
@@ -61,6 +62,7 @@ const {
   zulipChannelPeople,
   zulipColors,
   zulipCreateChannel,
+  zulipDirect,
   zulipMuse,
   zulipPeople,
   zulipPost,
@@ -165,6 +167,11 @@ const calendarTold = []; // Whom Google was to tell of each: "all" or "none"
 // The events that repeat, by id: the rule of each and when it starts.
 const calendarSeries = new Map();
 let calendarRefuses = "";
+// What is in the person's own Google Calendar in the weeks ahead, as the
+// main process lists it for making meetings of: nothing, until a test says.
+// And how often that was read, which asks nothing of anyone.
+const calendarUpcoming = [];
+let calendarRead = 0;
 const calendar = {
   account: async () => "ada@iliad.ac",
   async saveEvent(event, tell = "all") {
@@ -748,6 +755,17 @@ Object.defineProperties(globalThis, {
           return {count: 3, ready: waitingReady};
         }
 
+        // The events with a time that are in the person's calendar, those
+        // that repeat one occurrence at a time; or why Google does not say.
+        case "sri-calendar-upcoming": {
+          calendarRead += 1;
+          if (calendarRefuses !== "") {
+            throw new Error(calendarRefuses);
+          }
+
+          return structuredClone(calendarUpcoming);
+        }
+
         default: {
           throw new Error("Unexpected channel");
         }
@@ -840,6 +858,7 @@ const zulipRuns = {
   zulipChannelPeople,
   zulipColors,
   zulipCreateChannel,
+  zulipDirect,
   zulipPeople,
   zulipPost,
   zulipUpload,
@@ -1038,6 +1057,41 @@ test("Central command opens over Zulip on an overview of what there is to do", a
     $('.sri-nav-item[data-go="papers"]').getAttribute("aria-current"),
     "page",
   );
+});
+
+test("an event of the calendar is made a meeting of in a project: with no project yet, that is said", async (t) => {
+  t.after(() => {
+    calendarUpcoming.length = 0;
+  });
+  // Something is in the calendar, and there is no project for a meeting to
+  // be in.
+  const start = new Date(Date.now() + 3 * 86_400_000);
+  calendarUpcoming.push({
+    id: "early1",
+    master: "",
+    title: "Too early",
+    start: start.toISOString(),
+    end: new Date(start.getTime() + 1_800_000).toISOString(),
+    zone: "UTC",
+    url: "",
+    meet: "",
+    organiser: "ada@iliad.ac",
+    mine: true,
+    attendees: [],
+  });
+  t.assert.deepStrictEqual(store.read().projects, []);
+  await click('.sri-nav-item[data-go="meetings"]');
+  const read = calendarRead;
+  await click('.sri-planned [data-act="link-event"]');
+  await flush();
+  t.assert.strictEqual(calendarRead, read + 1);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "A meeting lives in a project: make the project first.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(store.read().plans, []);
 });
 
 test("a project keeps next steps and saves notes as they are typed", async (t) => {
@@ -1744,6 +1798,7 @@ test("an event has a page with what is known about it, reached from the bar and 
     ]),
     [
       ["New meeting", "new-plan"],
+      ["From Google Calendar…", "link-event"],
       ["New event", "new-event"],
     ],
   );
@@ -4518,15 +4573,31 @@ test("a meeting is planned from a question, in its project, and posted as a thre
     ["Agree on the widths to rerun.", "A list of three widths."],
   );
 
-  // The owner of a goal is chosen among the project's people, and is in
-  // the meeting from then on; anyone may be given a role.
-  const owner = $('[data-change="plan-owner"]');
+  // The owner of a goal is chosen among the project's people, on the
+  // agenda, and is in the meeting from then on; anyone may be given a role.
+  // Whose the meeting itself is, is asked among its people, of the same
+  // people: that is another box, which the test after this one is about.
+  const owner = $('.sri-plan-item [data-change="plan-owner"]');
   t.assert.deepStrictEqual(
     [...owner.options].map((option) => option.textContent.trim()),
     ["Nobody yet", "Ada Park", "Noor Haddad"],
   );
+  t.assert.deepStrictEqual(
+    [...$(".sri-plan-owner-choice select").options].map((option) =>
+      option.textContent.trim(),
+    ),
+    ["Nobody", "Ada Park", "Noor Haddad"],
+  );
   const noor = library().people.find((one) => one.name === "Noor Haddad");
   await typed(owner, noor.id);
+  t.assert.deepStrictEqual(
+    [plan().items[0].ownerId, plan().ownerId],
+    [noor.id, library().me],
+  );
+  t.assert.strictEqual(
+    $('.sri-plan-item [data-change="plan-owner"]').value,
+    noor.id,
+  );
   t.assert.deepStrictEqual(planPeopleShown(), [
     ["Noor Haddad owns a goal", ""],
   ]);
@@ -4799,6 +4870,118 @@ test("a meeting is planned from a question, in its project, and posted as a thre
   t.assert.strictEqual(library().plans.length, plans - 1);
   t.assert.strictEqual(text(".sri-title"), "Meetings");
   zulipSays = () => undefined;
+});
+
+test("a meeting is whoever planned it, which its page says; who owns a goal of its agenda and whose the meeting is are chosen each in its own box", async (t) => {
+  const library = () => store.read();
+  const every = library().questions.find((one) => one.text === "Every width?");
+  const [ada, noor] = ["Ada Park", "Noor Haddad"].map((name) =>
+    library().people.find((one) => one.name === name),
+  );
+  t.assert.strictEqual(library().me, ada.id);
+  // A meeting of its own, about a question of the project, which is gone
+  // again after this test, however it ends.
+  await click('.sri-nav-item[data-go="questions"]');
+  await click(
+    `.sri-question [data-act="show-question"][data-id="${every.id}"]`,
+  );
+  await click('[data-act="plan-meeting"]');
+  const {id} = library().plans.at(-1);
+  const plan = () => library().plans.find((one) => one.id === id);
+  t.after(async () => {
+    store.act({type: "delete-plan", id});
+    await click('[data-workspace="zulip"]');
+    await click('[data-workspace="sri"]');
+    await click('.sri-nav-item[data-go="meetings"]');
+  });
+  t.assert.strictEqual(text(".sri-title"), "Meeting on Every width?");
+
+  // It is the meeting of whoever planned it, which its page says after its
+  // project.
+  t.assert.strictEqual(plan().ownerId, ada.id);
+  t.assert.strictEqual(text(".sri-plan-owner"), "Ada Park's meeting");
+  t.assert.match(
+    text(".sri-lede"),
+    /Planned · No day yet · Probe study · Ada Park's meeting ?$/v,
+  );
+  // Whose it is is chosen among the project's people, under "Add members".
+  t.assert.strictEqual($(".sri-plan-owner-choice"), null);
+  await click(".sri-plan-add-members");
+  const whose = () => $(".sri-plan-owner-choice select");
+  const goalOwner = () => $('.sri-plan-item [data-change="plan-owner"]');
+  t.assert.strictEqual(
+    $(".sri-plan-owner-choice").closest("section"),
+    $("section.sri-plan-people"),
+  );
+  t.assert.match(
+    text(".sri-plan-owner-choice"),
+    /^ ?Whose meeting it is: their app reminds people of the memo, and their agent reads the transcript /v,
+  );
+  t.assert.deepStrictEqual(
+    [...whose().options].map((option) => [
+      option.value,
+      option.textContent.trim(),
+    ]),
+    [
+      ["", "Nobody"],
+      [ada.id, "Ada Park"],
+      [noor.id, "Noor Haddad"],
+    ],
+  );
+  t.assert.deepStrictEqual([whose().value, goalOwner().value], [ada.id, ""]);
+  // The two boxes are told apart by what a change of each is taken for.
+  t.assert.notStrictEqual(whose().dataset.change, goalOwner().dataset.change);
+
+  // Who owns what the meeting is to reach on a question is chosen on the
+  // agenda: that is the goal's owner, who is in the meeting from then on,
+  // and the meeting stays whose it was.
+  goalOwner().value = noor.id;
+  goalOwner().dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+  t.assert.deepStrictEqual(
+    [plan().items[0].ownerId, plan().ownerId],
+    [noor.id, ada.id],
+  );
+  t.assert.deepStrictEqual(planPeopleShown(), [
+    ["Ada Park (you)", ""],
+    ["Noor Haddad owns a goal", ""],
+  ]);
+  t.assert.deepStrictEqual(
+    [whose().value, goalOwner().value],
+    [ada.id, noor.id],
+  );
+  t.assert.strictEqual(text(".sri-plan-owner"), "Ada Park's meeting");
+
+  // Given to someone else, the meeting is theirs and the goal's owner is
+  // who it was; given to nobody, it says so.
+  whose().value = noor.id;
+  whose().dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+  t.assert.deepStrictEqual(
+    [plan().ownerId, plan().items[0].ownerId],
+    [noor.id, noor.id],
+  );
+  t.assert.strictEqual(text(".sri-plan-owner"), "Noor Haddad's meeting");
+  t.assert.strictEqual(whose().value, noor.id);
+  goalOwner().value = "";
+  goalOwner().dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+  t.assert.deepStrictEqual(
+    [plan().ownerId, plan().items[0].ownerId],
+    [noor.id, null],
+  );
+  whose().value = "";
+  whose().dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+  t.assert.strictEqual(plan().ownerId, null);
+  t.assert.strictEqual(text(".sri-plan-owner"), "nobody's meeting yet");
+  t.assert.strictEqual(whose().value, "");
+  // The people stay open while this is changed.
+  t.assert.notStrictEqual($(".sri-plan-people"), null);
+  whose().value = ada.id;
+  whose().dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+  t.assert.strictEqual(plan().ownerId, ada.id);
 });
 
 test("a meeting has what is to be done after it and what is to be read before it", async (t) => {
@@ -8144,7 +8327,7 @@ const followCard = (words) =>
   followedPlan().follow.cards.find((one) => one.text === words);
 const followRow = (words) =>
   $$(".sri-follow-card").find(
-    (row) => row.querySelector(".sri-follow-text").textContent === words,
+    (row) => row.querySelector(".sri-follow-text")?.textContent === words,
   );
 const squashed = (element) =>
   element.textContent.replaceAll(/\s+/gv, " ").trim();
@@ -8197,8 +8380,6 @@ const followMade = () => {
 
 const notApproved =
   "The notes of that meeting are not approved yet. Approve its shared notes on the meeting's own page first, or paste notes here.";
-const noThread =
-  "The summary goes into the meeting's thread: post the meeting as a thread first, with the button at the foot of this page.";
 
 test("a meeting that was held has a place for what follows from it, which Muse is asked to draft", async (t) => {
   const library = () => store.read();
@@ -8372,7 +8553,8 @@ test("a meeting that was held has a place for what follows from it, which Muse i
     ["Agenda", "To-dos", "To read beforehand", "Google Calendar"],
   );
 
-  // Held, it has "After the meeting" between its agenda and its to-dos.
+  // Held, it has its record and "After the meeting" between its agenda and
+  // its to-dos.
   await click('[data-act="plan-held"]');
   await flush();
   t.assert.strictEqual(followedPlan().held, true);
@@ -8380,6 +8562,7 @@ test("a meeting that was held has a place for what follows from it, which Muse i
     $$(".sri-main .sri-heading").map((heading) => heading.textContent),
     [
       "Agenda",
+      "Record",
       "After the meeting",
       "To-dos",
       "To read beforehand",
@@ -8388,20 +8571,35 @@ test("a meeting that was held has a place for what follows from it, which Muse i
   );
   t.assert.strictEqual(
     $("section.sri-plan-agenda").nextElementSibling,
+    $("section.sri-plan-record"),
+  );
+  t.assert.strictEqual(
+    $("section.sri-plan-record").nextElementSibling,
     $("section.sri-follow"),
   );
   t.assert.strictEqual(
     $("section.sri-follow").nextElementSibling,
     $("section.sri-plan-todos"),
   );
-  // With nothing drafted it says what Muse would do and what is sent to
-  // it for that; nothing is counted and there are no cards.
+  // With nothing drafted it says that it waits for proposals and whose
+  // agent makes them (the meeting is whoever planned it: here Ada, as whom
+  // the store was asked), what Muse would draft from notes, and what is
+  // sent to it for that. Its head says what it waits for; there are no
+  // cards.
   t.assert.strictEqual(followedPlan().follow, null);
+  t.assert.strictEqual(followedPlan().ownerId, library().me);
   t.assert.strictEqual(
     text(".sri-follow-lede"),
-    " Muse can draft what follows from this meeting: what was agreed on each question, the to-dos and whose they are, an answer where the meeting gave one, a meeting to follow this one, and a summary for its thread. You say yes or no to each. For that, the notes you choose here, this meeting's agenda and the names of the project's people and questions are sent to Muse's service. ",
+    " Waiting for proposals. Once the meeting's transcript is there, the agent of whoever the meeting is (Ada Park) reads it and proposes here what follows: new to-dos with whose they are and their day, where each earlier commitment stands, the decisions, and a summary. You say yes or no to each. Muse can also draft from notes you choose here; those notes, this meeting's agenda and the names of the project's people and questions are then sent to Muse's service. ",
   );
-  t.assert.strictEqual($(".sri-follow .sri-count"), null);
+  t.assert.deepStrictEqual(
+    [
+      $$(".sri-follow .sri-count").length,
+      $(".sri-follow .sri-section-head .sri-follow-state").dataset.state,
+      text(".sri-follow-state"),
+    ],
+    [1, "waiting", "Waiting for the transcript"],
+  );
   t.assert.strictEqual($(".sri-follow-cards"), null);
   t.assert.strictEqual($(".sri-follow-again"), null);
   t.assert.strictEqual($('[data-act="follow-all"]'), null);
@@ -8721,8 +8919,31 @@ test("what Muse proposes after a meeting is shown as cards, and nothing is done 
         {id: every.id, text: "Every width?"},
         {id: seed.id, text: "Is seed 3 special?"},
       ],
+      // What the project is committed to and has not done, each to-do with
+      // whose it is, its day and where it stands: a proposal may say where
+      // one of them stands after the meeting. None came out of a meeting
+      // before this one in a series, and no meeting of a series is next.
+      commitments: [
+        ["Write up the widths", "Ada Park"],
+        ["Tidy the notebook", ""],
+        ["Check the seeds", "Noor Haddad"],
+        ["Shared step", ""],
+        ["Noor's step", "Ada Park"],
+      ].map(([words, owner]) => ({
+        id: project.tasks.find((step) => step.text === words).id,
+        text: words,
+        owner,
+        due: null,
+        status: "open",
+        fromLast: false,
+      })),
+      nextMeeting: null,
     },
   });
+  t.assert.deepStrictEqual(
+    museAsked.at(-1).body.commitments.map((one) => one.id),
+    project.tasks.filter((step) => !step.done).map((step) => step.id),
+  );
 
   // The cards are on the meeting, asked for by whoever is signed in, from
   // the notes that were typed; the page says how many and that nothing is
@@ -8755,13 +8976,16 @@ test("what Muse proposes after a meeting is shown as cards, and nothing is done 
     ["", ""],
   );
 
-  // The page: who drafted it from what, that it is a model's reading, how
-  // many are open, and all of them at once.
+  // The page: that a model drafted it, from what and asked for by whom,
+  // that it is a model's reading, how many are open, and all of them at
+  // once. That it is there has not been said in the meeting's thread.
+  t.assert.strictEqual(follow.announced, false);
   t.assert.strictEqual(
     text(".sri-follow-lede").trim(),
-    "Drafted by Muse from notes typed in by hand, asked by Ada Park, today. It is a model's reading of the notes: nothing below is done until someone says yes to it.",
+    "Drafted by a model from notes typed in by hand, asked for by Ada Park, today. It is a model's reading: nothing below is done until someone says yes to it.",
   );
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "6 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 6 open");
+  t.assert.strictEqual($(".sri-follow-state").dataset.state, "drafted");
   t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 6");
   // Each card: its kind in words, what it would do (the question it is
   // about above it, whose a to-do is, when a meeting is, about what and
@@ -8822,7 +9046,7 @@ test("what Muse proposes after a meeting is shown as cards, and nothing is done 
     [
       "proposed",
       "post",
-      "Summary for the thread",
+      "Summary",
       null,
       "**After the meeting** - Rerun three widths.",
       null,
@@ -8885,7 +9109,7 @@ test("what Muse proposes after a meeting is shown as cards, and nothing is done 
   await click('[data-workspace="sri"]');
   await flush();
   await openFollowed();
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "6 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 6 open");
   t.assert.strictEqual($$(".sri-follow-card").length, 6);
   t.assert.deepStrictEqual(followedPlan().follow, follow);
 });
@@ -8934,7 +9158,7 @@ test("a proposal is said yes or no to, changed first, or put back", async (t) =>
   t.assert.deepStrictEqual(actions("Rerun 32, 64 and 128."), [
     "✓ Done by Ada Park",
   ]);
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "5 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 5 open");
   t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 5");
   t.assert.deepStrictEqual(followMade(), [steps, answers, plans]);
 
@@ -8959,8 +9183,9 @@ test("a proposal is said yes or no to, changed first, or put back", async (t) =>
   );
   t.assert.deepStrictEqual(followMade(), [steps + 1, answers, plans]);
 
-  // A to-do is changed before it is decided: its words, and whose it is,
-  // among the project's people and whoever the card named.
+  // A to-do is changed before it is decided: its words, whose it is, among
+  // the project's people and whoever the card named, and the day it is to
+  // be done by.
   await followPress("Book a room", "follow-edit");
   t.assert.strictEqual(text(".sri-dialog-title"), "Edit: to-do");
   t.assert.strictEqual($('dialog input[name="text"]').value, "Book a room");
@@ -8977,33 +9202,58 @@ test("a proposal is said yes or no to, changed first, or put back", async (t) =>
     ],
   );
   t.assert.strictEqual($('dialog [name="owner"]').value, "Someone Else");
-  t.assert.strictEqual($('dialog [name="date"]'), null);
+  // The notes said no day for it: one can be given. A to-do has no time.
+  const due = $('dialog input[name="date"]');
+  t.assert.deepStrictEqual(
+    [due.type, due.value, squashed(due.closest("label"))],
+    ["date", "", "To be done by"],
+  );
   t.assert.strictEqual($('dialog [name="time"]'), null);
   fill('dialog [name="text"]', "Book the big room");
   $('dialog [name="owner"]').value = "Ada Park";
+  fill('dialog [name="date"]', "2027-01-04");
   await submit("dialog form");
   t.assert.strictEqual($("dialog"), null);
   t.assert.strictEqual(followRow("Book a room"), undefined);
   t.assert.strictEqual(
     squashed(followRow("Book the big room").querySelector(".sri-follow-what")),
-    "Book the big room Ada Park",
+    `Book the big room Ada Park · due ${shortDay(2027, 1, 4)}`,
   );
   t.assert.deepStrictEqual(actions("Book the big room"), ["Yes", "Edit", "No"]);
   const room = followCard("Book the big room");
   t.assert.deepStrictEqual(
-    [room.state, room.owner, room.decidedBy, room.made],
-    ["proposed", "Ada Park", "", ""],
+    [room.state, room.owner, room.date, room.decidedBy, room.made],
+    ["proposed", "Ada Park", "2027-01-04", "", ""],
   );
-  // Changing it did nothing yet; yes to it does, as it now stands.
+  // The day it has is the one its dialog starts out with, and is taken
+  // away by emptying the box.
+  await followPress("Book the big room", "follow-edit");
+  t.assert.strictEqual($('dialog [name="date"]').value, "2027-01-04");
+  fill('dialog [name="date"]', "");
+  await submit("dialog form");
+  t.assert.strictEqual(followCard("Book the big room").date, null);
+  t.assert.strictEqual(
+    squashed(followRow("Book the big room").querySelector(".sri-follow-what")),
+    "Book the big room Ada Park",
+  );
+  await followPress("Book the big room", "follow-edit");
+  fill('dialog [name="date"]', "2027-01-04");
+  await submit("dialog form");
+  // Changing it did nothing yet; yes to it does, as it now stands: the
+  // to-do is whose the card says and due by its day.
   t.assert.deepStrictEqual(followMade(), [steps + 1, answers, plans]);
   await followPress("Book the big room", "follow-yes");
   t.assert.deepStrictEqual(
-    [step("Book the big room").ownerId, step("Book the big room").planId],
-    [named("Ada Park").id, id],
+    [
+      step("Book the big room").ownerId,
+      step("Book the big room").planId,
+      step("Book the big room").due,
+    ],
+    [named("Ada Park").id, id, "2027-01-04"],
   );
   t.assert.strictEqual(step("Book a room"), undefined);
   // Given to nobody in the dialog, a to-do is nobody's.
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "3 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 3 open");
 
   // No to the answer: nothing is added to the question, and the card says
   // who said no; it is put back, changed, and then said yes to.
@@ -9023,7 +9273,7 @@ test("a proposal is said yes or no to, changed first, or put back", async (t) =>
     ["rejected", "Ada Park"],
   );
   t.assert.notStrictEqual(followCard("Yes, it is.").decidedAt, "");
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "2 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 2 open");
   t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 2");
   t.assert.strictEqual(library().answers.length, answers);
   await followPress("Yes, it is.", "follow-back");
@@ -9037,7 +9287,7 @@ test("a proposal is said yes or no to, changed first, or put back", async (t) =>
     ],
     ["proposed", "", ""],
   );
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "3 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 3 open");
   await followPress("Yes, it is.", "follow-edit");
   t.assert.strictEqual(text(".sri-dialog-title"), "Edit: answer");
   t.assert.strictEqual($('dialog textarea[name="text"]').value, "Yes, it is.");
@@ -9066,7 +9316,8 @@ test("a proposal is said yes or no to, changed first, or put back", async (t) =>
       "Yes: seed 3 is special, at every width.",
       "From the meeting Seeds",
       "self",
-      "Source: drafted by Muse from the notes of the meeting, and accepted by Ada Park.",
+      // It says what the model read, as the draft does.
+      "Source: drafted by a model from notes typed in by hand, and accepted by Ada Park.",
       "2026-11-05",
     ],
   );
@@ -9202,7 +9453,7 @@ test("a proposal is said yes or no to, changed first, or put back", async (t) =>
       ["proposed", "post", ["Yes", "Edit", "No"]],
     ],
   );
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "1 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 1 open");
   t.assert.strictEqual($('[data-act="follow-all"]'), null);
   // What is done has nothing left to press that would do it again.
   t.assert.strictEqual(
@@ -9365,9 +9616,9 @@ test("Muse reads the approved notes of a meeting that was held, and none that ar
   );
   t.assert.strictEqual(
     text(".sri-follow-lede").trim(),
-    "Drafted by Muse from the approved notes of Features of tree tensor networks, asked by Ada Park, today. It is a model's reading of the notes: nothing below is done until someone says yes to it.",
+    "Drafted by a model from the approved notes of Features of tree tensor networks, asked for by Ada Park, today. It is a model's reading: nothing below is done until someone says yes to it.",
   );
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "2 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 2 open");
   t.assert.strictEqual($$(".sri-follow-card").length, 7);
   // A to-do that is nobody's says so.
   t.assert.strictEqual(
@@ -9380,7 +9631,7 @@ test("Muse reads the approved notes of a meeting that was held, and none that ar
   t.assert.strictEqual(choice().value, features.id);
 });
 
-test("all that is open is accepted at once, and a summary goes into the meeting's thread", async (t) => {
+test("all that is open is accepted at once; a summary is kept as the meeting's and, where the meeting has a thread, goes into it", async (t) => {
   const library = () => store.read();
   const project = () =>
     library().projects.find((one) => one.title.startsWith("Probe study"));
@@ -9388,6 +9639,12 @@ test("all that is open is accepted at once, and a summary goes into the meeting'
   const posts = () => zulipRan("zulipPost").length;
   const onlyPosts = (answer) => (script) =>
     ran(script).name === "zulipPost" ? answer : undefined;
+  // The summary as the meeting's record has it, in the store and in its
+  // box on the page.
+  const kept = () => [
+    followedPlan().summary,
+    $('.sri-plan-record [data-change="plan-summary"]').value,
+  ];
   t.after(() => {
     museSays = () => undefined;
     zulipSays = () => undefined;
@@ -9396,20 +9653,26 @@ test("all that is open is accepted at once, and a summary goes into the meeting'
   const [steps, answers, plans] = followMade();
   let posted = posts();
   t.assert.strictEqual(followedPlan().thread, "");
+  t.assert.deepStrictEqual(kept(), ["", ""]);
 
   // A to-do and a summary are open. The meeting was not posted as a thread
-  // yet, so there is nowhere for the summary to go: accepting all does the
-  // to-do, and says how many were done and why the other was not.
+  // yet: accepting all does the to-do and keeps the summary as the
+  // meeting's, in its record. Nothing is posted anywhere, and the card
+  // leads nowhere.
   t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 2");
   await click('[data-act="follow-all"]');
   await flush();
-  t.assert.strictEqual(text(".sri-status"), `1 proposal done. ${noThread}`);
+  t.assert.strictEqual(text(".sri-status"), "All 2 proposals done.");
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
   t.assert.deepStrictEqual(
+    ["Ask Sam about seed 3", "A shorter summary."].map((words) => [
+      followCard(words).state,
+      followCard(words).decidedBy,
+    ]),
     [
-      followCard("Ask Sam about seed 3").state,
-      followCard("A shorter summary.").state,
+      ["accepted", "Ada Park"],
+      ["accepted", "Ada Park"],
     ],
-    ["accepted", "proposed"],
   );
   t.assert.deepStrictEqual(
     project()
@@ -9418,48 +9681,79 @@ test("all that is open is accepted at once, and a summary goes into the meeting'
     [[null, id, false]],
   );
   t.assert.deepStrictEqual(followMade(), [steps + 1, answers, plans]);
+  t.assert.deepStrictEqual(kept(), [
+    "A shorter summary.",
+    "A shorter summary.",
+  ]);
+  t.assert.strictEqual(followCard("A shorter summary.").made, "");
   t.assert.strictEqual(posts(), posted);
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "1 open");
+  t.assert.deepStrictEqual(
+    [
+      ...followRow("A shorter summary.").querySelector(".sri-follow-actions")
+        .children,
+    ].map((one) => squashed(one)),
+    ["✓ Done by Ada Park"],
+  );
+  t.assert.strictEqual(
+    followRow("A shorter summary.").querySelector('[data-act="open-thread"]'),
+    null,
+  );
+  // With nothing left open, the head says that all of it is decided.
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Decided");
+  t.assert.strictEqual($(".sri-follow-state").dataset.state, "decided");
   t.assert.strictEqual($('[data-act="follow-all"]'), null);
 
-  // Yes to the summary alone says the same, and nothing is posted.
-  $(".sri-status").textContent = "";
-  await followPress("A shorter summary.", "follow-yes");
-  t.assert.strictEqual(text(".sri-status"), noThread);
-  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
-  t.assert.strictEqual(followCard("A shorter summary.").state, "proposed");
-  t.assert.strictEqual(posts(), posted);
-
-  // The meeting is posted as a thread in the project's channel.
+  // The meeting is posted as a thread in the project's channel, and Muse
+  // drafts another summary.
   zulipSays = onlyPosts({ok: true, id: 600});
   await click('[data-act="plan-post"]');
   await flush();
   const thread =
     "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study/topic/2026-11-05.20Seeds/near/";
   t.assert.strictEqual(followedPlan().thread, `${thread}600`);
+  museSays = () => ({
+    status: 200,
+    body: {
+      status: "done",
+      cards: [{kind: "post", text: "A summary for the thread."}],
+    },
+  });
+  await draftFrom("The same, said again.");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 1 open");
   posted = posts();
 
-  // Yes to the summary now posts it there first, as whoever is signed in
-  // to Zulip. Refused, or with no Zulip page open, the card stays open.
+  // Yes to a summary now posts a copy of it in the thread first, as whoever
+  // is signed in to Zulip. Refused, or with no Zulip page open, the card
+  // stays open and the meeting's summary is the one it had.
   zulipSays = onlyPosts({ok: false, error: "Not authorized for this channel"});
-  await followPress("A shorter summary.", "follow-yes");
+  await followPress("A summary for the thread.", "follow-yes");
   t.assert.strictEqual(
     text(".sri-status"),
     "Not posted. Not authorized for this channel",
   );
-  t.assert.strictEqual(followCard("A shorter summary.").state, "proposed");
+  t.assert.strictEqual(
+    followCard("A summary for the thread.").state,
+    "proposed",
+  );
   t.assert.strictEqual(posts(), posted + 1);
   zulipSays = () => undefined;
-  await followPress("A shorter summary.", "follow-yes");
+  await followPress("A summary for the thread.", "follow-yes");
   t.assert.strictEqual(
     text(".sri-status"),
     "Not posted. Open the organization in the Zulip tab and sign in there.",
   );
   t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
-  t.assert.strictEqual(followCard("A shorter summary.").state, "proposed");
+  t.assert.strictEqual(
+    followCard("A summary for the thread.").state,
+    "proposed",
+  );
   t.assert.deepStrictEqual(followShown().at(-1).at(-1), ["Yes", "Edit", "No"]);
+  t.assert.deepStrictEqual(kept(), [
+    "A shorter summary.",
+    "A shorter summary.",
+  ]);
   zulipSays = onlyPosts({ok: true, id: 601});
-  await followPress("A shorter summary.", "follow-yes");
+  await followPress("A summary for the thread.", "follow-yes");
   t.assert.strictEqual(posts(), posted + 3);
   // It is posted under the person's name, marked as what a model wrote
   // and this person read: Muse's words, folded away under that label.
@@ -9469,37 +9763,44 @@ test("all that is open is accepted at once, and a summary goes into the meeting'
       channel: 77,
       topic: "2026-11-05 Seeds",
       content:
-        "```spoiler \u{1F7E1} Muse, via Ada Park | A shorter summary.\nA shorter summary.\n```",
+        "```spoiler \u{1F7E1} Muse, via Ada Park | A summary for the thread.\nA summary for the thread.\n```",
     },
   ]);
   t.assert.strictEqual(
     zulipRan("zulipPost").at(-1)[1].content,
-    followPost("A shorter summary.", "Ada Park", true),
+    followPost("A summary for the thread.", "Ada Park", true),
   );
   t.assert.strictEqual(
     text(".sri-status"),
-    "Done: posted in the meeting's thread.",
+    "Done: kept as the meeting's summary.",
   );
   t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
-  // The card says where it was posted, and leads there.
-  const summary = followCard("A shorter summary.");
+  // It is the meeting's summary now, in place of the one before it.
+  t.assert.deepStrictEqual(kept(), [
+    "A summary for the thread.",
+    "A summary for the thread.",
+  ]);
+  // The card says where the copy was posted, and leads there.
+  const summary = followCard("A summary for the thread.");
   t.assert.deepStrictEqual(
     [summary.state, summary.decidedBy, summary.made],
     ["accepted", "Ada Park", `${thread}601`],
   );
-  const where = followRow("A shorter summary.").querySelector(
+  const where = followRow("A summary for the thread.").querySelector(
     '[data-act="open-thread"]',
   );
   t.assert.strictEqual(where.dataset.id, `${thread}601`);
   t.assert.strictEqual(
     squashed(
-      followRow("A shorter summary.").querySelector(".sri-follow-decided"),
+      followRow("A summary for the thread.").querySelector(
+        ".sri-follow-decided",
+      ),
     ),
     "✓ Done by Ada Park",
   );
   await click(where);
   t.assert.strictEqual(shownThreads.at(-1), `${thread}601`);
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "0 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Decided");
   t.assert.strictEqual($('[data-act="follow-all"]'), null);
   // The meeting's own thread is as it was.
   t.assert.strictEqual(followedPlan().thread, `${thread}600`);
@@ -9523,7 +9824,7 @@ test("all that is open is accepted at once, and a summary goes into the meeting'
     "Muse proposes 3 things. Nothing is changed until you say yes.",
   );
   t.assert.strictEqual(followedPlan().follow.from, "notes typed in by hand");
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "3 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 3 open");
   t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 3");
   posted = posts();
   zulipSays = onlyPosts({ok: true, id: 602});
@@ -9551,6 +9852,10 @@ test("all that is open is accepted at once, and a summary goes into the meeting'
     followCard("The plots are on their way.").made,
     `${thread}602`,
   );
+  t.assert.deepStrictEqual(kept(), [
+    "The plots are on their way.",
+    "The plots are on their way.",
+  ]);
   t.assert.ok(
     followedPlan().follow.cards.every(
       (card) => card.state === "accepted" && card.decidedBy === "Ada Park",
@@ -9570,7 +9875,7 @@ test("all that is open is accepted at once, and a summary goes into the meeting'
     ],
   );
   t.assert.deepStrictEqual(followMade(), [steps + 3, answers, plans]);
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "0 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Decided");
   t.assert.strictEqual($('[data-act="follow-all"]'), null);
   t.assert.strictEqual(
     $('.sri-follow-card:not([data-state="accepted"])'),
@@ -9634,7 +9939,7 @@ test("Muse is waited for while it drafts, and the draft is taken off the meeting
   t.assert.strictEqual(followedPlan().follow.cards.length, done + 1);
   t.assert.strictEqual(draft().disabled, false);
   t.assert.strictEqual(text(".sri-follow-busy"), "");
-  t.assert.strictEqual(text(".sri-follow .sri-count"), "1 open");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 1 open");
 
   // The draft is taken off the meeting: the page is as before one was
   // made, and what was said yes to stays done.
@@ -9646,8 +9951,16 @@ test("Muse is waited for while it drafts, and the draft is taken off the meeting
   t.assert.strictEqual(followedPlan().follow, null);
   t.assert.strictEqual($(".sri-follow-cards"), null);
   t.assert.strictEqual($(".sri-follow-again"), null);
-  t.assert.strictEqual($(".sri-follow .sri-count"), null);
-  t.assert.match(text(".sri-follow-lede"), /^ Muse can draft what follows/v);
+  t.assert.deepStrictEqual(
+    [text(".sri-follow .sri-count"), $(".sri-follow-state").dataset.state],
+    ["Waiting for the transcript", "waiting"],
+  );
+  t.assert.match(
+    text(".sri-follow-lede"),
+    /^ Waiting for proposals\. .* Muse can also draft from notes you choose here; /v,
+  );
+  // The summary that was said yes to is the meeting's still.
+  t.assert.strictEqual(followedPlan().summary, "The plots are on their way.");
   t.assert.strictEqual(
     $('.sri-follow [data-act="follow-draft"]').textContent.trim(),
     "Draft the follow-up",
@@ -9747,8 +10060,9 @@ test("a summary with nothing in it is not posted in the meeting's thread", async
     ran(script).name === "zulipPost" ? {ok: true, id: 650} : undefined;
   await click(`.sri-follow-card [data-act="follow-yes"][data-id="${empty}"]`);
   // Yes cannot be said to it, and so nothing went to Zulip under the
-  // person's name either.
+  // person's name either; the meeting's summary is the one it had.
   t.assert.strictEqual(followedPlan().follow.cards[0].state, "proposed");
+  t.assert.strictEqual(followedPlan().summary, "The plots are on their way.");
   t.assert.strictEqual(
     text(".sri-status"),
     "There is nothing in it to say yes to: give it words with Edit first.",
@@ -9757,16 +10071,15 @@ test("a summary with nothing in it is not posted in the meeting's thread", async
   t.assert.deepStrictEqual(zulipRan("zulipPost", 0).slice(posted), []);
 });
 
-test("accepting all says why one was not done, wherever it stands among them", async (t) => {
+test("accepting all says why one was not done, wherever it stands among them; with no thread a summary is kept and nothing is posted", async (t) => {
   t.after(() => {
     museSays = () => undefined;
+    zulipSays = () => undefined;
   });
-  // The meeting has no thread, and Muse proposes a summary for it before a
-  // to-do.
-  store.act({type: "plan-thread", id: followed.id, thread: ""});
-  await click('[data-workspace="zulip"]');
-  await click('[data-workspace="sri"]');
-  await flush();
+  const posts = () => zulipRan("zulipPost").length;
+  // The meeting has its thread, and Muse proposes a summary for it before
+  // a to-do.
+  t.assert.match(followedPlan().thread, /\/near\/600$/v);
   await openFollowed();
   museSays = () => ({
     status: 200,
@@ -9780,16 +10093,64 @@ test("accepting all says why one was not done, wherever it stands among them", a
   });
   await draftFrom("Notes of it.");
   t.assert.strictEqual(text('[data-act="follow-all"]').trim(), "Accept all 2");
-  const posted = zulipRan("zulipPost").length;
+  // Zulip does not take the copy for the thread.
+  zulipSays = (script) =>
+    ran(script).name === "zulipPost"
+      ? {ok: false, error: "Not authorized for this channel"}
+      : undefined;
+  let posted = posts();
   await click('[data-act="follow-all"]');
   await flush();
-  // The to-do is done and the summary is not, as when it came last.
+  // The to-do is done and the summary is not, as when it came last: its
+  // copy was not posted, and it is not the meeting's summary either.
   t.assert.deepStrictEqual(
     [followCard("Said first.").state, followCard("Done after it").state],
     ["proposed", "accepted"],
   );
-  t.assert.strictEqual(zulipRan("zulipPost").length, posted);
-  t.assert.strictEqual(text(".sri-status"), `1 proposal done. ${noThread}`);
+  t.assert.strictEqual(posts(), posted + 1);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "1 proposal done. Not posted. Not authorized for this channel",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual(followedPlan().summary, "The plots are on their way.");
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 1 open");
+
+  // The meeting has no thread any more. Said yes to now, the summary is
+  // kept as the meeting's, which the page says; nothing is asked of Zulip,
+  // which would take it, and the card leads nowhere.
+  store.act({type: "plan-thread", id: followed.id, thread: ""});
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  await openFollowed();
+  zulipSays = (script) =>
+    ran(script).name === "zulipPost" ? {ok: true, id: 651} : undefined;
+  posted = posts();
+  await followPress("Said first.", "follow-yes");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Done: kept as the meeting's summary.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  const first = followCard("Said first.");
+  t.assert.deepStrictEqual(
+    [first.state, first.decidedBy, first.made],
+    ["accepted", "Ada Park", ""],
+  );
+  t.assert.deepStrictEqual(
+    [
+      followedPlan().summary,
+      $('.sri-plan-record [data-change="plan-summary"]').value,
+    ],
+    ["Said first.", "Said first."],
+  );
+  t.assert.strictEqual(posts(), posted);
+  t.assert.strictEqual(
+    followRow("Said first.").querySelector('[data-act="open-thread"]'),
+    null,
+  );
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Decided");
 });
 
 // ------------------------------------ types, parts, commitments and series
@@ -11362,6 +11723,2169 @@ test("a series is every two weeks, or every so many, and the page says what was 
   ]);
   t.assert.match(typed.said, /^3 meetings planned, one every week: /v);
   t.assert.doesNotMatch(typed.said, /kick-off/v);
+});
+
+// ------------ memos, charters, the record, and what the owner's app does
+
+// What the page does by itself once a minute for the meetings that are the
+// signed-in person's (reminding of a memo, saying in a thread that a draft
+// is there) is private to it, and run by an interval that no test waits
+// for. Here it is run by hand, on the workspace the page was mounted with,
+// which is caught as the page is looked at.
+let mounted;
+const caught = (workspace) => {
+  mounted = workspace;
+};
+
+const byItself = async (what) => {
+  if (mounted === undefined) {
+    const {load} = SriWorkspace.prototype;
+    SriWorkspace.prototype.load = async function () {
+      caught(this);
+      return load.call(this);
+    };
+
+    await lookAgain();
+    SriWorkspace.prototype.load = load;
+  }
+
+  await mounted[what]();
+  await flush();
+};
+
+// The project of the tests below, which has a channel in Zulip, and the
+// meetings of its series in their order: a kick-off some days ago, a
+// checkpoint tomorrow, one a week after that, and a round-off.
+const memoChannel =
+  "https://alignment-theory.zulipchat.com/#narrow/channel/88-memo-study";
+let memoIds = [];
+const memoProject = () =>
+  store.read().projects.find((one) => one.title === "Memo study");
+const memoPlan = (at) =>
+  store.read().plans.find((one) => one.id === memoIds[at]);
+const memoStep = (words) =>
+  memoProject().tasks.find((step) => step.text === words);
+const known = (name) => store.read().people.find((one) => one.name === name);
+// The page of a meeting, opened from the Meetings page: one of the series,
+// or any by its id.
+const openPlan = async (id) => {
+  await click('.sri-nav-item[data-go="meetings"]');
+  await click(`[data-act="show-plan"][data-id="${id}"]`);
+  await flush();
+};
+
+const openMemo = async (at) => openPlan(memoIds[at]);
+// A day and a time so many hours from now, as a meeting is given them: said
+// in UTC, to the minute.
+const hoursFromNow = (hours) => {
+  const when = new Date(Date.now() + hours * 3_600_000).toISOString();
+  return {date: when.slice(0, 10), time: when.slice(11, 16), zone: "UTC"};
+};
+
+// When a meeting starts, and a moment as the page says one in few words:
+// "Tue, Jan 5, 03:30 PM".
+const startOf = (plan) => zonedMoment(plan.date, plan.time, plan.zone);
+const momentShown = (moment) =>
+  moment.toLocaleString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+// A day in full, as "2027-01-12" is written: "Tue, Jan 12, 2027".
+const dayInFull = (day) => fullDay(...day.split("-").map(Number));
+// A box of the page that was typed into and left.
+const typedInto = async (box, value) => {
+  box.value = value;
+  box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+};
+
+// What a list of names and what goes under each says, pair by pair.
+const pairsOf = (list) =>
+  [...list.querySelectorAll("dt")].map((term) => [
+    squashed(term),
+    squashed(term.nextElementSibling),
+  ]);
+// What the memo's section says about the memo, under its head.
+const memoAbout =
+  "Three to five lines in all, a day before the meeting. It is read before the meeting, and its blockers stand in the agenda.";
+
+test("a checkpoint has a weekly memo, typed where it stands: its blockers stand in the agenda, and it is the first thing to read beforehand", async (t) => {
+  const library = () => store.read();
+  // Nothing was written on a meeting's page yet, so the artifacts list no
+  // such thing.
+  await click('.sri-nav-item[data-go="papers"]');
+  t.assert.strictEqual($(".sri-written"), null);
+
+  // A project with a channel and four people, one of them with no Zulip
+  // account, and a series of four meetings in it, a week apart: all of
+  // them the meetings of whoever planned the first.
+  store.act({
+    type: "create-project",
+    title: "Memo study",
+    description: "",
+    channel: memoChannel,
+  });
+  for (const name of ["Noor Haddad", "Lena Brandt", "Sam Visitor"]) {
+    store.act({type: "add-member", id: memoProject().id, name});
+  }
+
+  const {id: first} = store
+    .act({
+      type: "plan-meeting",
+      projectId: memoProject().id,
+      questionId: null,
+      title: "Memo sync",
+    })
+    .plans.at(-1);
+  store.act({
+    type: "save-plan",
+    id: first,
+    title: "Memo sync",
+    date: toDay(addDays(new Date(), -6)),
+    time: "15:30",
+    minutes: 45,
+    zone: "UTC",
+  });
+  store.act({type: "plan-repeat", id: first, weeks: 1, count: 4});
+  memoIds = seriesOf(
+    library(),
+    library().plans.find((one) => one.id === first),
+  ).map((one) => one.id);
+  await lookAgain();
+  t.assert.deepStrictEqual(
+    memoIds.map((_, at) => [memoPlan(at).type, memoPlan(at).ownerId]),
+    [
+      ["kickoff", library().me],
+      ["checkpoint", library().me],
+      ["checkpoint", library().me],
+      ["roundoff", library().me],
+    ],
+  );
+
+  // The second checkpoint, more than a week from now. Its memo stands above
+  // its agenda: none yet, when it is due (a day before the meeting), and
+  // who is reminded by whose app if there is none by then.
+  const plan = () => memoPlan(2);
+  await openMemo(2);
+  const due = new Date(startOf(plan()).getTime() - 24 * 3_600_000);
+  const none = `None yet · due ${momentShown(due)}`;
+  t.assert.strictEqual(text(".sri-plan-type"), "Checkpoint");
+  t.assert.match(text(".sri-lede"), / · Memo study · Ada Park's meeting ?$/v);
+  t.assert.strictEqual(
+    $("section.sri-plan-memo").nextElementSibling,
+    $("section.sri-plan-agenda"),
+  );
+  t.assert.strictEqual(text(".sri-plan-memo .sri-heading"), "Weekly memo");
+  t.assert.strictEqual(text(".sri-plan-memo .sri-count"), none);
+  const note = () => squashed($(".sri-memo-note"));
+  t.assert.strictEqual(
+    note(),
+    `${memoAbout} If there is none by then, the app of Ada Park, whose meeting this is, sends each person of the project a direct message in Zulip, as soon as it is open.`,
+  );
+  // Its four parts are boxes to type into.
+  const boxes = () => $$('.sri-plan-memo [data-change="plan-memo"]');
+  const box = (field) =>
+    $(`.sri-plan-memo [data-change="plan-memo"][data-field="${field}"]`);
+  t.assert.deepStrictEqual(
+    boxes().map((one) => [
+      one.tagName,
+      one.dataset.field,
+      squashed(one.closest("label")),
+      one.value,
+      one.maxLength,
+    ]),
+    [
+      ["TEXTAREA", "state", "Current state", "", 2000],
+      ["TEXTAREA", "changed", "What changed", "", 2000],
+      ["TEXTAREA", "blockers", "Blockers", "", 2000],
+      ["TEXTAREA", "next", "Next week's commitment", "", 2000],
+    ],
+  );
+  const clear = () => $('.sri-plan-memo [data-act="memo-clear"]');
+  const blockers = () => $(`${partOf("blockers")} .sri-memo-blockers`);
+  const toRead = () => text(".sri-plan-reading .sri-count");
+  t.assert.deepStrictEqual(
+    [clear(), blockers(), $(".sri-memo-read"), toRead()],
+    [null, null, null, "0"],
+  );
+
+  // A box left with nothing in it writes no memo.
+  const before = JSON.stringify(library());
+  await typedInto(box("state"), "  \n ");
+  t.assert.strictEqual(JSON.stringify(library()), before);
+  box("state").value = "";
+
+  // Its first words make the memo, written by whoever is signed in, which
+  // the page says; nobody is to be reminded of it any more.
+  const began = Date.now();
+  await typedInto(box("blockers"), "Width 64 fails on seed 3.");
+  const {at, ...written} = plan().memo;
+  t.assert.deepStrictEqual(written, {
+    state: "",
+    changed: "",
+    blockers: "Width 64 fails on seed 3.",
+    next: "",
+    by: "Ada Park",
+  });
+  t.assert.ok(Date.parse(at) >= began - 1000);
+  t.assert.strictEqual(
+    text(".sri-plan-memo .sri-count"),
+    "Written by Ada Park, today",
+  );
+  t.assert.strictEqual(note(), memoAbout);
+  t.assert.deepStrictEqual(
+    boxes().map((one) => one.value),
+    ["", "", "Width 64 fails on seed 3.", ""],
+  );
+  t.assert.deepStrictEqual(
+    [squashed(clear()), clear().dataset.id, clear().dataset.confirm],
+    ["Take the memo away", plan().id, "Really take away?"],
+  );
+  // Its blockers stand in the part of the agenda that is about blockers,
+  // under what that part says of itself.
+  t.assert.strictEqual(
+    squashed(blockers()),
+    "From the memo of Ada Park: Width 64 fails on seed 3.",
+  );
+  t.assert.strictEqual(
+    squashed($(`${partOf("blockers")} .sri-block-body .sri-row-meta`)),
+    "The two or three that matter most this week.",
+  );
+  // And it is the first thing to read before the meeting, counted there:
+  // the parts of it that say something, each under its name.
+  t.assert.strictEqual(toRead(), "1");
+  t.assert.strictEqual(
+    $(".sri-plan-reading .sri-section-head").nextElementSibling,
+    $(".sri-memo-read"),
+  );
+  t.assert.strictEqual(
+    squashed($(".sri-memo-read .sri-row-meta")),
+    "The weekly memo, by Ada Park, today",
+  );
+  t.assert.deepStrictEqual(pairsOf($(".sri-memo-read dl")), [
+    ["Blockers", "Width 64 fails on seed 3."],
+  ]);
+
+  // More of it is typed into the other boxes, each kept as its box is left
+  // without the page being drawn afresh under the typing.
+  const state = box("state");
+  await typedInto(state, "The sweep ran at three widths.");
+  await typedInto(box("next"), "Rerun width 64 with five seeds.");
+  t.assert.strictEqual(state.isConnected, true);
+  t.assert.strictEqual(text(".sri-status"), "Saved.");
+  t.assert.deepStrictEqual(
+    [plan().memo.state, plan().memo.changed, plan().memo.blockers],
+    ["The sweep ran at three widths.", "", "Width 64 fails on seed 3."],
+  );
+  t.assert.deepStrictEqual(
+    [plan().memo.next, plan().memo.by],
+    ["Rerun width 64 with five seeds.", "Ada Park"],
+  );
+  // At the next look all of it is there to be read, in the order of its
+  // parts, and in its boxes.
+  await lookAgain();
+  t.assert.deepStrictEqual(pairsOf($(".sri-memo-read dl")), [
+    ["Current state", "The sweep ran at three widths."],
+    ["Blockers", "Width 64 fails on seed 3."],
+    ["Next week's commitment", "Rerun width 64 with five seeds."],
+  ]);
+  t.assert.deepStrictEqual(
+    boxes().map((one) => one.value),
+    [
+      "The sweep ran at three widths.",
+      "",
+      "Width 64 fails on seed 3.",
+      "Rerun width 64 with five seeds.",
+    ],
+  );
+
+  // Emptied box by box, the memo goes with the last of its words: there is
+  // none again, nothing of it in the agenda and nothing of it to read.
+  await typedInto(box("state"), "");
+  await typedInto(box("next"), "");
+  t.assert.strictEqual(plan().memo.blockers, "Width 64 fails on seed 3.");
+  await typedInto(box("blockers"), "");
+  t.assert.strictEqual(plan().memo, null);
+  t.assert.strictEqual(text(".sri-plan-memo .sri-count"), none);
+  t.assert.deepStrictEqual(
+    [clear(), blockers(), $(".sri-memo-read"), toRead()],
+    [null, null, null, "0"],
+  );
+
+  // Written again, it is taken away with its button, on a second click.
+  await typedInto(box("changed"), "Seed 3 was rerun.");
+  t.assert.strictEqual(plan().memo.changed, "Seed 3 was rerun.");
+  await click(clear());
+  t.assert.strictEqual(squashed(clear()), "Really take away?");
+  t.assert.strictEqual(plan().memo.changed, "Seed 3 was rerun.");
+  await click(clear());
+  t.assert.strictEqual(plan().memo, null);
+  t.assert.strictEqual(text(".sri-status"), "The memo is taken away.");
+  t.assert.deepStrictEqual(
+    boxes().map((one) => one.value),
+    ["", "", "", ""],
+  );
+  t.assert.strictEqual(clear(), null);
+
+  // A checkpoint that is nobody's has nobody whose app would remind anyone,
+  // which it says, with where that is changed.
+  store.act({type: "plan-owner", id: plan().id, ownerId: null});
+  await lookAgain();
+  t.assert.strictEqual(text(".sri-plan-owner"), "nobody's meeting yet");
+  t.assert.strictEqual(
+    note(),
+    `${memoAbout} This meeting has nobody whose it is, so nobody is reminded: choose someone under Add members.`,
+  );
+  store.act({type: "plan-owner", id: plan().id, ownerId: library().me});
+  // One with no day and no time has no moment its memo is due at.
+  const loose = store
+    .act({
+      type: "plan-meeting",
+      projectId: memoProject().id,
+      questionId: null,
+      title: "Loose check",
+      planType: "checkpoint",
+    })
+    .plans.at(-1);
+  await lookAgain();
+  await openPlan(loose.id);
+  t.assert.strictEqual(text(".sri-title"), "Loose check");
+  t.assert.strictEqual(text(".sri-plan-memo .sri-count"), "None yet");
+  t.assert.strictEqual(
+    note(),
+    `${memoAbout} Give the meeting a day and a time, and its people are reminded a day before it if there is no memo.`,
+  );
+  store.act({type: "delete-plan", id: loose.id});
+  await lookAgain();
+
+  // Only a checkpoint has a memo: a kick-off and a round-off have none.
+  for (const which of [0, 3]) {
+    // eslint-disable-next-line no-await-in-loop
+    await openMemo(which);
+    t.assert.strictEqual($(".sri-plan-memo"), null, memoPlan(which).type);
+    t.assert.strictEqual($(".sri-memo-read"), null, memoPlan(which).type);
+  }
+});
+
+test("the app of whoever a checkpoint is reminds the project's other people of its memo, once, in the day before the meeting", async (t) => {
+  const library = () => store.read();
+  t.after(() => {
+    zulipSays = () => undefined;
+  });
+
+  // What is run in the Zulip page to remind someone: a direct message to
+  // that person, under Zulip's own request token.
+  const sent = [];
+  const fetched = t.mock.method(
+    globalThis,
+    "fetch",
+    async (address, options) => {
+      sent.push([address, options.method, options.headers, [...options.body]]);
+      return {ok: true, status: 200, json: async () => ({id: 901})};
+    },
+  );
+  const token = document.createElement("input");
+  token.name = "csrfmiddlewaretoken";
+  token.value = "tok";
+  document.body.append(token);
+  const message = {to: 12, content: "Hello"};
+  t.assert.deepStrictEqual(await zulipDirect(message), {ok: true, id: 901});
+  t.assert.deepStrictEqual(sent, [
+    [
+      "/json/messages",
+      "POST",
+      {"X-CSRFToken": "tok"},
+      [
+        ["type", "direct"],
+        ["to", "[12]"],
+        ["content", "Hello"],
+      ],
+    ],
+  ]);
+  fetched.mock.mockImplementation(async () => ({
+    ok: false,
+    status: 400,
+    json: async () => ({msg: "Invalid user"}),
+  }));
+  t.assert.deepStrictEqual(await zulipDirect(message), {
+    ok: false,
+    error: "Invalid user",
+  });
+  fetched.mock.mockImplementation(async () => ({
+    ok: false,
+    status: 502,
+    async json() {
+      throw new Error("Not JSON");
+    },
+  }));
+  t.assert.deepStrictEqual(await zulipDirect(message), {
+    ok: false,
+    error: "Zulip refused it (502).",
+  });
+  token.remove();
+  t.assert.match((await zulipDirect(message)).error, /Nobody is signed in/v);
+  fetched.mock.restore();
+
+  // The first checkpoint of the series is Ada's, who is signed in. Of the
+  // project's four people one is her and one has no Zulip account.
+  const id = memoIds[1];
+  const plan = () => memoPlan(1);
+  const [ada, noor] = [known("Ada Park"), known("Noor Haddad")];
+  t.assert.deepStrictEqual(
+    [library().me, plan().ownerId, plan().type, plan().memo, plan().reminded],
+    [ada.id, ada.id, "checkpoint", null, ""],
+  );
+  t.assert.deepStrictEqual(
+    memoProject().members.map((one) => {
+      const person = library().people.find((each) => each.id === one.personId);
+      return [person.name, person.zulipId];
+    }),
+    [
+      ["Ada Park", 11],
+      ["Noor Haddad", 12],
+      ["Lena Brandt", 13],
+      ["Sam Visitor", null],
+    ],
+  );
+  // Zulip, stood in for: what it answers to a direct message.
+  let answers = () => ({ok: true, id: 950});
+  zulipSays = (script) =>
+    ran(script).name === "zulipDirect"
+      ? answers(ran(script).argument)
+      : undefined;
+  const from = zulipAsked.length;
+  const reminders = () => zulipRan("zulipDirect", from);
+  // The checkpoint starts so many hours from now, and whatever else is so
+  // of it; a minute passes on the page, and whoever was written to then.
+  const minute = async (hours, changes = []) => {
+    store.act({
+      type: "save-plan",
+      id,
+      title: "Memo sync",
+      minutes: 45,
+      ...hoursFromNow(hours),
+    });
+    for (const one of changes) {
+      store.act(one);
+    }
+
+    await lookAgain();
+    const before = reminders().length;
+    await byItself("remindMemos");
+    return reminders().slice(before);
+  };
+
+  // More than a day before the meeting the memo is not due: nobody is
+  // reminded yet.
+  t.assert.deepStrictEqual(await minute(30), []);
+  // Once the meeting has begun it is too late for one: nobody is reminded
+  // any more, and its page says when the memo was due.
+  t.assert.deepStrictEqual(await minute(-1), []);
+  await openMemo(1);
+  t.assert.strictEqual(
+    text(".sri-plan-memo .sri-count"),
+    `None yet · was due ${momentShown(
+      new Date(startOf(plan()).getTime() - 24 * 3_600_000),
+    )}`,
+  );
+  // In the day before it, nobody is reminded of a memo that is there.
+  t.assert.deepStrictEqual(
+    await minute(3, [
+      {
+        type: "plan-memo",
+        id,
+        memo: {state: "On track.", changed: "", blockers: "", next: ""},
+        by: "Noor Haddad",
+      },
+    ]),
+    [],
+  );
+  // Nor of that of a meeting that was held.
+  t.assert.deepStrictEqual(
+    await minute(3, [
+      {type: "plan-memo", id, memo: null},
+      {type: "plan-held", id, held: true},
+    ]),
+    [],
+  );
+  // Nor by the app of someone whose meeting it is not: it is the owner's
+  // that reminds, and nobody's where the meeting is nobody's.
+  t.assert.deepStrictEqual(
+    await minute(3, [
+      {type: "plan-held", id, held: false},
+      {type: "plan-owner", id, ownerId: noor.id},
+    ]),
+    [],
+  );
+  t.assert.deepStrictEqual(
+    await minute(3, [{type: "plan-owner", id, ownerId: null}]),
+    [],
+  );
+  t.assert.deepStrictEqual(reminders(), []);
+  t.assert.strictEqual(plan().reminded, "");
+
+  // Ada's again, with no memo, in the day before it, but with no Zulip page
+  // to send from: the first of them is tried, and nothing is noted as done.
+  answers = () => undefined;
+  t.assert.deepStrictEqual(
+    (await minute(3, [{type: "plan-owner", id, ownerId: ada.id}])).map(
+      ([origin, asked]) => [origin, asked.to],
+    ),
+    [[undefined, 12]],
+  );
+  t.assert.strictEqual(plan().reminded, "");
+  // Nor where Zulip takes the message for nobody.
+  answers = () => ({ok: false, error: "Not allowed"});
+  t.assert.deepStrictEqual(
+    (await minute(3)).map(([, asked]) => asked.to),
+    [12, 13],
+  );
+  t.assert.strictEqual(plan().reminded, "");
+
+  // So it is tried again a minute later. With Zulip there, each of the
+  // project's people but Ada herself gets a direct message from her, as
+  // far as they have a Zulip account: it names the project, the meeting,
+  // its day and time, what a memo is made of, where it is written and who
+  // sent it.
+  answers = () => ({ok: true, id: 950});
+  const began = Date.now();
+  const told = await minute(3);
+  const content = [
+    `The weekly memo for **Memo study** is due: its checkpoint **Memo sync** is on ${plan().date} at ${plan().time} (${zonePlace("UTC")} time), and nobody has written the memo yet.`,
+    "It is three to five lines in all: current state, what changed, blockers, next week's commitment.",
+    "Write it in Central command, on that meeting's page (Meetings, then Memo sync). This reminder is sent by the app for Ada Park, whose meeting it is.",
+  ].join("\n");
+  t.assert.deepStrictEqual(told, [
+    [undefined, {to: 12, content}],
+    [undefined, {to: 13, content}],
+  ]);
+  // That they were reminded is noted on the meeting, and said.
+  const {reminded} = plan();
+  t.assert.ok(Date.parse(reminded) >= began - 1000);
+  t.assert.strictEqual(reminded, new Date(Date.parse(reminded)).toISOString());
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "2 people of Memo study reminded of the memo for Memo sync.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  await openMemo(1);
+  t.assert.strictEqual(
+    squashed($(".sri-memo-note")),
+    `${memoAbout} The project's people were reminded today.`,
+  );
+
+  // Once: a minute later, and whenever the page is looked at after that,
+  // nobody is written to again.
+  t.assert.deepStrictEqual(await minute(3), []);
+  t.assert.deepStrictEqual(await minute(2), []);
+  t.assert.strictEqual(reminders().length, 5);
+  t.assert.strictEqual(plan().reminded, reminded);
+});
+
+test("a kick-off has the sprint's charter: started from what was noted at it, changed where it stands, approved, and what the round-off is held against", async (t) => {
+  const plan = () => memoPlan(0);
+  const lastDay = memoPlan(3).date;
+  await openMemo(0);
+
+  // After its agenda a kick-off has the charter of the sprint it opens:
+  // none yet, what one is, and the way to start it.
+  t.assert.strictEqual(text(".sri-plan-type"), "Kick-off");
+  t.assert.strictEqual(
+    $("section.sri-plan-agenda").nextElementSibling,
+    $("section.sri-plan-charter"),
+  );
+  t.assert.strictEqual(
+    text(".sri-plan-charter .sri-heading"),
+    "Sprint charter",
+  );
+  const count = () => text(".sri-plan-charter .sri-count");
+  t.assert.strictEqual(count(), "None yet");
+  t.assert.match(
+    text(".sri-plan-charter"),
+    /What the sprint studies, its hypothesis for the month, what counts as success, what is delivered in four weeks, by what the decision is taken, and the day of the decision meeting\. It is written after the kick-off, and the round-off is held against it\./v,
+  );
+  const start = () => $('.sri-plan-charter [data-act="charter-start"]');
+  t.assert.deepStrictEqual(
+    [squashed(start()), start().dataset.id],
+    ["Start it from this meeting's notes", plan().id],
+  );
+  const boxes = () => $$('.sri-plan-charter [data-change="plan-charter"]');
+  const box = (field) =>
+    $(`.sri-plan-charter [data-change="plan-charter"][data-field="${field}"]`);
+  const day = () => $('.sri-plan-charter [data-change="plan-charter-day"]');
+  const approve = () => $('.sri-plan-charter [data-act="charter-approve"]');
+  const clear = () => $('.sri-plan-charter [data-act="charter-clear"]');
+  t.assert.deepStrictEqual(
+    [boxes(), day(), approve(), clear()],
+    [[], null, null, null],
+  );
+
+  // Something is noted under four of the kick-off's parts.
+  for (const [title, words] of [
+    ["Object of study", "Probes at three widths."],
+    ["Main hypothesis for the month", "They fail at width 64.\n"],
+    ["Success criteria", "A plot for each width."],
+    ["Decision criteria", "Continue if two of three hold."],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await typedInto(partNamed(title).querySelector(".sri-part-notes"), words);
+  }
+
+  // Started, the charter says what was noted under each, and nothing where
+  // nothing was; the decision is taken on the day of the last meeting of
+  // the series, until another day is said. Nobody approved it yet.
+  const began = Date.now();
+  await click(start());
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "The charter is started from what was noted here. Change it where it stands, then approve it.",
+  );
+  const {at, ...charter} = plan().charter;
+  t.assert.deepStrictEqual(charter, {
+    object: "Probes at three widths.",
+    hypothesis: "They fail at width 64.",
+    success: "A plot for each width.",
+    deliverables: "",
+    criteria: "Continue if two of three hold.",
+    decisionDay: lastDay,
+    by: "Ada Park",
+    approvedBy: "",
+    approvedAt: "",
+  });
+  t.assert.ok(Date.parse(at) >= began - 1000);
+  // Its parts are boxes to type into, and its day one to choose.
+  t.assert.deepStrictEqual(
+    boxes().map((one) => [
+      one.tagName,
+      one.dataset.field,
+      squashed(one.closest("label")),
+      one.value,
+      one.maxLength,
+    ]),
+    [
+      [
+        "TEXTAREA",
+        "object",
+        "Object of study",
+        "Probes at three widths.",
+        3000,
+      ],
+      [
+        "TEXTAREA",
+        "hypothesis",
+        "Hypothesis for the month",
+        "They fail at width 64.",
+        3000,
+      ],
+      [
+        "TEXTAREA",
+        "success",
+        "Success criteria",
+        "A plot for each width.",
+        3000,
+      ],
+      ["TEXTAREA", "deliverables", "4-week deliverables", "", 3000],
+      [
+        "TEXTAREA",
+        "criteria",
+        "Decision criteria",
+        "Continue if two of three hold.",
+        3000,
+      ],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    [day().type, day().value, squashed(day().closest("label"))],
+    ["date", lastDay, "Day of the decision meeting"],
+  );
+  t.assert.strictEqual(count(), "Not approved yet");
+  t.assert.deepStrictEqual(
+    [squashed(approve()), approve().dataset.id],
+    ["Approve", plan().id],
+  );
+  t.assert.deepStrictEqual(
+    [squashed(clear()), clear().dataset.id, clear().dataset.confirm],
+    ["Take the charter away", plan().id, "Really take away?"],
+  );
+  t.assert.strictEqual(start(), null);
+
+  // It is changed where it stands, each box kept as it is left without the
+  // page being drawn afresh; who started it, and when, stays.
+  const deliverables = box("deliverables");
+  await typedInto(deliverables, "A short report.");
+  t.assert.strictEqual(deliverables.isConnected, true);
+  t.assert.strictEqual(text(".sri-status"), "Saved.");
+  await typedInto(day(), "2027-03-01");
+  t.assert.deepStrictEqual(plan().charter, {
+    ...charter,
+    deliverables: "A short report.",
+    decisionDay: "2027-03-01",
+    at,
+  });
+
+  // Approved, it says by whom, and that a change undoes that.
+  const before = Date.now();
+  await click(approve());
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "The sprint's charter is approved.",
+  );
+  t.assert.strictEqual(plan().charter.approvedBy, "Ada Park");
+  t.assert.ok(Date.parse(plan().charter.approvedAt) >= before - 1000);
+  t.assert.strictEqual(count(), "Approved by Ada Park, today");
+  t.assert.strictEqual(approve(), null);
+  t.assert.match(
+    text(".sri-plan-charter"),
+    /If it is changed, it is to be approved again\./v,
+  );
+  t.assert.deepStrictEqual(
+    [...boxes().map((one) => one.value), day().value],
+    [
+      "Probes at three widths.",
+      "They fail at width 64.",
+      "A plot for each width.",
+      "A short report.",
+      "Continue if two of three hold.",
+      "2027-03-01",
+    ],
+  );
+
+  // The round-off of the series is held against it: it stands above the
+  // parts of the round-off's agenda, as it is read, with who approved it
+  // and the way to the kick-off. The round-off has no charter of its own.
+  await openMemo(3);
+  t.assert.strictEqual(text(".sri-plan-type"), "Round-off");
+  const shown = () => $(".sri-plan-agenda .sri-charter-shown");
+  t.assert.strictEqual(
+    $(".sri-plan-agenda .sri-section-head").nextElementSibling,
+    shown(),
+  );
+  t.assert.strictEqual(
+    squashed(shown().querySelector(".sri-row-meta")),
+    "The sprint's charter, approved by Ada Park. On the kick-off",
+  );
+  t.assert.deepStrictEqual(pairsOf(shown().querySelector("dl")), [
+    ["Object of study", "Probes at three widths."],
+    ["Hypothesis for the month", "They fail at width 64."],
+    ["Success criteria", "A plot for each width."],
+    ["4-week deliverables", "A short report."],
+    ["Decision criteria", "Continue if two of three hold."],
+    ["Decision meeting", fullDay(2027, 3, 1)],
+  ]);
+  t.assert.strictEqual($(".sri-plan-charter"), null);
+  const back = shown().querySelector('[data-act="show-plan"]');
+  t.assert.strictEqual(back.dataset.id, plan().id);
+  // A checkpoint neither has the charter nor shows it.
+  await openMemo(2);
+  t.assert.deepStrictEqual([$(".sri-plan-charter"), shown()], [null, null]);
+  await openMemo(3);
+  await click(shown().querySelector('[data-act="show-plan"]'));
+  t.assert.strictEqual(text(".sri-plan-type"), "Kick-off");
+
+  // Changed after it was approved, it is to be approved again, which the
+  // kick-off and the round-off say.
+  await typedInto(box("hypothesis"), "They fail at width 64, on every seed.");
+  t.assert.deepStrictEqual(
+    [
+      plan().charter.hypothesis,
+      plan().charter.approvedBy,
+      plan().charter.approvedAt,
+    ],
+    ["They fail at width 64, on every seed.", "", ""],
+  );
+  t.assert.strictEqual(count(), "Not approved yet");
+  t.assert.strictEqual(squashed(approve()), "Approve");
+  t.assert.strictEqual(
+    box("hypothesis").value,
+    "They fail at width 64, on every seed.",
+  );
+  await openMemo(3);
+  t.assert.strictEqual(
+    squashed(shown().querySelector(".sri-row-meta")),
+    "The sprint's charter, not approved yet. On the kick-off",
+  );
+  await openMemo(0);
+  await click(approve());
+  t.assert.strictEqual(plan().charter.approvedBy, "Ada Park");
+  t.assert.strictEqual(count(), "Approved by Ada Park, today");
+
+  // Taken away, on a second click, there is none again: nothing for the
+  // round-off to be held against, and it can be started anew.
+  await click(clear());
+  t.assert.strictEqual(squashed(clear()), "Really take away?");
+  t.assert.notStrictEqual(plan().charter, null);
+  await click(clear());
+  t.assert.strictEqual(plan().charter, null);
+  t.assert.strictEqual(text(".sri-status"), "The charter is taken away.");
+  t.assert.strictEqual(count(), "None yet");
+  t.assert.strictEqual(squashed(start()), "Start it from this meeting's notes");
+  t.assert.deepStrictEqual(boxes(), []);
+  await openMemo(3);
+  t.assert.strictEqual(shown(), null);
+});
+
+test("a meeting that was held has a record: what it came to in a few lines, and the decisions it took", async (t) => {
+  const plan = () => memoPlan(0);
+  await openMemo(0);
+  // Planned, with nothing on record, it has no place for one.
+  t.assert.deepStrictEqual(
+    [plan().held, plan().summary, plan().decisions, $(".sri-plan-record")],
+    [false, "", [], null],
+  );
+
+  // Held, its record stands after its agenda (and, at a kick-off, the
+  // charter) and before what follows from it.
+  await click('[data-act="plan-held"]');
+  await flush();
+  t.assert.strictEqual(
+    $("section.sri-plan-charter").nextElementSibling,
+    $("section.sri-plan-record"),
+  );
+  t.assert.strictEqual(
+    $("section.sri-plan-record").nextElementSibling,
+    $("section.sri-follow"),
+  );
+  t.assert.strictEqual(text(".sri-plan-record .sri-heading"), "Record");
+  const count = () => text(".sri-plan-record .sri-count");
+  t.assert.strictEqual(count(), "0 decisions");
+  const summary = () =>
+    $('.sri-plan-record textarea[data-change="plan-summary"]');
+  t.assert.deepStrictEqual(
+    [
+      summary().value,
+      summary().placeholder,
+      squashed(summary().closest("label")),
+      summary().maxLength,
+    ],
+    ["", "What the meeting came to, in a few lines.", "Summary", 5000],
+  );
+  t.assert.strictEqual($(".sri-plan-record .sri-decisions"), null);
+
+  // Its summary is typed where it stands, and kept when the box is left.
+  const words = "We study probes at three widths.\nNoor reruns width 64.";
+  const typed = summary();
+  await typedInto(typed, words);
+  t.assert.strictEqual(plan().summary, words);
+  t.assert.strictEqual(typed.isConnected, true);
+  t.assert.strictEqual(text(".sri-status"), "Saved.");
+
+  // A decision it took is added in a line, with who noted it; one of no
+  // words is none.
+  const decided = () =>
+    $$(".sri-plan-record ul.sri-decisions > li").map((row) =>
+      squashed(row.querySelector(".sri-member-name")),
+    );
+  const decide = async (decision) => {
+    fill('[data-form="add-decision"] input[name="text"]', decision);
+    await submit('[data-form="add-decision"]');
+  };
+
+  t.assert.strictEqual(
+    $('[data-form="add-decision"] input[name="text"]').placeholder,
+    "Add a decision the meeting took",
+  );
+  const began = Date.now();
+  await decide("Continue with three widths.");
+  await decide("Drop width 16.");
+  await decide(" ".repeat(3));
+  t.assert.deepStrictEqual(
+    plan().decisions.map(({id: _, at: __, ...rest}) => rest),
+    [
+      {text: "Continue with three widths.", by: "Ada Park"},
+      {text: "Drop width 16.", by: "Ada Park"},
+    ],
+  );
+  t.assert.ok(
+    plan().decisions.every((one) => Date.parse(one.at) >= began - 1000),
+  );
+  t.assert.strictEqual(new Set(plan().decisions.map((one) => one.id)).size, 2);
+  t.assert.deepStrictEqual(decided(), [
+    "Continue with three widths. Ada Park, today",
+    "Drop width 16. Ada Park, today",
+  ]);
+  t.assert.strictEqual(count(), "2 decisions");
+  // The page was drawn afresh for them: the summary is in its box.
+  t.assert.strictEqual(summary().value, words);
+
+  // A decision is taken off the record again with its ×.
+  const [off] = $$('.sri-decisions [data-act="plan-undecide"]');
+  t.assert.deepStrictEqual(
+    [off.dataset.id, off.getAttribute("aria-label"), squashed(off)],
+    [plan().decisions[0].id, "Take this decision off the record", "×"],
+  );
+  await click(off);
+  t.assert.deepStrictEqual(
+    plan().decisions.map((one) => one.text),
+    ["Drop width 16."],
+  );
+  t.assert.deepStrictEqual(decided(), ["Drop width 16. Ada Park, today"]);
+  t.assert.strictEqual(count(), "1 decision");
+
+  // Said not to have been held after all, it keeps the record it has, and
+  // nothing follows from it.
+  await click('[data-act="plan-unheld"]');
+  await flush();
+  t.assert.deepStrictEqual(
+    [plan().held, $(".sri-follow"), summary().value, decided().length],
+    [false, null, words, 1],
+  );
+  await click('[data-act="plan-held"]');
+  await flush();
+  t.assert.strictEqual(plan().held, true);
+});
+
+test("Muse proposes where a to-do stands, a decision, the sprint's charter and a to-do with its day; yes to each does what it says", async (t) => {
+  const library = () => store.read();
+  const plan = () => memoPlan(1);
+  const noor = known("Noor Haddad");
+  const projectId = memoProject().id;
+  const stepNow = (id) => memoProject().tasks.find((one) => one.id === id);
+  const cards = () => plan().follow.cards;
+  const cardOf = (kind, at = 0) =>
+    cards().filter((one) => one.kind === kind)[at];
+  t.after(() => {
+    museSays = () => undefined;
+  });
+
+  // What the project is committed to: a to-do that came out of the
+  // kick-off, the meeting before this one in the series, and two that came
+  // out of no meeting. The first checkpoint was held.
+  store.act({type: "add-task", projectId, text: "Tidy the notebook"});
+  store.act({type: "add-task", projectId, text: "Gone soon"});
+  store.act({
+    type: "add-task",
+    projectId,
+    text: "Rerun the sweep",
+    ownerId: noor.id,
+    planId: memoIds[0],
+    due: plan().date,
+  });
+  store.act({type: "plan-held", id: plan().id, held: true});
+  const [tidy, gone, rerun] = [
+    "Tidy the notebook",
+    "Gone soon",
+    "Rerun the sweep",
+  ].map((words) => memoStep(words));
+  await lookAgain();
+  await openMemo(1);
+  t.assert.strictEqual(
+    text(".sri-follow .sri-count"),
+    "Waiting for the transcript",
+  );
+
+  // Muse proposes where each of the three stands (and where a to-do stands
+  // that is none of the project's), a decision, the charter (and one with
+  // nothing in it), and a to-do with the day it is due by.
+  const lastDay = memoPlan(3).date;
+  const nextDay = memoPlan(2).date;
+  museSays = () => ({
+    status: 200,
+    body: {
+      status: "done",
+      cards: [
+        {
+          kind: "status",
+          step: rerun.id,
+          status: "done",
+          source: "Noor: the sweep is done.",
+        },
+        {
+          kind: "status",
+          step: tidy.id,
+          status: "renegotiated",
+          text: " Tidy the notebook and the plots ",
+          due: "2027-01-04",
+        },
+        {
+          kind: "status",
+          step: gone.id,
+          status: "risk",
+          text: "Words of no renegotiation",
+          due: "2027-01-05",
+        },
+        {kind: "status", step: crypto.randomUUID(), status: "done"},
+        {kind: "decision", text: "Continue with three widths."},
+        {
+          kind: "charter",
+          object: "Probes at three widths.",
+          hypothesis: "They fail at width 64.",
+          decisionDay: lastDay,
+        },
+        {kind: "charter", decisionDay: lastDay},
+        {kind: "todo", text: "Plot seed 3", owner: "noor haddad", due: nextDay},
+      ],
+    },
+  });
+  await draftFrom("Noor: the sweep is done. We continue with three widths.");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Muse proposes 6 things. Nothing is changed until you say yes.",
+  );
+
+  // For that Muse was told what the project is committed to and has not
+  // done, what came out of the meeting before this one first, and the day
+  // of the next meeting of the series.
+  t.assert.deepStrictEqual(museAsked.at(-1).body.commitments, [
+    {
+      id: rerun.id,
+      text: "Rerun the sweep",
+      owner: "Noor Haddad",
+      due: plan().date,
+      status: "open",
+      fromLast: true,
+    },
+    {
+      id: tidy.id,
+      text: "Tidy the notebook",
+      owner: "",
+      due: null,
+      status: "open",
+      fromLast: false,
+    },
+    {
+      id: gone.id,
+      text: "Gone soon",
+      owner: "",
+      due: null,
+      status: "open",
+      fromLast: false,
+    },
+  ]);
+  t.assert.strictEqual(museAsked.at(-1).body.nextMeeting, nextDay);
+
+  // The cards: where a to-do would stand names the to-do, and has new
+  // words and a new day only where it is renegotiated; the charter has its
+  // parts, and its day as the day of the decision meeting.
+  t.assert.deepStrictEqual(
+    cards().map((one) => [
+      one.kind,
+      one.stepId,
+      one.status,
+      one.text,
+      one.date,
+      one.owner,
+    ]),
+    [
+      ["status", rerun.id, "done", "", null, ""],
+      [
+        "status",
+        tidy.id,
+        "renegotiated",
+        "Tidy the notebook and the plots",
+        "2027-01-04",
+        "",
+      ],
+      ["status", gone.id, "risk", "", null, ""],
+      ["decision", null, null, "Continue with three widths.", null, ""],
+      ["charter", null, null, "", lastDay, ""],
+      ["todo", null, null, "Plot seed 3", nextDay, "Noor Haddad"],
+    ],
+  );
+  t.assert.deepStrictEqual(cardOf("charter").fields, {
+    object: "Probes at three widths.",
+    hypothesis: "They fail at width 64.",
+    success: "",
+    deliverables: "",
+    criteria: "",
+  });
+  // On the page: a change of where a to-do stands says the to-do, where it
+  // stands now and where it would, with its new words and day if it is
+  // renegotiated, and is said yes or no to as it is; a to-do says its day.
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Drafted · 6 open");
+  const open = ["Yes", "Edit", "No"];
+  t.assert.deepStrictEqual(
+    followShown().map((row) => [
+      row[1],
+      row[2],
+      row[4],
+      row[5],
+      row[6],
+      row[7],
+    ]),
+    [
+      [
+        "status",
+        "Status of a to-do",
+        "Rerun the sweep",
+        "Open → Done",
+        "From the notes: “Noor: the sweep is done.”",
+        ["Yes", "No"],
+      ],
+      [
+        "status",
+        "Status of a to-do",
+        "Tidy the notebook",
+        `Open → Renegotiated: “Tidy the notebook and the plots”, due ${shortDay(2027, 1, 4)}`,
+        null,
+        ["Yes", "No"],
+      ],
+      [
+        "status",
+        "Status of a to-do",
+        "Gone soon",
+        "Open → At risk",
+        null,
+        ["Yes", "No"],
+      ],
+      ["decision", "Decision", "Continue with three widths.", null, null, open],
+      ["charter", "Sprint charter", null, null, null, open],
+      [
+        "todo",
+        "To-do",
+        "Plot seed 3",
+        `Noor Haddad · due ${dayShown(nextDay)}`,
+        null,
+        open,
+      ],
+    ],
+  );
+  t.assert.strictEqual(
+    squashed(followRow("Rerun the sweep").querySelector("strong")),
+    "Done",
+  );
+  // The charter is shown as it would be read: the parts that say something.
+  const charterRow = () => $('.sri-follow-card[data-kind="charter"]');
+  t.assert.deepStrictEqual(
+    pairsOf(charterRow().querySelector("dl.sri-charter")),
+    [
+      ["Object of study", "Probes at three widths."],
+      ["Hypothesis for the month", "They fail at width 64."],
+      ["Decision meeting", dayInFull(lastDay)],
+    ],
+  );
+  // Nothing was done by the draft.
+  t.assert.deepStrictEqual(
+    [rerun, tidy].map(({id}) => [stepNow(id).status, stepNow(id).history]),
+    [
+      ["open", []],
+      ["open", []],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    [plan().decisions, memoPlan(0).charter, memoStep("Plot seed 3")],
+    [[], null, undefined],
+  );
+
+  // Yes to a to-do being done: it is, set by whoever said yes, on this
+  // meeting's page, which its history keeps.
+  await followPress("Rerun the sweep", "follow-yes");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Done: the to-do stands as proposed.",
+  );
+  t.assert.deepStrictEqual(
+    [stepNow(rerun.id).status, stepNow(rerun.id).done],
+    ["done", true],
+  );
+  t.assert.deepStrictEqual(
+    stepNow(rerun.id).history.map(({at: _, ...entry}) => entry),
+    [{by: "Ada Park", status: "done", planId: plan().id, text: "", due: null}],
+  );
+  t.assert.deepStrictEqual(
+    [cardOf("status").state, cardOf("status").decidedBy, cardOf("status").made],
+    ["accepted", "Ada Park", rerun.id],
+  );
+  t.assert.deepStrictEqual(followShown()[0].at(-1), ["✓ Done by Ada Park"]);
+  // Yes to a renegotiation: the to-do has its new words and day, and what
+  // it said before is in its history.
+  await click(
+    `.sri-follow-card [data-act="follow-yes"][data-id="${cardOf("status", 1).id}"]`,
+  );
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Done: the to-do stands as proposed.",
+  );
+  t.assert.deepStrictEqual(
+    [
+      stepNow(tidy.id).text,
+      stepNow(tidy.id).due,
+      stepNow(tidy.id).status,
+      stepNow(tidy.id).done,
+    ],
+    ["Tidy the notebook and the plots", "2027-01-04", "renegotiated", false],
+  );
+  t.assert.deepStrictEqual(
+    stepNow(tidy.id).history.map(({at: _, ...entry}) => entry),
+    [
+      {
+        by: "Ada Park",
+        status: "renegotiated",
+        planId: plan().id,
+        text: "Tidy the notebook",
+        due: null,
+      },
+    ],
+  );
+  t.assert.strictEqual(cardOf("status", 1).made, tidy.id);
+  // A to-do that was deleted in the meantime cannot be said anything of:
+  // the card says that it is gone, yes to it says why not, and it stays
+  // open until it is said no to.
+  store.act({type: "delete-task", projectId, id: gone.id});
+  await lookAgain();
+  t.assert.deepStrictEqual(followShown()[2].slice(4, 6), [
+    "A to-do that is gone",
+    "→ At risk",
+  ]);
+  await followPress("A to-do that is gone", "follow-yes");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "That to-do is not this project's any more.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.deepStrictEqual(
+    [cardOf("status", 2).state, cardOf("status", 2).made],
+    ["proposed", ""],
+  );
+  await followPress("A to-do that is gone", "follow-no");
+  t.assert.strictEqual(cardOf("status", 2).state, "rejected");
+
+  // Yes to a decision: it is among the meeting's decisions, in its record,
+  // noted by whoever said yes.
+  await followPress("Continue with three widths.", "follow-yes");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Done: noted among the meeting's decisions.",
+  );
+  t.assert.deepStrictEqual(
+    plan().decisions.map((one) => [one.id, one.text, one.by]),
+    [[cardOf("decision").id, "Continue with three widths.", "Ada Park"]],
+  );
+  t.assert.strictEqual(cardOf("decision").made, cardOf("decision").id);
+  t.assert.deepStrictEqual(
+    $$(".sri-plan-record ul.sri-decisions > li").map((row) =>
+      squashed(row.querySelector(".sri-member-name")),
+    ),
+    ["Continue with three widths. Ada Park, today"],
+  );
+  t.assert.strictEqual(text(".sri-plan-record .sri-count"), "1 decision");
+
+  // The charter is changed before it is decided: each of its parts, and
+  // the day of the decision meeting.
+  await click(charterRow().querySelector('[data-act="follow-edit"]'));
+  t.assert.strictEqual(text(".sri-dialog-title"), "Edit: sprint charter");
+  t.assert.deepStrictEqual(
+    $$("dialog .sri-field").map((one) => [
+      squashed(one),
+      one.querySelector("textarea, input").name,
+      one.querySelector("textarea, input").value,
+    ]),
+    [
+      ["Object of study", "object", "Probes at three widths."],
+      ["Hypothesis for the month", "hypothesis", "They fail at width 64."],
+      ["Success criteria", "success", ""],
+      ["4-week deliverables", "deliverables", ""],
+      ["Decision criteria", "criteria", ""],
+      ["Day of the decision meeting", "date", lastDay],
+    ],
+  );
+  t.assert.strictEqual($('dialog input[name="date"]').type, "date");
+  fill('dialog [name="success"]', "A plot for each width.");
+  fill('dialog [name="date"]', "2027-03-08");
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(
+    [cardOf("charter").fields.success, cardOf("charter").date],
+    ["A plot for each width.", "2027-03-08"],
+  );
+  t.assert.deepStrictEqual(
+    [cardOf("charter").state, cardOf("charter").fields.object],
+    ["proposed", "Probes at three widths."],
+  );
+  t.assert.deepStrictEqual(
+    pairsOf(charterRow().querySelector("dl.sri-charter")),
+    [
+      ["Object of study", "Probes at three widths."],
+      ["Hypothesis for the month", "They fail at width 64."],
+      ["Success criteria", "A plot for each width."],
+      ["Decision meeting", fullDay(2027, 3, 8)],
+    ],
+  );
+  t.assert.strictEqual(memoPlan(0).charter, null);
+  // Yes to it sets the charter of the sprint, on the kick-off of the
+  // series, approved by whoever said yes; this meeting has none of its own.
+  const began = Date.now();
+  await click(charterRow().querySelector('[data-act="follow-yes"]'));
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Done: the sprint's charter is set, approved by you.",
+  );
+  const {at, approvedAt, ...charter} = memoPlan(0).charter;
+  t.assert.deepStrictEqual(charter, {
+    object: "Probes at three widths.",
+    hypothesis: "They fail at width 64.",
+    success: "A plot for each width.",
+    deliverables: "",
+    criteria: "",
+    decisionDay: "2027-03-08",
+    // Whoever had it drafted, as the draft says.
+    by: "Ada Park",
+    approvedBy: "Ada Park",
+  });
+  t.assert.strictEqual(plan().follow.by, "Ada Park");
+  t.assert.ok(Date.parse(at) >= began - 1000);
+  t.assert.ok(Date.parse(approvedAt) >= began - 1000);
+  t.assert.deepStrictEqual(
+    [cardOf("charter").state, cardOf("charter").made, plan().charter],
+    ["accepted", memoIds[0], null],
+  );
+
+  // Yes to the to-do: a next step of the project that came out of this
+  // meeting, whose the card says and due by its day.
+  await followPress("Plot seed 3", "follow-yes");
+  t.assert.strictEqual(text(".sri-status"), "Done: added to the to-dos.");
+  const plot = memoStep("Plot seed 3");
+  t.assert.deepStrictEqual(
+    [plot.id, plot.ownerId, plot.planId, plot.due, plot.status],
+    [cardOf("todo").made, noor.id, plan().id, nextDay, "open"],
+  );
+  // All of it is decided.
+  t.assert.deepStrictEqual(
+    cards().map((one) => [one.kind, one.state]),
+    [
+      ["status", "accepted"],
+      ["status", "accepted"],
+      ["status", "rejected"],
+      ["decision", "accepted"],
+      ["charter", "accepted"],
+      ["todo", "accepted"],
+    ],
+  );
+  t.assert.strictEqual(text(".sri-follow .sri-count"), "Decided");
+  t.assert.strictEqual($(".sri-follow-state").dataset.state, "decided");
+
+  // The kick-off has the charter, approved; the round-off is held against
+  // it.
+  await openMemo(0);
+  t.assert.strictEqual(
+    text(".sri-plan-charter .sri-count"),
+    "Approved by Ada Park, today",
+  );
+  t.assert.deepStrictEqual(
+    $$('.sri-plan-charter [data-change="plan-charter"]').map(
+      (one) => one.value,
+    ),
+    [
+      "Probes at three widths.",
+      "They fail at width 64.",
+      "A plot for each width.",
+      "",
+      "",
+    ],
+  );
+  await openMemo(3);
+  t.assert.strictEqual(
+    squashed($(".sri-charter-shown .sri-row-meta")),
+    "The sprint's charter, approved by Ada Park. On the kick-off",
+  );
+  t.assert.strictEqual(
+    library().plans.find((one) => one.charter)?.id,
+    memoIds[0],
+  );
+});
+
+test("that proposals are there is said in the meeting's thread, once for each draft, by the app of whoever the meeting is", async (t) => {
+  const id = memoIds[1];
+  const plan = () => memoPlan(1);
+  const [ada, noor] = [known("Ada Park"), known("Noor Haddad")];
+  t.after(() => {
+    zulipSays = () => undefined;
+  });
+  // Zulip, stood in for: what it answers to a message for a thread.
+  let answer = {ok: true, id: 960};
+  zulipSays = (script) =>
+    ran(script).name === "zulipPost" ? answer : undefined;
+  const from = zulipAsked.length;
+  const posts = () => zulipRan("zulipPost", from);
+  // Something changes behind the page, and a minute passes on it: what was
+  // posted then.
+  const minute = async (changes = []) => {
+    for (const one of changes) {
+      store.act(one);
+    }
+
+    await lookAgain();
+    const before = posts().length;
+    await byItself("announceDrafts");
+    return posts().slice(before);
+  };
+
+  // The first checkpoint is Ada's and has no thread. What was decided of
+  // its draft stays; a new draft has two to-dos, a decision and a summary,
+  // which is said no to.
+  t.assert.deepStrictEqual(
+    [plan().ownerId, plan().thread, plan().follow.announced],
+    [ada.id, "", false],
+  );
+  const card = (kind, words) => ({id: crypto.randomUUID(), kind, text: words});
+  const summary = card("post", "In short: on track.");
+  const draft = {
+    type: "plan-follow",
+    id,
+    follow: {
+      by: "Noor Haddad",
+      from: "the transcript of the meeting",
+      cards: [
+        card("todo", "Write the memo earlier"),
+        card("decision", "Meet on Tuesdays."),
+        card("todo", "Book the room"),
+        summary,
+      ],
+    },
+  };
+  const no = {
+    type: "follow-card",
+    id,
+    cardId: summary.id,
+    state: "rejected",
+    by: "Ada Park",
+  };
+  // With no thread there is nowhere to say it.
+  t.assert.deepStrictEqual(await minute([draft, no]), []);
+  // In a thread, it is not said by the app of someone whose meeting it is
+  // not.
+  const thread = `${memoChannel}/topic/Memo.20sync/near/900`;
+  t.assert.deepStrictEqual(
+    await minute([
+      {type: "plan-thread", id, thread},
+      {type: "plan-owner", id, ownerId: noor.id},
+    ]),
+    [],
+  );
+  t.assert.strictEqual(plan().follow.announced, false);
+
+  // Ada's again: it is posted in the meeting's thread, how many of each
+  // kind are open, what the model read, and that nothing is done yet. With
+  // no Zulip page open, or refused, it is not noted as said.
+  const announced = [
+    "https://alignment-theory.zulipchat.com",
+    {
+      channel: 88,
+      topic: "Memo sync",
+      content:
+        "**Proposals for what follows from this meeting are ready** in Central command, on the meeting's page (Meetings, then Memo sync): 2 × to-do, 1 × decision. They were drafted by a model from the transcript of the meeting; nothing is done until someone says yes to each.",
+    },
+  ];
+  answer = undefined;
+  t.assert.deepStrictEqual(
+    await minute([{type: "plan-owner", id, ownerId: ada.id}]),
+    [announced],
+  );
+  t.assert.strictEqual(plan().follow.announced, false);
+  answer = {ok: false, error: "Not authorized for this channel"};
+  t.assert.deepStrictEqual(await minute(), [announced]);
+  t.assert.strictEqual(plan().follow.announced, false);
+  // Posted, it is noted, and not said again.
+  answer = {ok: true, id: 960};
+  t.assert.deepStrictEqual(await minute(), [announced]);
+  t.assert.strictEqual(plan().follow.announced, true);
+  t.assert.deepStrictEqual(await minute(), []);
+  t.assert.strictEqual(posts().length, 3);
+
+  // Another draft is another thing to say, but not while nothing of it is
+  // open: all of it was said no to.
+  const charter = {...card("charter", ""), fields: {object: "Probes."}};
+  const thanks = card("todo", "Thank Sam");
+  const shorter = card("post", "Shorter.");
+  const decide = (one, state) => ({
+    type: "follow-card",
+    id,
+    cardId: one.id,
+    state,
+    by: "Ada Park",
+  });
+  t.assert.deepStrictEqual(
+    await minute([
+      {
+        type: "plan-follow",
+        id,
+        follow: {
+          by: "Ada Park",
+          from: "notes typed in by hand",
+          cards: [charter, thanks, shorter],
+        },
+      },
+      decide(charter, "rejected"),
+      decide(thanks, "rejected"),
+      decide(shorter, "rejected"),
+    ]),
+    [],
+  );
+  t.assert.strictEqual(plan().follow.announced, false);
+  // Two of them are put back: those are counted, in the order of the kinds.
+  t.assert.deepStrictEqual(
+    await minute([decide(shorter, "proposed"), decide(charter, "proposed")]),
+    [
+      [
+        announced[0],
+        {
+          ...announced[1],
+          content:
+            "**Proposals for what follows from this meeting are ready** in Central command, on the meeting's page (Meetings, then Memo sync): 1 × sprint charter, 1 × summary. They were drafted by a model from notes typed in by hand; nothing is done until someone says yes to each.",
+        },
+      ],
+    ],
+  );
+  t.assert.strictEqual(plan().follow.announced, true);
+  t.assert.deepStrictEqual(await minute(), []);
+});
+
+// An event as the main process lists it from the person's Google Calendar:
+// so many days from now at an hour of the day in UTC, so many minutes long.
+const inCalendar = (id, title, days, hour, minutes, more = {}) => {
+  const start = new Date(Date.now() + days * 86_400_000);
+  start.setUTCHours(hour, 0, 0, 0);
+  return {
+    id,
+    master: "",
+    title,
+    start: start.toISOString(),
+    end: new Date(start.getTime() + minutes * 60_000).toISOString(),
+    zone: "UTC",
+    url: `https://calendar.google.com/event?eid=${id}`,
+    meet: "https://meet.google.com/abc-defg-hij",
+    organiser: "ada@iliad.ac",
+    mine: true,
+    attendees: [],
+    ...more,
+  };
+};
+
+// The meetings that were made of events of the calendar, by the event's id.
+const linkedTo = (eventId) =>
+  store.read().plans.find((one) => one.event?.id === eventId);
+// What "From Google Calendar…" on the Meetings page offers, once it is open:
+// each event with what it says of it.
+const offered = () =>
+  choicesOf($('dialog select[name="event"]')).map(([value, words]) => [
+    value,
+    words.replaceAll(/\s+/gv, " "),
+  ]);
+const fromCalendar = async () => {
+  await click('.sri-nav-item[data-go="meetings"]');
+  await click('.sri-planned .sri-head-links [data-act="link-event"]');
+  await flush();
+};
+
+test("an event that is in Google Calendar already is made a meeting of, and one that repeats a series of them; nobody is invited again", async (t) => {
+  const library = () => store.read();
+  const [ada, noor] = [known("Ada Park"), known("Noor Haddad")];
+  t.after(() => {
+    calendarUpcoming.length = 0;
+    calendarRefuses = "";
+  });
+  await click('.sri-nav-item[data-go="meetings"]');
+  const link = () => $('.sri-planned .sri-head-links [data-act="link-event"]');
+  t.assert.deepStrictEqual(
+    [squashed(link()), link().title],
+    [
+      "From Google Calendar…",
+      "Make a meeting, or a series, of an event that is in your Google Calendar already; nobody is invited again",
+    ],
+  );
+
+  // Google is asked what is coming up. If it cannot be, why is said; with
+  // nothing there to make a meeting of, that is.
+  calendarRefuses = "Sign in to Google first.";
+  const asked = calendarAsked.length;
+  let read = calendarRead;
+  await fromCalendar();
+  t.assert.strictEqual(calendarRead, read + 1);
+  t.assert.strictEqual(text(".sri-status"), "Sign in to Google first.");
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual($("dialog"), null);
+  calendarRefuses = "";
+  const nothing =
+    "Nothing in your Google Calendar in the coming ten weeks that is not linked already (events with a time; whole-day ones are left out).";
+  $(".sri-status").textContent = "";
+  await fromCalendar();
+  t.assert.strictEqual(text(".sri-status"), nothing);
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual($("dialog"), null);
+
+  // In the calendar: an event of Ada's own, to which Noor and someone the
+  // app does not know are invited; and one of Noor's that repeats every two
+  // weeks, three times, in a calendar that says no time zone.
+  const own = inCalendar("own1", "Probe review", 3, 14, 50, {
+    meet: "https://meet.google.com/own-ownn-own",
+    attendees: ["ada@iliad.ac", "noor@iliad.ac", "stranger@example.org"],
+  });
+  const theirs = [0, 14, 28].map((days, at) =>
+    inCalendar(`rec1_${at + 1}`, "Weekly sync", 5 + days, 9, 30, {
+      master: "rec1",
+      zone: "",
+      meet: "https://meet.google.com/rec-recc-rec",
+      organiser: "noor@iliad.ac",
+      mine: false,
+      attendees: ["noor@iliad.ac", "ada@iliad.ac"],
+    }),
+  );
+  calendarUpcoming.push(own, ...theirs);
+  // Offered: each event once, an event that repeats by the first time it
+  // is held, with how often it is; and the projects there are.
+  read = calendarRead;
+  await fromCalendar();
+  t.assert.strictEqual(calendarRead, read + 1);
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-title"),
+    "Meeting from Google Calendar",
+  );
+  t.assert.match(
+    text("dialog .sri-dialog-note"),
+    /one meeting for each time it is held in the coming ten weeks\. Nobody is invited again and nothing is sent\. The people invited to it whose Google account the app knows are put in the meeting\./v,
+  );
+  t.assert.strictEqual(squashed($("dialog [type=submit]")), "Link");
+  t.assert.deepStrictEqual(offered(), [
+    ["own1", `Probe review · ${momentShown(new Date(own.start))} · yours`],
+    [
+      "rec1",
+      `Weekly sync · ${momentShown(new Date(theirs[0].start))} · repeats, 3 times · of noor@iliad.ac`,
+    ],
+  ]);
+  t.assert.deepStrictEqual(
+    choicesOf($('dialog select[name="projectId"]')),
+    library().projects.map((one) => [one.id, one.title]),
+  );
+  // Given up, nothing is made.
+  const plans = library().plans.length;
+  await click("dialog [data-cancel]");
+  t.assert.deepStrictEqual(
+    [$("dialog"), library().plans.length],
+    [null, plans],
+  );
+
+  // Ada's own event, linked to in a project: one plain meeting, called as
+  // the event is, at its time in its time zone and as long, with those
+  // invited whom the app knows by their Google account; whoever else is
+  // invited stays so, as a guest by their address. It is Ada's meeting, and
+  // its event is the one in the calendar, with everyone who is invited to
+  // it there. Its page is shown.
+  await fromCalendar();
+  $('dialog select[name="event"]').value = "own1";
+  $('dialog select[name="projectId"]').value = memoProject().id;
+  const began = Date.now();
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "A meeting made of the event; nobody was invited again.",
+  );
+  t.assert.strictEqual(library().plans.length, plans + 1);
+  const {createdAt, parts, event, ...made} = library().plans.at(-1);
+  t.assert.deepStrictEqual(
+    {
+      projectId: made.projectId,
+      title: made.title,
+      date: made.date,
+      time: made.time,
+      zone: made.zone,
+      minutes: made.minutes,
+      people: made.people,
+      guests: made.guests,
+      type: made.type,
+      series: made.series,
+      held: made.held,
+      ownerId: made.ownerId,
+    },
+    {
+      projectId: memoProject().id,
+      title: "Probe review",
+      date: own.start.slice(0, 10),
+      time: "14:00",
+      zone: "UTC",
+      minutes: 50,
+      people: [
+        {personId: ada.id, role: ""},
+        {personId: noor.id, role: ""},
+      ],
+      guests: ["stranger@example.org"],
+      type: "plain",
+      series: null,
+      held: false,
+      ownerId: ada.id,
+    },
+  );
+  t.assert.deepStrictEqual(parts, []);
+  t.assert.ok(Date.parse(createdAt) >= began - 1000);
+  const {sentAt, ...linked} = event;
+  t.assert.deepStrictEqual(linked, {
+    id: "own1",
+    url: "https://calendar.google.com/event?eid=own1",
+    meet: "https://meet.google.com/own-ownn-own",
+    invited: ["ada@iliad.ac", "noor@iliad.ac", "stranger@example.org"],
+    by: ada.id,
+    master: "",
+    organiser: "ada@iliad.ac",
+    foreign: false,
+  });
+  t.assert.strictEqual(typeof sentAt, "string");
+  t.assert.strictEqual(text(".sri-title"), "Probe review");
+  t.assert.match(text(".sri-lede"), / · Memo study · Ada Park's meeting ?$/v);
+  t.assert.deepStrictEqual(pills(), [
+    "Ada Park (you)",
+    "Noor Haddad",
+    "stranger@example.org",
+  ]);
+  // Nothing was sent to anyone: Google's calendar was only read.
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+  t.assert.strictEqual(calendarRead, read + 2);
+  // It is in the calendar as an event of Ada's own.
+  t.assert.match(
+    squashed($(".sri-plan-calendar")),
+    /^Google Calendar In your Google Calendar, /v,
+  );
+
+  // An event that has a meeting is not offered again.
+  await fromCalendar();
+  t.assert.deepStrictEqual(
+    offered().map(([value]) => value),
+    ["rec1"],
+  );
+
+  // Noor's repeating event, linked to: a series of three meetings, one for
+  // each time it is held, in the order of their days: a kick-off, a
+  // checkpoint and a round-off, every two weeks, each at its own time in
+  // this computer's time zone, with the people invited whom the app knows.
+  // They are Noor's meetings, whose event it is, and each is linked to its
+  // own occurrence of that event, which is hers alone to change.
+  $('dialog select[name="projectId"]').value = memoProject().id;
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "3 meetings made of the event's occurrences; nobody was invited again.",
+  );
+  t.assert.strictEqual(library().plans.length, plans + 4);
+  const series = seriesOf(library(), linkedTo("rec1_1"));
+  const local = (iso) => {
+    const moment = new Date(iso);
+    return [
+      toDay(moment),
+      [moment.getHours(), moment.getMinutes()]
+        .map((part) => String(part).padStart(2, "0"))
+        .join(":"),
+    ];
+  };
+
+  t.assert.deepStrictEqual(
+    series.map((one) => [
+      one.title,
+      one.type,
+      one.date,
+      one.time,
+      one.zone,
+      one.minutes,
+      one.series.weeks,
+      one.series.slot,
+      one.event.id,
+    ]),
+    theirs.map((one, at) => [
+      "Weekly sync",
+      ["kickoff", "checkpoint", "roundoff"][at],
+      ...local(one.start),
+      localZone(),
+      30,
+      2,
+      local(one.start)[0],
+      one.id,
+    ]),
+  );
+  for (const one of series) {
+    t.assert.deepStrictEqual(one.event, {
+      id: one.event.id,
+      url: `https://calendar.google.com/event?eid=${one.event.id}`,
+      meet: "https://meet.google.com/rec-recc-rec",
+      invited: ["noor@iliad.ac", "ada@iliad.ac"],
+      sentAt: one.event.sentAt,
+      by: noor.id,
+      master: "rec1",
+      organiser: "noor@iliad.ac",
+      foreign: true,
+    });
+    t.assert.deepStrictEqual(
+      [one.projectId, one.ownerId, one.people, one.guests, one.held],
+      [
+        memoProject().id,
+        noor.id,
+        [
+          {personId: ada.id, role: ""},
+          {personId: noor.id, role: ""},
+        ],
+        [],
+        false,
+      ],
+    );
+    t.assert.deepStrictEqual(
+      one.parts.map((part) => [part.kind, part.title]),
+      planTemplate(one.type).map((part) => [part.kind, part.title]),
+    );
+  }
+
+  t.assert.strictEqual(new Set(series.map((one) => one.series.id)).size, 1);
+  // The first of them is shown: the kick-off, the first of three, Noor's.
+  t.assert.strictEqual(text(".sri-title"), "Weekly sync");
+  t.assert.strictEqual(text(".sri-plan-type"), "Kick-off");
+  t.assert.match(text(".sri-lede"), / · Noor Haddad's meeting ?$/v);
+  t.assert.strictEqual(
+    squashed($(".sri-plan-series")),
+    "1 of 3 in a series, every 2 weeks. The next ›",
+  );
+  // Still nothing was asked of Google but what is there.
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+  t.assert.strictEqual(calendarRead, read + 3);
+
+  // With everything linked there is nothing left to make a meeting of.
+  $(".sri-status").textContent = "";
+  await fromCalendar();
+  t.assert.strictEqual(text(".sri-status"), nothing);
+  t.assert.strictEqual($("dialog"), null);
+  // A new occurrence of the repeating event, later on, is offered alone.
+  calendarUpcoming.push(
+    inCalendar("rec1_4", "Weekly sync", 47, 9, 30, {
+      master: "rec1",
+      zone: "",
+      organiser: "noor@iliad.ac",
+      mine: false,
+      attendees: ["noor@iliad.ac"],
+    }),
+  );
+  await fromCalendar();
+  t.assert.deepStrictEqual(offered(), [
+    [
+      "rec1",
+      `Weekly sync · ${momentShown(new Date(calendarUpcoming.at(-1).start))} · of noor@iliad.ac`,
+    ],
+  ]);
+  await click("dialog [data-cancel]");
+  t.assert.strictEqual(library().plans.length, plans + 4);
+});
+
+test("a meeting linked to someone else's event says whose it is to change, and is only ever let go of", async (t) => {
+  const library = () => store.read();
+  const noor = known("Noor Haddad");
+  const {id: first, event} = linkedTo("rec1_1");
+  const kickOff = () => library().plans.find((one) => one.id === first);
+  const section = () => squashed($(".sri-plan-calendar"));
+  const unlink = () => $('.sri-plan-calendar [data-act="plan-event-cancel"]');
+  await openPlan(first);
+
+  // Its calendar section says that the event was there already, whose it
+  // is (by name, where the app knows whose Google account that is), that
+  // nothing was or is sent, and leads to the event and its call. The one
+  // thing to do is to let go of it.
+  t.assert.match(
+    section(),
+    /^Google Calendar Linked to an event that was in Google Calendar already, in the calendar of Noor Haddad, whose it is to change\. Nothing was sent from here, and nothing is\. .+ Unlink it$/v,
+  );
+  t.assert.deepStrictEqual(
+    $$('.sri-plan-calendar [data-act="open-thread"]').map(
+      (one) => one.dataset.id,
+    ),
+    [event.url, event.meet],
+  );
+  t.assert.deepStrictEqual(
+    $$(".sri-plan-calendar [data-act]")
+      .filter((one) => one.dataset.act !== "open-thread")
+      .map((one) => [squashed(one), one.dataset.act, one.dataset.id]),
+    [["Unlink it", "plan-event-cancel", first]],
+  );
+  t.assert.deepStrictEqual(
+    [unlink().title, unlink().dataset.confirm],
+    ["The meeting stays here, and the event stays in the calendar", undefined],
+  );
+  // Asked to send it all the same, the main process refuses, and Google is
+  // not asked.
+  let asked = calendarAsked.length;
+  for (const what of ["send", "send-series"]) {
+    // eslint-disable-next-line no-await-in-loop
+    await t.assert.rejects(
+      globalThis.sriTestInvoke("sri-plan-event", first, what),
+      /is in the calendar of whoever put it there\. Only they can change it\./v,
+      what,
+    );
+  }
+
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+  t.assert.deepStrictEqual(kickOff().event, event);
+
+  // Whose it is, is said by address where the app does not know them, and
+  // not at all where the calendar did not say.
+  const other = (eventId, organiser) =>
+    store
+      .act({
+        type: "plan-link",
+        projectId: memoProject().id,
+        title: `Of ${organiser === "" ? "nobody known" : organiser}`,
+        mine: false,
+        organiser,
+        people: ["ada@iliad.ac"],
+        occurrences: [
+          {
+            id: eventId,
+            ...hoursFromNow(72),
+            minutes: 30,
+            url: "",
+            meet: "",
+          },
+        ],
+      })
+      .plans.at(-1);
+  const strangers = other("for1", "chair@example.org");
+  const unsaid = other("for2", "");
+  t.assert.deepStrictEqual(
+    [strangers, unsaid].map((one) => [
+      one.ownerId,
+      one.event.by,
+      one.event.foreign,
+      one.event.organiser,
+    ]),
+    [
+      [null, null, true, "chair@example.org"],
+      [null, null, true, ""],
+    ],
+  );
+  await lookAgain();
+  await openPlan(strangers.id);
+  t.assert.strictEqual(text(".sri-plan-owner"), "nobody's meeting yet");
+  t.assert.strictEqual(
+    section(),
+    "Google Calendar Linked to an event that was in Google Calendar already, in the calendar of chair@example.org, whose it is to change. Nothing was sent from here, and nothing is. Unlink it",
+  );
+  await openPlan(unsaid.id);
+  t.assert.strictEqual(
+    section(),
+    "Google Calendar Linked to an event that was in Google Calendar already, in the calendar of its organiser, whose it is to change. Nothing was sent from here, and nothing is. Unlink it",
+  );
+
+  // Let go of, the meeting stays here without an event, and nothing is
+  // asked of Google: the event stays in the calendar of whoever it is. The
+  // other meetings of the series keep theirs.
+  await openPlan(first);
+  asked = calendarAsked.length;
+  await click(unlink());
+  await until(() => kickOff().event === null);
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+  t.assert.strictEqual(kickOff().event, null);
+  t.assert.deepStrictEqual(
+    [kickOff().title, kickOff().type, kickOff().ownerId],
+    ["Weekly sync", "kickoff", noor.id],
+  );
+  t.assert.deepStrictEqual(
+    seriesOf(library(), kickOff()).map((one) => [
+      one.event?.id,
+      one.event?.foreign,
+    ]),
+    [
+      [undefined, undefined],
+      ["rec1_2", true],
+      ["rec1_3", true],
+    ],
+  );
+  t.assert.strictEqual(text(".sri-title"), "Weekly sync");
+  t.assert.match(
+    section(),
+    /^Google Calendar Not linked to the calendar any more, while others of its series are\./v,
+  );
+  t.assert.strictEqual(unlink(), null);
+  // The same of the one whose organiser the app does not know, by hand in
+  // the main process: unlinked, and Google not asked.
+  await globalThis.sriTestInvoke("sri-plan-event", unsaid.id, "cancel");
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+  t.assert.strictEqual(
+    library().plans.find((one) => one.id === unsaid.id).event,
+    null,
+  );
+  store.act({type: "delete-plan", id: unsaid.id});
+  await lookAgain();
+});
+
+test("letting go of someone else's event does not say that an event was cancelled", async (t) => {
+  // The meeting linked to the event of someone the app does not know.
+  const {id} = linkedTo("for1");
+  t.after(async () => {
+    store.setPlanEvent(id, null);
+    store.act({type: "delete-plan", id});
+    await lookAgain();
+  });
+  await openPlan(id);
+  const asked = calendarAsked.length;
+  await click('.sri-plan-calendar [data-act="plan-event-cancel"]');
+  await flush();
+  t.assert.strictEqual(
+    store.read().plans.find((one) => one.id === id).event,
+    null,
+  );
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  // Nothing was cancelled and Google told nobody anything: the page does
+  // not say otherwise.
+  t.assert.doesNotMatch(text(".sri-status"), /cancelled|Google tells/v);
+});
+
+test("an event of the person's own that was linked to does not say that who is invited has changed, when nobody was put in the meeting or taken out of it", async (t) => {
+  // Ada's own event, to which someone the app does not know is invited as
+  // well: linked to a moment ago, and nothing was changed since.
+  const plan = linkedTo("own1");
+  t.assert.deepStrictEqual(plan.event.invited, [
+    "ada@iliad.ac",
+    "noor@iliad.ac",
+    "stranger@example.org",
+  ]);
+  await openPlan(plan.id);
+  t.assert.match(
+    squashed($(".sri-plan-calendar")),
+    /^Google Calendar In your Google Calendar, /v,
+  );
+  // Updating the invitation now would uninvite whoever the app does not
+  // know, so the page does not ask for it.
+  t.assert.doesNotMatch(
+    squashed($(".sri-plan-calendar")),
+    /Who is invited has changed since it was sent/v,
+  );
+});
+
+test("a series made of someone else's repeating event is deleted here whole, and nothing is cancelled in their calendar", async (t) => {
+  const library = () => store.read();
+  const ids = seriesOf(library(), linkedTo("rec1_2")).map((one) => one.id);
+  t.assert.strictEqual(ids.length, 3);
+  t.after(async () => {
+    // Whatever became of them, they are gone after this test.
+    for (const id of ids) {
+      if (store.read().plans.some((one) => one.id === id)) {
+        store.setPlanEvent(id, null);
+        store.act({type: "delete-plan", id});
+      }
+    }
+
+    await lookAgain();
+    await click('.sri-nav-item[data-go="meetings"]');
+  });
+  // From the page of one that is still linked to its occurrence: all of
+  // the series.
+  await openPlan(linkedTo("rec1_2").id);
+  const asked = calendarAsked.length;
+  await click('.sri-head-actions [data-act="delete-plan"]');
+  t.assert.strictEqual(text("dialog .sri-dialog-title"), "Delete meeting");
+  $('dialog [name="scope"]').value = "all";
+  await submit("dialog form");
+  await flush();
+  await flush();
+  // Nothing of it is cancelled in the calendar of whoever it is.
+  t.assert.deepStrictEqual(
+    calendarAsked.slice(asked).filter(([what]) => what === "cancel"),
+    [],
+  );
+  // And the meetings are gone from here.
+  t.assert.deepStrictEqual(
+    ids.filter((id) => library().plans.some((one) => one.id === id)),
+    [],
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+});
+
+test("what was written on meetings' pages is among the artifacts: each memo and each sprint charter, leading to its meeting", async (t) => {
+  const library = () => store.read();
+  // The sprint's charter is on the kick-off, approved by Ada; a memo is
+  // written for the second checkpoint, by Noor.
+  t.assert.strictEqual(memoPlan(0).charter.approvedBy, "Ada Park");
+  t.assert.ok(library().plans.every((one) => one.memo === null));
+  await click('.sri-nav-item[data-go="papers"]');
+  const rows = () =>
+    $$(".sri-written .sri-rows > li").map((row) => [
+      squashed(row.querySelector(".sri-kind")),
+      squashed(row.querySelector(".sri-row-title")),
+      squashed(row.querySelector(".sri-row-meta")),
+      row.querySelector('[data-act="show-plan"]').dataset.id,
+    ]);
+  const charter = [
+    "Sprint charter",
+    "Memo study",
+    `Memo sync of ${dayShown(memoPlan(0).date)} · by Ada Park · today`,
+    memoIds[0],
+  ];
+  t.assert.strictEqual(
+    text(".sri-written .sri-heading"),
+    "Memos and sprint charters",
+  );
+  t.assert.strictEqual(text(".sri-written .sri-count"), "1");
+  t.assert.deepStrictEqual(rows(), [charter]);
+  store.act({
+    type: "plan-memo",
+    id: memoIds[2],
+    memo: {state: "On track.", changed: "", blockers: "", next: ""},
+    by: "Noor Haddad",
+  });
+  await lookAgain();
+  // The section stands under the artifacts, says where these were written,
+  // and lists the one written last first.
+  t.assert.strictEqual(
+    $(".sri-main").lastElementChild,
+    $("section.sri-written"),
+  );
+  t.assert.match(
+    squashed($(".sri-written > .sri-row-meta")),
+    /^Written on their meetings' pages, and kept with the project for everyone in it\.$/v,
+  );
+  t.assert.strictEqual(text(".sri-written .sri-count"), "2");
+  t.assert.deepStrictEqual(rows(), [
+    [
+      "Memo",
+      "Memo study",
+      `Memo sync of ${dayShown(memoPlan(2).date)} · by Noor Haddad · today`,
+      memoIds[2],
+    ],
+    charter,
+  ]);
+  // The project is named in its colour.
+  t.assert.strictEqual(
+    colorOf($(".sri-written .sri-row-title .sri-dot")),
+    asStyled(projectColor({channelColors: new Map()}, memoProject())),
+  );
+  // Each leads to the meeting it was written for.
+  await click(".sri-written .sri-rows > li [data-act='show-plan']");
+  t.assert.strictEqual(text(".sri-title"), "Memo sync");
+  t.assert.strictEqual(text(".sri-plan-type"), "Checkpoint");
+  t.assert.strictEqual(
+    text(".sri-plan-memo .sri-count"),
+    "Written by Noor Haddad, today",
+  );
+  t.assert.strictEqual(
+    $('.sri-plan-memo [data-field="state"]').value,
+    "On track.",
+  );
+  // A memo that is taken away is no longer among them.
+  store.act({type: "plan-memo", id: memoIds[2], memo: null});
+  await lookAgain();
+  await click('.sri-nav-item[data-go="papers"]');
+  t.assert.deepStrictEqual(rows(), [charter]);
+});
+
+test("the project of these tests and its meetings go again", async (t) => {
+  // A project that has a meeting in the calendar is not deleted, and a
+  // meeting linked to an event there is in it: the event is let go of
+  // first, as the page would.
+  const {id} = memoProject();
+  t.assert.throws(
+    () => store.act({type: "delete-project", id}),
+    /A meeting of this project is in Google Calendar\. Cancel its event first\./v,
+  );
+  for (const plan of store.read().plans) {
+    if (plan.projectId === id && plan.event !== null) {
+      // eslint-disable-next-line no-await-in-loop
+      await globalThis.sriTestInvoke("sri-plan-event", plan.id, "cancel");
+    }
+  }
+
+  store.act({type: "delete-project", id});
+  await lookAgain();
+  await click('.sri-nav-item[data-go="home"]');
+  t.assert.strictEqual(memoProject(), undefined);
+  t.assert.strictEqual(
+    store.read().plans.some((one) => one.projectId === id),
+    false,
+  );
 });
 
 test("Zulip comes back as it was", async (t) => {

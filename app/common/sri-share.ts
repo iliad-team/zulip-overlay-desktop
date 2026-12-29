@@ -19,6 +19,7 @@ import {
   type SriPerson,
   sriAnswerSchema,
   sriEventSchema,
+  sriFollowCardSchema,
   sriPaperSchema,
   sriPlanSchema,
   sriProjectSchema,
@@ -95,13 +96,27 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
       continue;
     }
 
-    const {id, projectId: _, people, items, event, reading, ...rest} = plan;
+    const {
+      id,
+      projectId: _,
+      people,
+      items,
+      event,
+      reading,
+      ownerId,
+      ...rest
+    } = plan;
+    if (ownerId !== null) {
+      named.add(ownerId);
+    }
+
     for (const one of people) {
       named.add(one.personId);
     }
 
     docs.set(shareKey("plan", id), {
       ...rest,
+      owner: who(ownerId),
       people: people.flatMap((one) => {
         const person = who(one.personId);
         return person ? [{who: person, role: one.role}] : [];
@@ -602,10 +617,37 @@ export function applyDocs(
           .array(z.looseObject({id: z.string()}))
           .catch([])
           .parse(body.reading);
+        // A card of what follows that cannot be read (written by a tool, or
+        // by a later version) is left out; the meeting and its other cards
+        // stand.
+        const follow = z
+          .looseObject({
+            cards: z.array(z.unknown()).catch([]),
+            by: z.string().catch(""),
+            from: z.string().catch(""),
+          })
+          .nullable()
+          .catch(null)
+          .parse(body.follow);
         const read = sriPlanSchema.safeParse({
           ...body,
           id,
           projectId,
+          ownerId: personOf(library, body.owner)?.id ?? null,
+          follow:
+            follow === null
+              ? null
+              : {
+                  ...follow,
+                  // Longer than is kept, they are cut, not refused.
+                  by: follow.by.slice(0, 120),
+                  from: follow.from.slice(0, 300),
+                  cards: follow.cards
+                    .filter(
+                      (card) => sriFollowCardSchema.safeParse(card).success,
+                    )
+                    .slice(0, 80),
+                },
           reading: reading.map((one) => ({
             ...one,
             paperId:

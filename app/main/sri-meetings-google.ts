@@ -82,6 +82,23 @@ export type CalendarEvent = {
   // ("RRULE:FREQ=WEEKLY;COUNT=5").
   recurrence?: string[];
 };
+// An event that is in the calendar already, as far as a meeting is made of
+// it: for one that repeats, each occurrence is one of these, with `master`
+// the repeating event it is of.
+export type CalendarFound = {
+  id: string;
+  master: string;
+  title: string;
+  start: string; // ISO
+  end: string;
+  zone: string; // "" if the calendar does not say
+  url: string;
+  meet: string;
+  organiser: string;
+  mine: boolean;
+  attendees: string[];
+};
+
 // One occurrence of a repeating event: its own event, and the day the
 // series gives it (in the series' time zone), whatever day it was moved to.
 export type CalendarInstance = CalendarSaved & {slot: string};
@@ -812,6 +829,77 @@ export class Google {
       url: saved.data.htmlLink,
       meet: saved.data.hangoutLink,
     };
+  }
+
+  // What is in the person's calendar from now on for so many days: events
+  // with a time (not whole days), those that repeat one by one.
+  async upcoming(days: number): Promise<CalendarFound[]> {
+    this.calendarAllowed();
+    const from = new Date(Date.now() - 12 * 3_600_000);
+    const items = await this.all(
+      "your calendar",
+      `${this.endpoints.calendar}/calendars/primary/events`,
+      "items",
+      {
+        singleEvents: "true",
+        orderBy: "startTime",
+        timeMin: from.toISOString(),
+        timeMax: new Date(from.getTime() + days * 86_400_000).toISOString(),
+        maxResults: "250",
+      },
+    );
+    const event = z.looseObject({
+      id: z.string().regex(eventId),
+      status: z.string().optional(),
+      recurringEventId: z.string().regex(eventId).optional(),
+      summary: z.string().catch(""),
+      htmlLink: z.string().catch(""),
+      hangoutLink: z.string().catch(""),
+      start: z.looseObject({
+        dateTime: z.string().optional(),
+        timeZone: z.string().optional(),
+      }),
+      end: z.looseObject({dateTime: z.string().optional()}),
+      organizer: z
+        .looseObject({
+          email: z.string().catch(""),
+          self: z.boolean().catch(false),
+        })
+        .optional(),
+      attendees: z
+        .array(z.looseObject({email: z.string().catch("")}))
+        .catch([]),
+    });
+    return items.flatMap((item) => {
+      const read = event.safeParse(item);
+      if (
+        !read.success ||
+        read.data.status === "cancelled" ||
+        read.data.start.dateTime === undefined ||
+        read.data.end.dateTime === undefined
+      ) {
+        return [];
+      }
+
+      const one = read.data;
+      return [
+        {
+          id: one.id,
+          master: one.recurringEventId ?? "",
+          title: one.summary.trim() === "" ? "(no title)" : one.summary.trim(),
+          start: one.start.dateTime!,
+          end: one.end.dateTime!,
+          zone: one.start.timeZone ?? "",
+          url: one.htmlLink,
+          meet: one.hangoutLink,
+          organiser: (one.organizer?.email ?? "").toLowerCase(),
+          mine: one.organizer?.self ?? false,
+          attendees: one.attendees
+            .map((each) => each.email.toLowerCase())
+            .filter(Boolean),
+        },
+      ];
+    });
   }
 
   // The occurrences of a repeating event, each an event of its own that

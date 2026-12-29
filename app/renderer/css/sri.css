@@ -3510,3 +3510,62 @@ summary.sri-brief-heading:hover {
 .sri-plan-part .sri-step:last-child {
   border-bottom: 0;
 }
+
+/* ------------------------------------- memo, charter and a meeting's record */
+
+.sri-plan-memo,
+.sri-plan-charter,
+.sri-plan-record {
+  margin-bottom: 22px;
+}
+
+.sri-memo-note {
+  max-width: 760px;
+  margin: 6px 0;
+}
+
+/* A memo or a charter as it is read: each part named, then what it says. */
+.sri-charter {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 14px;
+  margin: 4px 0 8px;
+}
+
+.sri-charter dt {
+  color: var(--sri-muted);
+  font-size: 12px;
+}
+
+.sri-charter dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.sri-charter-shown,
+.sri-memo-read {
+  margin: 6px 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--sri-line);
+  border-radius: var(--sri-radius);
+}
+
+.sri-memo-blockers {
+  margin: 4px 0;
+  white-space: pre-wrap;
+}
+
+.sri-plan-owner-choice {
+  max-width: 420px;
+  margin-top: 10px;
+}
+
+.sri-follow-state[data-state="waiting"] {
+  color: var(--sri-muted);
+}
+
+.sri-follow-state[data-state="drafted"] {
+  color: var(--sri-accent);
+  font-weight: 600;
+}

@@ -27,6 +27,7 @@ import {
   personNamed,
   planLead,
   planPeople,
+  seriesNeighbours,
 } from "./sri.ts";
 
 // The most of the notes that is sent: longer notes are cut at a line.
@@ -61,6 +62,21 @@ export const followRequestSchema = z.object({
   notes: z.string().max(followNotesLimit),
   people: z.array(z.string()), // Who can own a to-do or be in a meeting
   questions: z.array(z.object({id: z.string(), text: z.string()})),
+  // The project's to-dos that are not done, those of the meeting before
+  // this one in its series first: what a `status` may be proposed for.
+  commitments: z.array(
+    z.object({
+      id: z.string(),
+      text: z.string(),
+      owner: z.string(),
+      due: z.string().nullable(),
+      status: z.string(),
+      fromLast: z.boolean(), // Made at the meeting before this one
+    }),
+  ),
+  // The day the next meeting of the series is on, which a new to-do is
+  // due by unless another day was said; null if there is none.
+  nextMeeting: z.string().nullable(),
 });
 export type FollowRequest = z.infer<typeof followRequestSchema>;
 
@@ -76,11 +92,49 @@ export const followProposalSchema = z.discriminatedUnion("kind", [
     text: cardText,
     ...sourced,
   }),
-  // Something to do; `owner` one of the request's `people`, or "".
+  // Something to do; `owner` one of the request's `people`, or ""; `due`
+  // the day it is to be done by, if one was said.
   z.object({
     kind: z.literal("todo"),
     text: cardText,
     owner: z.string().max(120).catch(""),
+    due: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/v)
+      .nullable()
+      .catch(null),
+    ...sourced,
+  }),
+  // Where one of the request's `commitments` stands after the meeting
+  // (`step`: its id): done, at risk, or renegotiated, then with its new
+  // words and day where those changed.
+  z.object({
+    kind: z.literal("status"),
+    step: z.string(),
+    status: z.enum(["open", "done", "risk", "renegotiated"]),
+    text: z.string().max(240).catch(""),
+    due: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/v)
+      .nullable()
+      .catch(null),
+    ...sourced,
+  }),
+  // A decision the meeting took, for its record.
+  z.object({kind: z.literal("decision"), text: cardText, ...sourced}),
+  // The charter of the sprint, after its kick-off.
+  z.object({
+    kind: z.literal("charter"),
+    object: z.string().max(3000).catch(""),
+    hypothesis: z.string().max(3000).catch(""),
+    success: z.string().max(3000).catch(""),
+    deliverables: z.string().max(3000).catch(""),
+    criteria: z.string().max(3000).catch(""),
+    decisionDay: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/v)
+      .nullable()
+      .catch(null),
     ...sourced,
   }),
   // The answer the meeting gave to one of the request's `questions`.
@@ -166,6 +220,7 @@ export function followRequest(
     library.people.find((one) => one.id === id)?.name ?? "";
   const project = library.projects.find((one) => one.id === plan.projectId);
   const inIt = planPeople(library, plan);
+  const {before, after} = seriesNeighbours(library, plan);
   let text = notes.trim();
   if (text.length > followNotesLimit) {
     // Cut at the end of a line, unless that would lose much of it.
@@ -207,6 +262,18 @@ export function followRequest(
     questions: library.questions
       .filter((one) => one.projectId === plan.projectId)
       .map((one) => ({id: one.id, text: one.text})),
+    commitments: (project?.tasks ?? [])
+      .filter((step) => !step.done)
+      .map((step) => ({
+        id: step.id,
+        text: step.text,
+        owner: name(step.ownerId),
+        due: step.due,
+        status: step.status,
+        fromLast: before !== undefined && step.planId === before.id,
+      }))
+      .toSorted((a, b) => Number(b.fromLast) - Number(a.fromLast)),
+    nextMeeting: after?.date ?? null,
   };
 }
 
@@ -228,8 +295,22 @@ export function followCards(
   );
   const known = (name: string): string =>
     personNamed(library, name)?.name ?? name.trim();
+  const steps = new Set(
+    library.projects
+      .find((one) => one.id === plan.projectId)
+      ?.tasks.map((step) => step.id),
+  );
   const blank = {
     id: "",
+    stepId: null,
+    status: null,
+    fields: {
+      object: "",
+      hypothesis: "",
+      success: "",
+      deliverables: "",
+      criteria: "",
+    },
     state: "proposed" as const,
     text: "",
     questionId: null,
@@ -270,7 +351,42 @@ export function followCards(
       }
 
       case "todo": {
-        card = {...blank, kind: "todo", owner: known(one.owner)};
+        card = {...blank, kind: "todo", owner: known(one.owner), date: one.due};
+        break;
+      }
+
+      case "status": {
+        card = steps.has(one.step)
+          ? {
+              ...blank,
+              kind: "status",
+              stepId: one.step,
+              status: one.status,
+              // Its new words and day, where it was renegotiated.
+              text: one.status === "renegotiated" ? one.text.trim() : "",
+              date: one.status === "renegotiated" ? one.due : null,
+            }
+          : undefined;
+        break;
+      }
+
+      case "decision": {
+        card = {...blank, kind: "decision"};
+        break;
+      }
+
+      case "charter": {
+        const {object, hypothesis, success, deliverables, criteria} = one;
+        card = [object, hypothesis, success, deliverables, criteria].some(
+          (each) => each.trim() !== "",
+        )
+          ? {
+              ...blank,
+              kind: "charter",
+              fields: {object, hypothesis, success, deliverables, criteria},
+              date: one.decisionDay,
+            }
+          : undefined;
         break;
       }
 
@@ -300,9 +416,19 @@ export function followCards(
       continue;
     }
 
-    card.text = (one.kind === "meeting" ? one.title : one.text).slice(0, 5000);
+    if (one.kind === "meeting") {
+      card.text = one.title.slice(0, 5000);
+    } else if (one.kind !== "status" && one.kind !== "charter") {
+      card.text = one.text.slice(0, 5000);
+    }
+
     card.source = one.source.trim();
-    const same = JSON.stringify([card.kind, card.questionId, card.text]);
+    const same = JSON.stringify([
+      card.kind,
+      card.questionId,
+      card.stepId,
+      card.text,
+    ]);
     if (!seen.has(same)) {
       seen.add(same);
       cards.push({...card, id: newId()});

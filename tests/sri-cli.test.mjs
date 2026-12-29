@@ -9,7 +9,12 @@ import path from "node:path";
 import test from "node:test";
 
 import {applyDocs, sharedDocs} from "../app/common/sri-share.ts";
-import {emptyLibrary, planTimes, sriLibrarySchema} from "../app/common/sri.ts";
+import {
+  emptyLibrary,
+  planTimes,
+  sriFollowCardSchema,
+  sriLibrarySchema,
+} from "../app/common/sri.ts";
 import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 import {run, transport} from "../sri-cli/sri.mjs";
@@ -267,49 +272,30 @@ test("everything the tool writes is something the app reads", async (t) => {
   );
   assert.equal(plan.items[0].outcome, "Agreed: unique.");
 
-  // And what the app would send back of it is what is there: the tool left
-  // nothing in a form the app would rewrite. The app only says what the
-  // tool does not know of yet: that a next step is nobody's, came out of
-  // no meeting, has no day it is due by, and stands where its tick says
-  // (done or open) with nobody having said so; that nothing is to be read
-  // before the meeting, and that nothing was drafted to follow it; and
-  // that the meeting is a plain one of no series, with no parts on its
-  // agenda and nothing decided.
+  // The meeting the agent planned is the person's, a plain one of no
+  // series; and the step it ticked is done, with who said so.
+  assert.equal(name(plan.ownerId), 11);
+  assert.deepEqual(
+    [plan.type, plan.series, plan.follow],
+    ["plain", null, null],
+  );
+  assert.deepEqual(
+    project.tasks.map((step) => [
+      step.status,
+      step.history.map((entry) => [entry.status, entry.by]),
+    ]),
+    [
+      ["done", [["done", `Ada Park, through their agent ${agentName}`]]],
+      ["open", []],
+    ],
+  );
+
+  // And what the app would send back of it is what is there, to the
+  // letter: the tool left nothing out that the app keeps of a next step or
+  // of a meeting, and nothing in a form the app would rewrite.
   const back = sharedDocs(library, id);
-  const withWhatIsNew = (doc) => {
-    if (doc.kind === "project") {
-      return {
-        ...doc.body,
-        tasks: doc.body.tasks.map((step) => ({
-          ...step,
-          planId: null,
-          owner: null,
-          due: null,
-          status: step.done ? "done" : "open",
-          history: [],
-        })),
-      };
-    }
-
-    return doc.kind === "plan"
-      ? {
-          ...doc.body,
-          reading: [],
-          follow: null,
-          type: "plain",
-          parts: [],
-          decision: "",
-          series: null,
-        }
-      : doc.body;
-  };
-
   for (const doc of read.docs) {
-    assert.deepEqual(
-      back.get(`${doc.kind}/${doc.id}`),
-      withWhatIsNew(doc),
-      doc.kind,
-    );
+    assert.deepEqual(back.get(`${doc.kind}/${doc.id}`), doc.body, doc.kind);
   }
 
   // Everything can be read back in words, by a part of its name.
@@ -2182,5 +2168,1439 @@ test("everything else in the person's SRI, and the app acting for the agent", as
   assert.match(
     await ok("help", "everything"),
     /Let them act through this app/v,
+  );
+});
+
+// The person's computer beside the agent: a library that keeps one project
+// on the service, as the window keeps it up to date (`sync` is one round of
+// that; see tests/sri-share.test.mjs).
+async function personsApp(t, service, title) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-app-"));
+  t.after(async () => fs.rm(directory, {recursive: true, force: true}));
+  const store = new SriStore(directory);
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: zulip.map((one) => ({
+      zulipId: one.user_id,
+      name: one.name,
+      email: `user${one.user_id}@zulip.invalid`,
+    })),
+  });
+  const share = new SriShare(store);
+  store.act({type: "create-project", title, description: ""});
+  const [{id}] = store.read().projects;
+  service.request(11, "POST", "/projects", {id});
+  share.begin(id);
+  const sync = () => {
+    const pulled = service.request(
+      11,
+      "GET",
+      `/projects/${id}?since=${share.revs()[id] ?? 0}`,
+    );
+    let step = share.pulled(id, pulled.body);
+    for (let round = 0; round < 4 && step.changes.length > 0; round++) {
+      const sent = step.changes;
+      const pushed = service.request(11, "POST", `/projects/${id}/docs`, {
+        changes: sent,
+      });
+      step = share.pushed(id, sent, pushed.body);
+    }
+  };
+
+  const person = (zulipId) =>
+    store.read().people.find((one) => one.zulipId === zulipId);
+  // A meeting as the app plans one, with its day and time.
+  const plan = (name, date, time, more = {}) => {
+    store.act({
+      type: "plan-meeting",
+      projectId: id,
+      questionId: null,
+      title: name,
+      ...more,
+    });
+    const made = store.read().plans.at(-1);
+    store.act({
+      type: "save-plan",
+      id: made.id,
+      title: name,
+      date,
+      time,
+      minutes: 60,
+      zone: "Europe/Amsterdam",
+    });
+    return made.id;
+  };
+
+  return {store, id, sync, person, plan};
+}
+
+// A document of a project as the service has it.
+const onService = (service, id, kind, doc) =>
+  service
+    .request(11, "GET", `/projects/${id}`)
+    .body.docs.find((one) => one.kind === kind && one.id === doc).body;
+
+const signed = `Ada Park, through their agent ${agentName}`;
+
+test("next steps are commitments: whose, by when, where they stand, and who said so", async (t) => {
+  const {service, world, sri, ok, json} = await agent(t);
+  world.now = () => new Date("2027-01-12T16:00:00Z");
+  const {store, id, sync, person, plan} = await personsApp(
+    t,
+    service,
+    "Sprint",
+  );
+  const kickoff = plan("Sprint sync", "2027-01-05", "15:00");
+  store.act({type: "plan-repeat", id: kickoff, weeks: 1, count: 3});
+  const [, checkpoint] = store.read().plans.map((one) => one.id);
+  sync();
+  const elsewhere = await json("project", "new", "Other");
+  const stray = await json("meeting", "add", "other", "Elsewhere");
+
+  // Steps are added as someone's, with a day, out of a meeting.
+  const added = await json(
+    "step",
+    "add",
+    "sprint",
+    "Run the sweep",
+    "Write the probe",
+    "--owner",
+    "noor",
+    "--due",
+    "2027-01-11",
+    "--meeting",
+    kickoff,
+  );
+  const [sweep, probe] = added.steps;
+  assert.deepEqual(
+    [sweep.owner, sweep.planId, sweep.due, sweep.status, sweep.history],
+    [{z: 12, n: "Noor Haddad"}, kickoff, "2027-01-11", "open", []],
+  );
+  const plain = await json("step", "add", "sprint", "Tidy up");
+  // A meeting of another project is not one a step comes out of.
+  const wrong = await sri("step", "add", "sprint", "X", "--meeting", stray.id);
+  assert.equal(wrong.code, 1);
+  assert.match(
+    wrong.stderr,
+    /The meeting "Elsewhere" is of the project "Other", not of "Sprint"/v,
+  );
+  assert.ok(elsewhere.id);
+
+  // Where a step stands is set with who said so, and at which meeting.
+  const risk = await ok(
+    "step",
+    "set",
+    "run the sweep",
+    "--status",
+    "risk",
+    "--at",
+    checkpoint,
+  );
+  assert.match(
+    risk,
+    /Changed the next step \w{8} "Run the sweep"; it is at risk, due Mon 2027-01-11:\n {2}next step now at risk \(was open\): Run the sweep\n {2}recorded with the step: at risk, by Ada Park, through their agent Claude in a test, at the meeting "Sprint sync"/v,
+  );
+  assert.match(
+    await ok(
+      "step",
+      "set",
+      probe.id,
+      "--status",
+      "renegotiated",
+      "--text",
+      "Write the probe for layer 6",
+      "--due",
+      "2027-01-19",
+      "--at",
+      checkpoint,
+    ),
+    /next step reworded: "Write the probe" → "Write the probe for layer 6"\n {2}next step now renegotiated \(was open\)[^\n]*\n {2}next step due Tue 2027-01-19 \(was Mon 2027-01-11\)/v,
+  );
+  // Without a status, an owner, a day or other words are changed and no
+  // record is kept; and a tick keeps the record in step.
+  await ok("step", "set", "tidy up", "--owner", "me", "--due", "2027-01-15");
+  await ok("step", "done", "tidy up");
+  await ok("step", "undone", "tidy up");
+  await ok("step", "done", "tidy up");
+  assert.match(
+    await ok("step", "set", "tidy up", "--status", "done"),
+    /It was so already/v,
+  );
+  for (const [words, why] of [
+    [
+      ["--status", "late"],
+      /--status is one of: open, done, risk, renegotiated/v,
+    ],
+    [["--due", "Friday"], /--due is a day written as YYYY-MM-DD/v],
+    [["--owner", "Nobody Atall"], /Nobody of the organization is called/v],
+    [["--at", checkpoint], /say --status as well/v],
+    [["--status", "risk", "--at", stray.id], /is of the project "Other"/v],
+    [[], /Say what to change: --status, --due, --owner or --text\./v],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const refused = await sri("step", "set", "tidy up", ...words);
+    assert.equal(refused.code, 1, words.join(" "));
+    assert.match(refused.stderr, why);
+  }
+
+  // The app reads all of it: whose, the day, the meeting, where each stands
+  // and the record of who said so, as its own `changeStep` writes it.
+  sync();
+  const read = Object.fromEntries(
+    store.read().projects[0].tasks.map((step) => [step.id, step]),
+  );
+  assert.deepEqual(
+    {
+      ...read[sweep.id],
+      history: read[sweep.id].history.map(({at: _, ...entry}) => entry),
+    },
+    {
+      id: sweep.id,
+      text: "Run the sweep",
+      done: false,
+      ownerId: person(12).id,
+      planId: kickoff,
+      due: "2027-01-11",
+      status: "risk",
+      history: [
+        {by: signed, status: "risk", planId: checkpoint, text: "", due: null},
+      ],
+    },
+  );
+  assert.deepEqual(
+    [
+      read[probe.id].text,
+      read[probe.id].due,
+      read[probe.id].status,
+      read[probe.id].done,
+      read[probe.id].history.map(({at: _, ...entry}) => entry),
+    ],
+    [
+      "Write the probe for layer 6",
+      "2027-01-19",
+      "renegotiated",
+      false,
+      [
+        {
+          by: signed,
+          status: "renegotiated",
+          planId: checkpoint,
+          // What it said and when it was due before.
+          text: "Write the probe",
+          due: "2027-01-11",
+        },
+      ],
+    ],
+  );
+  assert.deepEqual(
+    [
+      read[plain.steps[0].id].ownerId,
+      read[plain.steps[0].id].due,
+      read[plain.steps[0].id].status,
+      read[plain.steps[0].id].done,
+      read[plain.steps[0].id].history.map((entry) => [
+        entry.status,
+        entry.by,
+        entry.planId,
+      ]),
+    ],
+    [
+      person(11).id,
+      "2027-01-15",
+      "done",
+      true,
+      [
+        ["done", signed, null],
+        ["open", signed, null],
+        ["done", signed, null],
+      ],
+    ],
+  );
+  // What the tool wrote is what the app would write: nothing is rewritten.
+  assert.deepEqual(
+    sharedDocs(store.read(), id).get(`project/${id}`),
+    onService(service, id, "project", id),
+  );
+
+  // The person sets one in the app; the agent's lists say all of it.
+  store.act({
+    type: "set-task",
+    projectId: id,
+    id: sweep.id,
+    status: "done",
+    by: "Ada Park",
+    at: checkpoint,
+  });
+  sync();
+  const listed = await ok("step", "list", "sprint");
+  for (const words of [
+    /\[x\] \w{8} {2}Run the sweep {2}\(Noor Haddad; due Mon 2027-01-11\)/v,
+    /\[ \] \w{8} {2}Write the probe for layer 6 {2}\(Noor Haddad; due Tue 2027-01-19; renegotiated\)/v,
+    /\[x\] \w{8} {2}Tidy up {2}\(Ada Park; due Fri 2027-01-15\)/v,
+  ]) {
+    assert.match(listed, words);
+  }
+
+  await ok("step", "set", probe.id, "--due", "2027-01-08");
+  assert.match(
+    await ok("show", "sprint"),
+    /\[ \] \w{8} {2}Write the probe for layer 6 {2}\(Noor Haddad; due Fri 2027-01-08, overdue; renegotiated\)/v,
+  );
+  const shown = await ok("step", "show", "run the sweep");
+  for (const words of [
+    "Whose: Noor Haddad",
+    "Due: Mon 2027-01-11",
+    "Stands: done",
+    "Came out of the meeting ",
+    "What became of it:",
+    `at risk, by ${signed}, at the meeting `,
+    "done, by Ada Park, at the meeting ",
+  ]) {
+    assert.ok(shown.includes(words), `${words}\n---\n${shown}`);
+  }
+
+  assert.match(
+    await ok("step", "show", probe.id),
+    /renegotiated, by Ada Park, through their agent Claude in a test, at the meeting \w{8} "Sprint sync" \(before that: "Write the probe", due 2027-01-11\)/v,
+  );
+  const data = await json("step", "list", "sprint");
+  assert.deepEqual(
+    data.steps.map((step) => [step.text, step.status, step.overdue]),
+    [
+      ["Run the sweep", "done", false],
+      ["Write the probe for layer 6", "renegotiated", true],
+      ["Tidy up", "done", false],
+    ],
+  );
+  assert.match(
+    await ok("help", "step"),
+    /--status\s+renegotiated, --text and --due are its new words and day/v,
+  );
+});
+
+test("what follows from a meeting is proposed by the agent and decided in the app", async (t) => {
+  const {service, world, sri, ok, json, home} = await agent(t);
+  world.now = () => new Date("2027-01-12T16:00:00Z");
+  const {store, id, sync, person, plan} = await personsApp(
+    t,
+    service,
+    "Sprint",
+  );
+  const library = () => store.read();
+  const planOf = (planId) => library().plans.find((one) => one.id === planId);
+  store.act({
+    type: "ask",
+    text: "Does the probe transfer?",
+    detail: "",
+    projectId: id,
+  });
+  store.act({type: "ask", text: "Which width?", detail: "", projectId: id});
+  const [transfer, width] = library().questions;
+  // A sprint of four weekly meetings, led by Noor; and besides it a meeting
+  // that is nobody's and one that is Noor's.
+  const kickoff = plan("Sprint sync", "2027-01-05", "15:00");
+  store.act({
+    type: "plan-role",
+    id: kickoff,
+    personId: person(12).id,
+    role: "Lead",
+  });
+  store.act({type: "plan-repeat", id: kickoff, weeks: 1, count: 4});
+  const [, checkpoint, third] = library().plans.map((one) => one.id);
+  const hallway = plan("Hallway chat", "2027-01-08", null);
+  store.act({type: "plan-owner", id: hallway, ownerId: null});
+  const noors = plan("Noor's review", "2027-01-07", "10:00");
+  store.act({type: "plan-owner", id: noors, ownerId: person(12).id});
+  store.change((draft) => {
+    draft.plans.find((one) => one.id === checkpoint).event = {
+      id: "e2",
+      url: "https://calendar.invalid/event?eid=e2",
+      meet: "https://meet.invalid/abc-defg-hij",
+      invited: ["noor@iliad.ac"],
+      sentAt: "2027-01-02T10:00:00.000Z",
+      by: person(11).id,
+      master: "series1",
+      organiser: "ada@iliad.ac",
+      foreign: false,
+    };
+  });
+  sync();
+
+  // The person's meetings that have started and have no cards wait.
+  const waiting = await json("meeting", "waiting");
+  assert.deepEqual(
+    waiting.meetings.map((one) => [
+      one.id,
+      one.type,
+      one.series,
+      one.start,
+      one.held,
+      one.meet,
+      one.eventUrl,
+    ]),
+    [
+      [
+        kickoff,
+        "kickoff",
+        {at: 1, of: 4},
+        "2027-01-05T14:00:00.000Z",
+        false,
+        "",
+        "",
+      ],
+      [
+        checkpoint,
+        "checkpoint",
+        {at: 2, of: 4},
+        "2027-01-12T14:00:00.000Z",
+        false,
+        "https://meet.invalid/abc-defg-hij",
+        "https://calendar.invalid/event?eid=e2",
+      ],
+    ],
+  );
+  const inWords = await ok("meeting", "waiting");
+  for (const words of [
+    /^\w{8} {2}Sprint sync {2}\(kick-off, 1 of 4 in its series; in "Sprint" \w{8}\)\n {10}Tue 2027-01-05 15:00 Europe\/Amsterdam \(14:00 UTC\), 60 min; not marked held\n {10}Not in Google Calendar\./v,
+    /Sprint sync {2}\(checkpoint, 2 of 4 in its series; in "Sprint" \w{8}\)\n[^\n]*\n {10}In Ada Park's Google Calendar since 2027-01-02, Meet: https:\/\/meet\.invalid\/abc-defg-hij\.\n {10}Its event in the calendar: https:\/\/calendar\.invalid\/event\?eid=e2/v,
+    /2 meetings wait for what follows from them\. For each: sri meeting context ID, then sri meeting propose ID FILE/v,
+    /\(1 meeting that took place is nobody's, and not listed: --unowned lists those too\./v,
+  ]) {
+    assert.match(inWords, words);
+  }
+
+  assert.deepEqual(
+    (await json("meeting", "waiting", "--unowned")).meetings.map((one) => [
+      one.id,
+      one.owned,
+    ]),
+    [
+      [kickoff, true],
+      [hallway, false],
+      [checkpoint, true],
+    ],
+  );
+  // The meetings of a series have one name: they are told apart by day.
+  const which = await sri("meeting", "context", "sprint sync");
+  assert.match(
+    which.stderr,
+    /"sprint sync" matches 4 meetings; say it by its id:\n {2}\w{8} {2}Sprint sync {2}\(Tue 2027-01-05, kick-off, 1 of 4 in its series\)\n {2}\w{8} {2}Sprint sync {2}\(Tue 2027-01-12, checkpoint, 2 of 4 in its series\)/v,
+  );
+
+  // What the checkpoint is held against: the commitments of the kick-off.
+  const steps = await json(
+    "step",
+    "add",
+    "sprint",
+    "Run the sweep",
+    "Write the probe",
+    "--owner",
+    "Noor Haddad",
+    "--due",
+    "2027-01-11",
+    "--meeting",
+    kickoff,
+  );
+  const [sweep, probe] = steps.steps;
+  await ok("step", "add", "sprint", "Order the GPUs");
+  await ok("meeting", "question", checkpoint, "transfer", "--goal", "Decide");
+  const context = await json("meeting", "context", checkpoint);
+  assert.deepEqual(context.meeting, {
+    id: checkpoint,
+    project: id,
+    projectTitle: "Sprint",
+    title: "Sprint sync",
+    type: "checkpoint",
+    date: "2027-01-12",
+    time: "15:00",
+    zone: "Europe/Amsterdam",
+    minutes: 60,
+    start: "2027-01-12T14:00:00.000Z",
+    held: false,
+    owner: "Ada Park",
+    lead: "Noor Haddad",
+    people: [
+      {name: "Ada Park", role: ""},
+      {name: "Noor Haddad", role: "Lead"},
+    ],
+    guests: [],
+    thread: "",
+    meet: "https://meet.invalid/abc-defg-hij",
+    eventUrl: "https://calendar.invalid/event?eid=e2",
+  });
+  assert.deepEqual(
+    [
+      context.series.at,
+      context.series.of,
+      context.series.before.id,
+      context.series.after.id,
+      context.nextMeeting,
+    ],
+    [2, 4, kickoff, third, "2027-01-19"],
+  );
+  assert.deepEqual(
+    context.agenda.parts.map((part) => [part.kind, part.title, part.minutes]),
+    [
+      ["commitments", "Commitment check", 10],
+      ["blockers", "Blockers and key updates", 20],
+      ["next", "Next week's commitments", 10],
+    ],
+  );
+  assert.deepEqual(context.agenda.questions, [
+    {
+      id: transfer.id,
+      text: "Does the probe transfer?",
+      goal: "Decide",
+      success: "",
+      toTry: "",
+      tried: "",
+      owner: "",
+      agreed: "",
+    },
+  ]);
+  assert.deepEqual(context.commitments, [
+    {
+      id: sweep.id,
+      text: "Run the sweep",
+      owner: "Noor Haddad",
+      due: "2027-01-11",
+      status: "open",
+      overdue: true,
+      meeting: kickoff,
+    },
+    {
+      id: probe.id,
+      text: "Write the probe",
+      owner: "Noor Haddad",
+      due: "2027-01-11",
+      status: "open",
+      overdue: true,
+      meeting: kickoff,
+    },
+  ]);
+  assert.deepEqual(
+    [
+      context.made,
+      context.open.map((step) => step.text),
+      context.memo,
+      context.charter,
+      context.decision,
+      context.summary,
+      context.decisions,
+      context.people,
+      context.questions.map((one) => one.text),
+      context.follow,
+      context.cards,
+    ],
+    [
+      [],
+      ["Order the GPUs"],
+      null,
+      null,
+      "",
+      "",
+      [],
+      ["Ada Park", "Noor Haddad"],
+      ["Does the probe transfer?", "Which width?"],
+      null,
+      [],
+    ],
+  );
+  const read = await ok("meeting", "context", checkpoint);
+  for (const words of [
+    "Type: checkpoint, 2 of 4 in its series (every week)",
+    "The meeting before it: ",
+    "Owner of the meeting: Ada Park",
+    "Lead: Noor Haddad",
+    "People: Ada Park, Noor Haddad (Lead)",
+    "Commitment check (10 min)  [commitments]",
+    "   Goal: Decide",
+    "## Commitments of the meeting before it (2)",
+    "Run the sweep  (Noor Haddad; due Mon 2027-01-11, overdue; open)",
+    "## The project's other open next steps (1)",
+    "Order the GPUs  (nobody's; no day; open)",
+    "## The people who can be named on a card\nAda Park, Noor Haddad",
+    "## Cards on it: none yet",
+    "(A new to-do is due by the next meeting of the series, Tue 2027-01-19, unless another day was said.)",
+  ]) {
+    assert.ok(read.includes(words), `${words}\n---\n${read}`);
+  }
+
+  // The agent proposes; ids and names as the tool takes them everywhere.
+  const before = {
+    project: onService(service, id, "project", id),
+    plan: onService(service, id, "plan", checkpoint),
+  };
+  const file = path.join(home, "cards.json");
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      from: "the transcript of 12 January",
+      cards: [
+        {
+          kind: "outcome",
+          question: transfer.id.slice(0, 8),
+          text: " It transfers to layer 6. ",
+          source: "Noor reported the layer 6 result.",
+        },
+        {
+          kind: "todo",
+          text: "Repeat it at width 4096",
+          owner: "noor",
+          due: "2027-01-19",
+        },
+        {kind: "status", step: sweep.id.slice(0, 8), status: "done"},
+        {
+          kind: "status",
+          step: "write the probe",
+          status: "renegotiated",
+          text: "Write the probe for layers 6 and 8",
+          due: "2027-01-26",
+        },
+        {kind: "decision", text: "Keep the linear probe."},
+        {kind: "answer", question: "which width", text: "4096 is enough."},
+        {
+          kind: "meeting",
+          title: "Width review",
+          date: "2027-01-21",
+          time: "10:00",
+          questions: ["which width"],
+          people: [{name: "Noor Haddad", role: "Lead"}, {name: "me"}],
+        },
+        {
+          kind: "charter",
+          object: "The probe basis",
+          hypothesis: "It transfers across layers",
+          deliverables: "A write-up",
+          decisionDay: "2027-01-26",
+        },
+        {kind: "post", text: "The probe transfers.\nNext: width 4096."},
+      ],
+    }),
+  );
+  const said = await ok("meeting", "propose", checkpoint, file);
+  for (const words of [
+    /^Put 9 cards on the meeting \w{8} "Sprint sync" of "Sprint", for a person to say yes or no to: 1 agreed on a question, 1 to-do, 2 statuses of to-dos, 1 decision, 1 answer, 1 follow-up meeting, 1 sprint charter, 1 summary\./v,
+    /\[open\] \w{8} {2}agreed on "Does the probe transfer\?": "It transfers to layer 6\."/v,
+    /\[open\] \w{8} {2}to-do "Repeat it at width 4096" \(Noor Haddad; due Tue 2027-01-19\)/v,
+    /\[open\] \w{8} {2}the to-do "Run the sweep" is done/v,
+    /the to-do "Write the probe" is renegotiated; it now reads "Write the probe for layers 6 and 8"; it is now due Tue 2027-01-26/v,
+    /follow-up meeting "Width review", Thu 2027-01-21 10:00, with Noor Haddad \(Lead\), Ada Park, about "Which width\?"/v,
+    /sprint charter \(object of study, hypothesis for the month, 4-week deliverables; decision meeting Tue 2027-01-26\)/v,
+    /Nothing was carried out: nothing changed but the cards\. Each is done when a person says yes to it on the meeting's page in the app/v,
+    /The meeting is now marked as held\./v,
+  ]) {
+    assert.match(said, words);
+  }
+
+  // Nothing but the cards changed, and that the meeting was held.
+  const after = onService(service, id, "plan", checkpoint);
+  assert.deepEqual(onService(service, id, "project", id), before.project);
+  assert.deepEqual(
+    {...after, follow: null, held: false},
+    {...before.plan, follow: null, held: false},
+  );
+  assert.equal(after.held, true);
+  assert.deepEqual(
+    [after.follow.by, after.follow.from, after.follow.announced],
+    [signed, "the transcript of 12 January", false],
+  );
+  assert.equal(after.follow.draftedAt, "2027-01-12T16:00:00.000Z");
+  // Every card is in the app's own form, with nothing left for it to fill
+  // in: the app leaves out a card it cannot read.
+  assert.equal(after.follow.cards.length, 9);
+  for (const card of after.follow.cards) {
+    assert.deepEqual(sriFollowCardSchema.parse(card), card);
+    assert.equal(card.state, "proposed");
+  }
+
+  assert.deepEqual(
+    after.follow.cards.map((card) => [
+      card.kind,
+      card.text,
+      card.questionId,
+      card.stepId,
+      card.status,
+      card.owner,
+      card.date,
+      card.time,
+    ]),
+    [
+      [
+        "outcome",
+        "It transfers to layer 6.",
+        transfer.id,
+        null,
+        null,
+        "",
+        null,
+        null,
+      ],
+      [
+        "todo",
+        "Repeat it at width 4096",
+        null,
+        null,
+        null,
+        "Noor Haddad",
+        "2027-01-19",
+        null,
+      ],
+      ["status", "", null, sweep.id, "done", "", null, null],
+      [
+        "status",
+        "Write the probe for layers 6 and 8",
+        null,
+        probe.id,
+        "renegotiated",
+        "",
+        "2027-01-26",
+        null,
+      ],
+      ["decision", "Keep the linear probe.", null, null, null, "", null, null],
+      ["answer", "4096 is enough.", width.id, null, null, "", null, null],
+      ["meeting", "Width review", null, null, null, "", "2027-01-21", "10:00"],
+      ["charter", "", null, null, null, "", "2027-01-26", null],
+      [
+        "post",
+        "The probe transfers.\nNext: width 4096.",
+        null,
+        null,
+        null,
+        "",
+        null,
+        null,
+      ],
+    ],
+  );
+  assert.equal(
+    after.follow.cards[0].source,
+    "Noor reported the layer 6 result.",
+  );
+  assert.deepEqual(after.follow.cards[6].questions, [width.id]);
+  assert.deepEqual(after.follow.cards[6].people, [
+    {name: "Noor Haddad", role: "Lead"},
+    {name: "Ada Park", role: ""},
+  ]);
+  assert.deepEqual(after.follow.cards[7].fields, {
+    object: "The probe basis",
+    hypothesis: "It transfers across layers",
+    success: "",
+    deliverables: "A write-up",
+    criteria: "",
+  });
+  const proposed = await json("meeting", "show", checkpoint);
+  assert.deepEqual(proposed.follow.cards, after.follow.cards);
+  assert.match(
+    await ok("log"),
+    /proposal put on it: decision "Keep the linear probe\."/v,
+  );
+
+  // The app has all nine, and it no longer waits.
+  sync();
+  assert.deepEqual(
+    planOf(checkpoint).follow.cards.map((card) => card.id),
+    after.follow.cards.map((card) => card.id),
+  );
+  assert.equal(planOf(checkpoint).held, true);
+  assert.deepEqual(
+    (await json("meeting", "waiting")).meetings.map((one) => one.id),
+    [kickoff],
+  );
+
+  // Cards nobody has decided are not written over unasked.
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      from: "a second reading",
+      cards: [{kind: "decision", text: "Drop the MLP probe."}],
+    }),
+  );
+  const inTheWay = await sri("meeting", "propose", checkpoint, file);
+  assert.equal(inTheWay.code, 1);
+  assert.match(
+    inTheWay.stderr,
+    /The meeting has 9 cards that nobody has said yes or no to yet \(drafted 2027-01-12 by Ada Park, through their agent Claude in a test\), and new ones would take their place\. Nothing was put on the meeting\.[\s\S]*--replace/v,
+  );
+  assert.deepEqual(onService(service, id, "plan", checkpoint), after);
+
+  // Saying yes in the app does what each card says, as the person.
+  const card = (kind, at = 0) =>
+    planOf(checkpoint).follow.cards.filter((one) => one.kind === kind)[at];
+  const yes = (one) => {
+    store.act({
+      type: "follow-accept",
+      id: checkpoint,
+      cardId: one.id,
+      by: "Ada Park",
+    });
+  };
+
+  const tasks = () => library().projects[0].tasks;
+  yes(card("status", 0));
+  const swept = tasks().find((step) => step.id === sweep.id);
+  assert.deepEqual(
+    [swept.status, swept.done, swept.history.map(({at: _, ...entry}) => entry)],
+    [
+      "done",
+      true,
+      [
+        {
+          by: "Ada Park",
+          status: "done",
+          planId: checkpoint,
+          text: "",
+          due: null,
+        },
+      ],
+    ],
+  );
+  yes(card("status", 1));
+  const probed = tasks().find((step) => step.id === probe.id);
+  assert.deepEqual(
+    [
+      probed.status,
+      probed.done,
+      probed.text,
+      probed.due,
+      probed.history.map(({at: _, ...entry}) => entry),
+    ],
+    [
+      "renegotiated",
+      false,
+      "Write the probe for layers 6 and 8",
+      "2027-01-26",
+      [
+        {
+          by: "Ada Park",
+          status: "renegotiated",
+          planId: checkpoint,
+          text: "Write the probe",
+          due: "2027-01-11",
+        },
+      ],
+    ],
+  );
+  const todo = card("todo");
+  yes(todo);
+  assert.deepEqual(tasks().at(-1), {
+    id: todo.id,
+    text: "Repeat it at width 4096",
+    done: false,
+    ownerId: person(12).id,
+    planId: checkpoint,
+    due: "2027-01-19",
+    status: "open",
+    history: [],
+  });
+  const decision = card("decision");
+  yes(decision);
+  assert.deepEqual(
+    planOf(checkpoint).decisions.map(({at: _, ...one}) => one),
+    [{id: decision.id, text: "Keep the linear probe.", by: "Ada Park"}],
+  );
+  yes(card("charter"));
+  // The charter is the sprint's: it is kept on the kick-off.
+  assert.equal(planOf(checkpoint).charter, null);
+  const {at: _, approvedAt: __, ...charter} = planOf(kickoff).charter;
+  assert.deepEqual(charter, {
+    object: "The probe basis",
+    hypothesis: "It transfers across layers",
+    success: "",
+    deliverables: "A write-up",
+    criteria: "",
+    decisionDay: "2027-01-26",
+    by: "Ada Park, through their agent Claude in a test",
+    approvedBy: "Ada Park",
+  });
+  yes(card("post"));
+  assert.equal(
+    planOf(checkpoint).summary,
+    "The probe transfers.\nNext: width 4096.",
+  );
+  yes(card("outcome"));
+  assert.equal(planOf(checkpoint).items[0].outcome, "It transfers to layer 6.");
+  const answer = card("answer");
+  yes(answer);
+  assert.deepEqual(
+    library().answers.map((one) => [one.id, one.questionId, one.text]),
+    [[answer.id, width.id, "4096 is enough."]],
+  );
+  const follow = card("meeting");
+  yes(follow);
+  const next = planOf(follow.id);
+  assert.deepEqual(
+    [
+      next.title,
+      next.date,
+      next.time,
+      next.zone,
+      next.people,
+      next.items.map((item) => item.questionId),
+    ],
+    [
+      "Width review",
+      "2027-01-21",
+      "10:00",
+      "Europe/Amsterdam",
+      [
+        {personId: person(12).id, role: "Lead"},
+        {personId: person(11).id, role: ""},
+      ],
+      [width.id],
+    ],
+  );
+  assert.ok(
+    planOf(checkpoint).follow.cards.every(
+      (one) => one.state === "accepted" && one.decidedBy === "Ada Park",
+    ),
+  );
+  sync();
+
+  // The agent reads what became of it.
+  const record = await ok("meeting", "show", checkpoint);
+  for (const words of [
+    "(held)",
+    "Type: checkpoint, 2 of 4 in its series (every week)",
+    "Owner of the meeting: Ada Park",
+    "Part: Commitment check (10 min)  [shows the commitments of the meeting before, and where each stands]",
+    "   Outcome: It transfers to layer 6.",
+    "Sprint charter, kept on the kick-off ",
+    `; written by ${signed} on `,
+    "; approved by Ada Park on ",
+    "  Object of study: The probe basis",
+    "  Decision meeting: Tue 2027-01-26",
+    "Summary:\nThe probe transfers.\nNext: width 4096.",
+    "Decisions:\n- Keep the linear probe.  (Ada Park, ",
+    `What follows from it, as proposed 2027-01-12 by ${signed}, from the transcript of 12 January: 9 cards (0 open, 9 said yes to, 0 said no to)`,
+    '  the to-do "Run the sweep" is done',
+    "    rests on: Noor reported the layer 6 result.",
+  ]) {
+    assert.ok(record.includes(words), `${words}\n---\n${record}`);
+  }
+
+  assert.match(
+    record,
+    /- \[yes, Ada Park \d{4}-\d\d-\d\d\] \w{8} {2}decision "Keep the linear probe\."/v,
+  );
+  const changes = await ok("changes", "sprint");
+  for (const words of [
+    /proposal said yes to by Ada Park: decision "Keep the linear probe\."/v,
+    /decision recorded: "Keep the linear probe\."/v,
+    /summary \+ The probe transfers\./v,
+    /sprint charter written by Ada Park, through their agent Claude in a test/v,
+    /next step ticked: Run the sweep/v,
+    /next step now renegotiated \(was open\): Write the probe for layers 6 and 8/v,
+    /next step added: Repeat it at width 4096 \(Noor Haddad's; due Tue 2027-01-19\)/v,
+  ]) {
+    assert.match(changes, words);
+  }
+
+  const now = await json("meeting", "context", checkpoint);
+  assert.deepEqual(
+    [
+      now.made.map((step) => [step.text, step.owner, step.due]),
+      now.commitments.map((step) => [step.text, step.status, step.due]),
+      now.summary,
+      now.decisions.map((one) => one.text),
+      now.charter.meeting,
+      now.charter.approvedBy,
+      now.cards.map((one) => one.state),
+    ],
+    [
+      [["Repeat it at width 4096", "Noor Haddad", "2027-01-19"]],
+      [
+        ["Run the sweep", "done", "2027-01-11"],
+        ["Write the probe for layers 6 and 8", "renegotiated", "2027-01-26"],
+      ],
+      "The probe transfers.\nNext: width 4096.",
+      ["Keep the linear probe."],
+      kickoff,
+      "Ada Park",
+      Array.from({length: 9}, () => "accepted"),
+    ],
+  );
+
+  // A later draft: what was said yes to stays in front; what was said no
+  // to goes; what is still open goes only when that is asked for.
+  world.stdin = () =>
+    JSON.stringify({
+      from: "a second reading",
+      cards: [
+        {kind: "decision", text: "Drop the MLP probe."},
+        {kind: "todo", text: "Tell Sam", owner: "", due: null},
+        {kind: "charter", success: "Two layers"},
+      ],
+    });
+  const second = await json("meeting", "propose", checkpoint, "-");
+  assert.deepEqual(
+    [second.counts, second.kept, second.replaced, second.carriedOut],
+    [{todo: 1, decision: 1, charter: 1}, 9, 0, false],
+  );
+  sync();
+  const [drop, tell, amended] = planOf(checkpoint).follow.cards.slice(9);
+  assert.equal(planOf(checkpoint).follow.cards.length, 12);
+  // Said yes to, a charter card is the charter, whole: what it does not
+  // say is as the sprint's charter has it.
+  assert.deepEqual(
+    [amended.fields, amended.date],
+    [
+      {
+        object: "The probe basis",
+        hypothesis: "It transfers across layers",
+        success: "Two layers",
+        deliverables: "A write-up",
+        criteria: "",
+      },
+      "2027-01-26",
+    ],
+  );
+  store.act({
+    type: "follow-card",
+    id: checkpoint,
+    cardId: drop.id,
+    state: "rejected",
+    by: "Ada Park",
+  });
+  sync();
+  const open = await sri("meeting", "propose", checkpoint, "-");
+  assert.match(
+    open.stderr,
+    /has 2 cards that nobody has said yes or no to yet/v,
+  );
+  world.stdin = () =>
+    JSON.stringify({
+      from: "a third reading",
+      cards: [{kind: "post", text: "A better summary."}],
+    });
+  assert.match(
+    await ok("meeting", "propose", checkpoint, "-", "--replace"),
+    /^Put 1 card on the meeting[^\n]*: 1 summary\.\n[^\n]*\n9 cards that were said yes to before stay on it, in front\.\n3 cards from before went: 2 that nobody had decided, 1 that was said no to\./v,
+  );
+  sync();
+  assert.deepEqual(
+    planOf(checkpoint).follow.cards.map((one) => one.state),
+    [...Array.from({length: 9}, () => "accepted"), "proposed"],
+  );
+  assert.equal(planOf(checkpoint).follow.from, "a third reading");
+  assert.ok(tell.id);
+  assert.deepEqual(
+    (await json("meeting", "waiting", "--all")).meetings.map((one) => [
+      one.id,
+      one.follow?.cards ?? 0,
+      one.follow?.open ?? 0,
+    ]),
+    [
+      [kickoff, 0, 0],
+      [checkpoint, 10, 1],
+    ],
+  );
+  assert.match(await ok("help", "follow-up"), /"kind": "status", "step": ID/v);
+  assert.match(await ok("help"), /AFTER A MEETING \(sri help follow-up\)/v);
+});
+
+test("a file of proposals with a card that is wrong puts nothing on the meeting", async (t) => {
+  const {service, world, sri, ok, json} = await agent(t);
+  world.now = () => new Date("2027-01-12T16:00:00Z");
+  const {store, id, sync, person, plan} = await personsApp(
+    t,
+    service,
+    "Sprint",
+  );
+  store.act({type: "ask", text: "On the agenda?", detail: "", projectId: id});
+  store.act({type: "ask", text: "Of the project?", detail: "", projectId: id});
+  const [agenda] = store.read().questions;
+  const meeting = plan("Review", "2027-01-20", "15:00");
+  store.act({
+    type: "plan-question",
+    id: meeting,
+    questionId: agenda.id,
+    on: true,
+  });
+  store.act({
+    type: "plan-role",
+    id: meeting,
+    personId: person(12).id,
+    role: "Lead",
+  });
+  sync();
+  await ok("step", "add", "sprint", "Done already");
+  await ok("step", "done", "done already");
+  await ok("step", "add", "sprint", "Still open");
+  const good = {kind: "decision", text: "Go on."};
+  const propose = async (cards, ...more) => {
+    world.stdin = () =>
+      typeof cards === "string"
+        ? cards
+        : JSON.stringify(
+            Array.isArray(cards) ? {from: "the notes", cards} : cards,
+          );
+    return sri("meeting", "propose", "review", "-", ...more);
+  };
+
+  for (const [cards, why] of [
+    [
+      [good, {kind: "task", text: "x"}],
+      /Card 2 is not right, so nothing was put on the meeting: "task" is not a kind of card; the kinds are outcome, todo, status, decision, answer, meeting, charter, post\./v,
+    ],
+    [[{text: "x"}], /Card 1 is not right[^\n]*it has no "kind"/v],
+    [["a decision"], /Card 1 is not right[^\n]*it has no "kind"/v],
+    [
+      [good, good],
+      /Card 2 \(decision\) is not right[^\n]*it says the same as card 1\./v,
+    ],
+    [
+      [{kind: "outcome", question: "of the project", text: "Agreed."}],
+      /Card 1 \(outcome\) is not right, so nothing was put on the meeting: the question \w{8} "Of the project\?" is the project's, but it is not on this meeting's agenda\. What the meeting answered of it is an "answer" card\.\nOn its agenda:\n {2}\w{8} {2}On the agenda\?/v,
+    ],
+    [
+      [{kind: "outcome", question: "nowhere", text: "Agreed."}],
+      /"nowhere" is not a question on this meeting's agenda\./v,
+    ],
+    [
+      [{kind: "answer", question: "nowhere", text: "42."}],
+      /Card 1 \(answer\) is not right[^\n]*"nowhere" is not a question of the project "Sprint"\.\nIts questions:\n {2}\w{8} {2}On the agenda\?\n {2}\w{8} {2}Of the project\?/v,
+    ],
+    [
+      [{kind: "answer", text: "42."}],
+      /it has to say which question, by its id\./v,
+    ],
+    [
+      [{kind: "status", step: "nowhere", status: "done"}],
+      /Card 1 \(status\) is not right[^\n]*"nowhere" is not a next step \(a to-do\) of the project "Sprint"\.\nIts next steps:\n {2}\w{8} {2}Done already\n {2}\w{8} {2}Still open/v,
+    ],
+    [
+      [{kind: "status", step: "still open", status: "late"}],
+      /"status" is one of open, done, risk, renegotiated; "late" is not\./v,
+    ],
+    [
+      [{kind: "status", step: "done already", status: "done"}],
+      /the next step \w{8} "Done already" is done already, so the card would change nothing\./v,
+    ],
+    [
+      [
+        {
+          kind: "status",
+          step: "still open",
+          status: "risk",
+          text: "Other words",
+        },
+      ],
+      /"text" and "due" are the new words and the new day of a step that was renegotiated; with the status "risk" there are none\./v,
+    ],
+    [
+      [
+        {kind: "status", step: "still open", status: "risk"},
+        {kind: "status", step: "still open", status: "done"},
+      ],
+      /Card 2 \(status\) is not right[^\n]*card 1 says where the same next step stands already\./v,
+    ],
+    [
+      [{kind: "todo", text: "Ask", owner: "Sam Okafor"}],
+      /Card 1 \(todo\) is not right, so nothing was put on the meeting: "Sam Okafor" is not one of the people of the project or of the meeting, who are: Ada Park, Noor Haddad\./v,
+    ],
+    [
+      [
+        {
+          kind: "meeting",
+          title: "Next",
+          people: [{name: "Noor"}, {name: "Sam Whitlock", role: "Audit"}],
+        },
+      ],
+      /Card 1 \(meeting\) is not right[^\n]*"Sam Whitlock" is not one of the people of the project or of the meeting, who are: Ada Park, Noor Haddad\./v,
+    ],
+    [
+      [{kind: "todo", text: "Ask", due: "next week"}],
+      /"due" is a day written as YYYY-MM-DD, such as 2026-12-24; "next week" is not\./v,
+    ],
+    [
+      [{kind: "todo", text: "Ask", due: "2027-02-30"}],
+      /"due" is a day written as YYYY-MM-DD/v,
+    ],
+    [
+      [{kind: "meeting", title: "Next", date: "2027-01-21", time: "25:00"}],
+      /Card 1 \(meeting\) is not right[^\n]*A time is written as HH:MM on a 24-hour clock, such as 15:30; "25:00" is not\./v,
+    ],
+    [[{kind: "meeting", title: "Next", time: "10:00"}], /a time needs a day/v],
+    [
+      [{kind: "meeting", title: "Next", questions: ["nowhere"]}],
+      /"nowhere" is not a question of the project "Sprint"\./v,
+    ],
+    [
+      [{kind: "charter", decisionDay: "2027-02-01"}],
+      /Card 1 \(charter\) is not right[^\n]*it says nothing: give at least one of "object", "hypothesis", "success", "deliverables", "criteria"\./v,
+    ],
+    [
+      [{kind: "decision", text: "  "}],
+      /Card 1 \(decision\) is not right[^\n]*"text" is empty: it says what was decided\./v,
+    ],
+    [[{kind: "post"}], /"text" is empty: it says the summary\./v],
+    [
+      [
+        {kind: "post", text: "One."},
+        {kind: "post", text: "Two."},
+      ],
+      /Card 2 \(post\) is not right[^\n]*card 1 is the summary already, and there is one\./v,
+    ],
+    [
+      [{kind: "todo", text: "x".repeat(241)}],
+      /"text" can be at most 240 characters; this is 241\./v,
+    ],
+    [
+      [{...good, source: "x".repeat(1001)}],
+      /"source" can be at most 1000 characters; this is 1001\./v,
+    ],
+    [
+      [{kind: "todo", text: "Ask", date: "2027-01-21"}],
+      /a "todo" card has no "date"; it takes "text", "owner", "due", "source"\./v,
+    ],
+    ["{not json", /What came on standard input is not JSON: /v],
+    [{cards: [good]}, /Say what the proposals rest on: "from"/v],
+    [{from: "the notes"}, /this has no list of cards/v],
+    [{from: "the notes", cards: [good], by: "me"}, /and no "by"/v],
+    [[], /There is no card in the file, so nothing to propose\./v],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const refused = await propose(cards);
+    assert.equal(refused.code, 1, JSON.stringify(cards));
+    assert.match(refused.stderr, why);
+  }
+
+  // As data too; and nothing was put on the meeting, nor is it held.
+  const asData = await propose([{kind: "task"}], "--json");
+  assert.match(JSON.parse(asData.stdout).error, /Card 1 is not right/v);
+  const missing = await sri("meeting", "propose", "review");
+  assert.match(missing.stderr, /Say which file holds the proposals/v);
+  const untouched = onService(service, id, "plan", meeting);
+  assert.deepEqual([untouched.follow, untouched.held], [null, false]);
+
+  // A good one goes on; the meeting is to come, which it can be left as.
+  const done = await propose([good], "--not-held");
+  assert.equal(done.code, 0, done.stderr);
+  assert.match(done.stdout, /The meeting is not marked as held\./v);
+  assert.equal(onService(service, id, "plan", meeting).held, false);
+  const held = await propose([good], "--replace");
+  assert.match(
+    held.stdout,
+    /The meeting is now marked as held\. Note: its day, Wed 2027-01-20, is still to come\./v,
+  );
+  sync();
+  const [kept] = store.read().plans;
+  assert.deepEqual(
+    [kept.held, kept.follow.cards.map((card) => [card.kind, card.text])],
+    [true, [["decision", "Go on."]]],
+  );
+  assert.ok((await json("meeting", "show", "review")).follow);
+});
+
+test("a checkpoint's memo and the sprint's charter are written for the person", async (t) => {
+  const {service, world, sri, ok, json} = await agent(t);
+  world.now = () => new Date("2027-01-11T20:00:00Z");
+  const {store, id, sync, plan} = await personsApp(t, service, "Sprint");
+  const planOf = (planId) =>
+    store.read().plans.find((one) => one.id === planId);
+  const kickoff = plan("Sprint sync", "2027-01-05", "15:00");
+  store.act({type: "plan-repeat", id: kickoff, weeks: 1, count: 3});
+  const [, checkpoint, roundoff] = store.read().plans.map((one) => one.id);
+  const lone = plan("Lone checkpoint", "2027-01-12", "09:00", {
+    planType: "checkpoint",
+  });
+  store.act({type: "plan-owner", id: lone, ownerId: null});
+  sync();
+
+  // The checkpoint starts in 18 hours and has no memo.
+  const missing = await ok("meeting", "missing-memos");
+  assert.match(
+    missing,
+    /^\w{8} {2}Sprint sync {2}\(checkpoint, 2 of 3 in its series; in "Sprint" \w{8}\)\n {10}Tue 2027-01-12 15:00 Europe\/Amsterdam \(14:00 UTC\), 60 min; starts in 18 hours; its people were not reminded yet\n1 checkpoint starts within 24 hours without a memo\./v,
+  );
+  assert.deepEqual(
+    (await json("meeting", "missing-memos", "--unowned")).meetings.map(
+      (one) => one.id,
+    ),
+    [lone, checkpoint],
+  );
+  assert.match(
+    await ok("meeting", "memo", checkpoint),
+    /The meeting "Sprint sync" has no memo yet\./v,
+  );
+  const wrote = await ok(
+    "meeting",
+    "memo",
+    checkpoint,
+    "--state",
+    "On track.",
+    "--next",
+    "The width sweep.",
+  );
+  assert.match(
+    wrote,
+    /^Wrote the memo of the checkpoint \w{8} "Sprint sync", Tue 2027-01-12[^\n]*:\n {2}memo written by Ada Park, through their agent Claude in a test\n {2}memo, current state: "" → "On track\."\n {2}memo, next week's commitment: "" → "The width sweep\."/v,
+  );
+  await ok("meeting", "memo", checkpoint, "--blockers", "No GPUs.");
+  assert.match(
+    await ok("meeting", "memo", checkpoint, "--blockers", "No GPUs."),
+    /It said so already; nothing changed\./v,
+  );
+  sync();
+  // What the app reads is a memo as its own `plan-memo` writes one.
+  assert.deepEqual(planOf(checkpoint).memo, {
+    state: "On track.",
+    changed: "",
+    blockers: "No GPUs.",
+    next: "The width sweep.",
+    by: signed,
+    at: "2027-01-11T20:00:00.000Z",
+  });
+  assert.deepEqual(
+    sharedDocs(store.read(), id).get(`plan/${checkpoint}`),
+    onService(service, id, "plan", checkpoint),
+  );
+  assert.match(
+    await ok("meeting", "missing-memos"),
+    /^No checkpoint of the person you work for starts within 24 hours without a memo\./v,
+  );
+  assert.match(
+    await ok("meeting", "memo", checkpoint),
+    /^Memo by Ada Park, through their agent Claude in a test, 2027-01-11:\n {2}Current state: On track\.\n {2}Blockers: No GPUs\.\n {2}Next week's commitment: The width sweep\./v,
+  );
+  assert.match(
+    await ok("meeting", "show", checkpoint),
+    /\nMemo by Ada Park, through their agent Claude in a test, 2027-01-11:\n {2}Current state: On track\./v,
+  );
+  for (const [words, why] of [
+    [
+      [kickoff, "--state", "x"],
+      /The weekly memo is a checkpoint's, and "Sprint sync" is a kick-off\./v,
+    ],
+    [
+      [checkpoint, "--state", "x", "--rm"],
+      /--rm takes the memo away: say it alone\./v,
+    ],
+    [
+      [checkpoint, "--state", "x".repeat(2001)],
+      /--state can be at most 2000 characters/v,
+    ],
+    [[lone, "--state", " "], /A memo says something/v],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const refused = await sri("meeting", "memo", ...words);
+    assert.equal(refused.code, 1, words.join(" "));
+    assert.match(refused.stderr, why);
+  }
+
+  assert.match(
+    await ok("meeting", "memo", checkpoint, "--rm"),
+    /Took the memo of "Sprint sync" away\.\n {2}memo taken away/v,
+  );
+  sync();
+  assert.equal(planOf(checkpoint).memo, null);
+
+  // The charter is the sprint's: named by any of its meetings, it is kept
+  // on the kick-off, unapproved, with the round-off's day for the decision.
+  assert.match(
+    await ok("meeting", "charter", checkpoint),
+    /The sprint of "Sprint sync" has no charter yet\. One would be kept on the kick-off of its series, \w{8} "Sprint sync"\./v,
+  );
+  const chartered = await ok(
+    "meeting",
+    "charter",
+    checkpoint,
+    "--object",
+    "The probe basis",
+    "--hypothesis",
+    "It transfers across layers",
+  );
+  assert.match(
+    chartered,
+    /^Wrote the sprint's charter, kept on the kick-off of its series, \w{8} "Sprint sync":\n {2}sprint charter written by Ada Park, through their agent Claude in a test\n {2}sprint charter, object of study: "" → "The probe basis"\n[\s\S]*It is not approved: approving a charter is a person's/v,
+  );
+  sync();
+  assert.equal(planOf(checkpoint).charter, null);
+  assert.deepEqual(planOf(kickoff).charter, {
+    object: "The probe basis",
+    hypothesis: "It transfers across layers",
+    success: "",
+    deliverables: "",
+    criteria: "",
+    decisionDay: planOf(roundoff).date,
+    by: signed,
+    at: "2027-01-11T20:00:00.000Z",
+    approvedBy: "",
+    approvedAt: "",
+  });
+  assert.equal(planOf(roundoff).date, "2027-01-19");
+  // A person approves it in the app; changed by the agent, it is to be
+  // approved again, and stays whose it was.
+  store.act({type: "plan-charter-approve", id: kickoff, by: "Ada Park"});
+  sync();
+  assert.match(
+    await ok("meeting", "charter", roundoff),
+    /^Sprint charter, kept on the kick-off \w{8} "Sprint sync" \(Tue 2027-01-05\); written by Ada Park, through their agent Claude in a test on 2027-01-11; approved by Ada Park on \d{4}-\d\d-\d\d\n {2}Object of study: The probe basis\n {2}Hypothesis for the month: It transfers across layers\n {2}Decision meeting: Tue 2027-01-19/v,
+  );
+  assert.match(
+    await ok("meeting", "charter", roundoff, "--object", "The probe basis"),
+    /It said so already; nothing changed\./v,
+  );
+  assert.equal(
+    onService(service, id, "plan", kickoff).charter.approvedBy,
+    "Ada Park",
+  );
+  world.now = () => new Date("2027-01-12T08:00:00Z");
+  assert.match(
+    await ok(
+      "meeting",
+      "charter",
+      roundoff,
+      "--success",
+      "Two layers",
+      "--decision-day",
+      "2027-01-20",
+    ),
+    /sprint charter, success criteria: "" → "Two layers"\n {2}sprint charter, decision meeting: 2027-01-19 → 2027-01-20\n {2}sprint charter is to be approved again/v,
+  );
+  sync();
+  assert.deepEqual(
+    [
+      planOf(kickoff).charter.success,
+      planOf(kickoff).charter.decisionDay,
+      planOf(kickoff).charter.by,
+      planOf(kickoff).charter.at,
+      planOf(kickoff).charter.approvedBy,
+      planOf(kickoff).charter.approvedAt,
+    ],
+    ["Two layers", "2027-01-20", signed, "2027-01-11T20:00:00.000Z", "", ""],
+  );
+  assert.deepEqual(
+    sharedDocs(store.read(), id).get(`plan/${kickoff}`),
+    onService(service, id, "plan", kickoff),
+  );
+  assert.equal(
+    (await json("meeting", "charter", checkpoint)).charter.meeting,
+    kickoff,
+  );
+  for (const [words, why] of [
+    [
+      ["--decision-day", "soon"],
+      /--decision-day is a day written as YYYY-MM-DD/v,
+    ],
+    [["--object", "x", "--rm"], /--rm takes the charter away: say it alone\./v],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const refused = await sri("meeting", "charter", checkpoint, ...words);
+    assert.equal(refused.code, 1, words.join(" "));
+    assert.match(refused.stderr, why);
+  }
+
+  assert.match(
+    await ok("meeting", "charter", checkpoint, "--rm"),
+    /Took the sprint's charter away, from the kick-off of its series/v,
+  );
+  sync();
+  assert.equal(planOf(kickoff).charter, null);
+  assert.match(
+    await ok("help", "meeting"),
+    /"meeting charter" writes the charter of the sprint/v,
   );
 });

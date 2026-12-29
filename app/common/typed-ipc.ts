@@ -90,6 +90,21 @@ export type MainCall = {
     to: "drive" | "sri",
   ) => SriMeetingNotes;
   "sri-meeting-retry": (id: string) => SriMeeting[];
+  // What is in the person's Google Calendar in the weeks ahead, for making
+  // meetings of events that are there already.
+  "sri-calendar-upcoming": () => Array<{
+    id: string;
+    master: string;
+    title: string;
+    start: string;
+    end: string;
+    zone: string;
+    url: string;
+    meet: string;
+    organiser: string;
+    mine: boolean;
+    attendees: string[];
+  }>;
   // A planned meeting's calendar event is sent or cancelled; for one of a
   // series, the one repeating event its meetings are occurrences of.
   "sri-plan-event": (

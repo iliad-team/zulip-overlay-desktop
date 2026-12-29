@@ -835,6 +835,10 @@ export function registerSri(window: BrowserWindow): void {
   });
   // A planned meeting is put in Google Calendar or brought up to date
   // there ("send"), or its event is cancelled.
+  ipcMain.handle("sri-calendar-upcoming", async (event) => {
+    authorize(event);
+    return google.upcoming(70);
+  });
   ipcMain.handle("sri-plan-event", async (event, id, what) => {
     authorize(event);
     const planId = z.uuid().parse(id);

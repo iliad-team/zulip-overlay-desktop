@@ -374,16 +374,62 @@ const planZone = z
 // named, not pointed at, so that a card reads the same on every computer.
 // `source` is the words of the notes it rests on; `made` what saying yes
 // made, by its id or its link.
+//
+// Three kinds came later: a change of where a next step stands (`status`:
+// `stepId` is the step, `status` where it would stand, and for a
+// renegotiation `text` and `date` its new words and day), a decision the
+// meeting took (`decision`), which goes into the meeting's record, and
+// the sprint's charter (`charter`: its parts in `fields`, the day of the
+// decision meeting in `date`). A to-do's `date` is the day it is due by;
+// a `post` is the meeting's summary, kept on the meeting and copied into
+// its thread.
 export const sriFollowKinds = {
   outcome: "Agreed",
   todo: "To-do",
+  status: "Status of a to-do",
+  decision: "Decision",
   answer: "Answer",
   meeting: "Follow-up meeting",
-  post: "Summary for the thread",
+  charter: "Sprint charter",
+  post: "Summary",
 } as const;
+// The parts of a sprint's charter, in the order they are read.
+export const sriCharterParts = {
+  object: "Object of study",
+  hypothesis: "Hypothesis for the month",
+  success: "Success criteria",
+  deliverables: "4-week deliverables",
+  criteria: "Decision criteria",
+} as const;
+const charterText = z.string().max(3000).default("");
+const charterParts = {
+  object: charterText,
+  hypothesis: charterText,
+  success: charterText,
+  deliverables: charterText,
+  criteria: charterText,
+};
 export const sriFollowCardSchema = z.object({
   id: z.uuid(),
-  kind: z.enum(["outcome", "todo", "answer", "meeting", "post"]),
+  kind: z.enum([
+    "outcome",
+    "todo",
+    "answer",
+    "meeting",
+    "post",
+    "status",
+    "decision",
+    "charter",
+  ]),
+  stepId: z.uuid().nullable().default(null),
+  status: stepStatus.nullable().default(null),
+  fields: z.object(charterParts).default({
+    object: "",
+    hypothesis: "",
+    success: "",
+    deliverables: "",
+    criteria: "",
+  }),
   state: z.enum(["proposed", "accepted", "rejected"]).default("proposed"),
   text: z.string().max(5000).default(""),
   questionId: z.uuid().nullable().default(null),
@@ -406,9 +452,50 @@ const follow = z
     by: z.string().max(120), // Who asked for the draft
     from: z.string().max(300), // What was read: which notes
     cards: z.array(sriFollowCardSchema).max(80),
+    // That the draft is there was said in the meeting's thread.
+    announced: z.boolean().default(false),
   })
   .nullable()
   .default(null);
+
+// The weekly memo a checkpoint is prepared with: a few lines on where the
+// project stands, what changed, what blocks it and what is committed to
+// for the week after. One for a checkpoint, by whoever writes it.
+const memoText = z.string().max(2000).default("");
+export const sriMemoParts = {
+  state: "Current state",
+  changed: "What changed",
+  blockers: "Blockers",
+  next: "Next week's commitment",
+} as const;
+const memo = z
+  .object({
+    state: memoText,
+    changed: memoText,
+    blockers: memoText,
+    next: memoText,
+    by: z.string().max(120).default(""),
+    at: z.string(),
+  })
+  .nullable()
+  .default(null);
+
+// A sprint's charter, kept on the kick-off of its series: what is studied,
+// the hypothesis for the month, what counts as success, what is delivered
+// in four weeks, by what the decision is taken, and the day of the
+// decision meeting. Approved, it says by whom.
+const charter = z
+  .object({
+    ...charterParts,
+    decisionDay: day.nullable().default(null),
+    by: z.string().max(120).default(""),
+    at: z.string(),
+    approvedBy: z.string().max(120).default(""),
+    approvedAt: z.string().default(""),
+  })
+  .nullable()
+  .default(null);
+export type SriCharter = NonNullable<z.infer<typeof charter>>;
 
 export const sriPlanSchema = z.object({
   id: z.uuid(),
@@ -459,6 +546,29 @@ export const sriPlanSchema = z.object({
     .max(50)
     .default([]),
   held: z.boolean().default(false),
+  // Whose meeting it is: the one who runs it. Their app sends the reminder
+  // of the memo, and it is their agent that reads its transcript.
+  ownerId: z.uuid().nullable().default(null),
+  // Its record, once it was held: what it came to in a few lines, and the
+  // decisions it took. The to-dos it made are the project's (`planId`).
+  summary: z.string().max(5000).default(""),
+  decisions: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        text: z.string().trim().min(1).max(1000),
+        by: z.string().max(120).default(""),
+        at: z.string(),
+      }),
+    )
+    .max(100)
+    .default([]),
+  // For a checkpoint: its weekly memo, and when its people were reminded
+  // that there was none ("" if they were not).
+  memo,
+  reminded: z.string().default(""),
+  // For a kick-off: the charter of the sprint it opens.
+  charter,
   // What follows from it, once it was held and that was drafted.
   follow,
   thread: z.string().max(2000).default(""),
@@ -478,6 +588,11 @@ export const sriPlanSchema = z.object({
       // For a meeting of a series: the repeating event this one is an
       // occurrence of ("" for an event of its own).
       master: z.string().max(1024).default(""),
+      // An event that was in the calendar already and was linked to: whose
+      // it is there ("" for one the app made). One that is someone else's
+      // (`foreign`) is theirs alone to change.
+      organiser: z.string().max(200).default(""),
+      foreign: z.boolean().default(false),
     })
     .nullable()
     .default(null),
@@ -727,6 +842,7 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     owner: z.string().trim().max(120).optional(),
     date: day.nullable().optional(),
     time: clock.nullable().optional(),
+    fields: z.object(charterParts).optional(),
   }),
   z.object({
     type: z.literal("follow-accept"),
@@ -736,6 +852,94 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     // Where a summary was posted: a `post` card is posted by the window,
     // which then says where.
     made: z.string().max(2000).optional(),
+  }),
+  // That the draft is there was said in the meeting's thread.
+  z.object({type: z.literal("follow-announced"), id: z.uuid()}),
+  // Whose a meeting is; for one of a series, with a scope.
+  z.object({
+    type: z.literal("plan-owner"),
+    id: z.uuid(),
+    ownerId: z.uuid().nullable(),
+    scope: z.enum(["one", "following", "all"]).default("one"),
+  }),
+  // The meeting's record: its summary, and a decision added or taken away.
+  z.object({
+    type: z.literal("plan-summary"),
+    id: z.uuid(),
+    summary: z.string().max(5000),
+  }),
+  z.object({
+    type: z.literal("plan-decided"),
+    id: z.uuid(),
+    text: z.string().trim().min(1).max(1000),
+    by: z.string().max(120).default(""),
+  }),
+  z.object({
+    type: z.literal("plan-undecided"),
+    id: z.uuid(),
+    decisionId: z.uuid(),
+  }),
+  // A checkpoint's memo is written, changed or taken away (`memo` null);
+  // and its people were reminded that there is none.
+  z.object({
+    type: z.literal("plan-memo"),
+    id: z.uuid(),
+    memo: z
+      .object({
+        state: memoText,
+        changed: memoText,
+        blockers: memoText,
+        next: memoText,
+      })
+      .nullable(),
+    by: z.string().max(120).default(""),
+  }),
+  z.object({type: z.literal("plan-reminded"), id: z.uuid()}),
+  // A kick-off's charter is written or changed (`fromNotes`: started from
+  // what was noted under the kick-off's parts), taken away, or approved.
+  z.object({
+    type: z.literal("plan-charter"),
+    id: z.uuid(),
+    charter: z
+      // The day of the decision meeting: left out, it stays as it is;
+      // null takes it away.
+      .object({...charterParts, decisionDay: day.nullable().optional()})
+      .nullable(),
+    fromNotes: z.boolean().default(false),
+    by: z.string().max(120).default(""),
+  }),
+  z.object({
+    type: z.literal("plan-charter-approve"),
+    id: z.uuid(),
+    by: z.string().max(120),
+  }),
+  // An event that is in Google Calendar already becomes a meeting, or, if
+  // it repeats, a series of them: one for each occurrence given. Nothing
+  // is sent to anyone. `mine` says whether the event is this person's own
+  // there; `people` are the addresses invited, who are put in the meeting
+  // as far as the library knows whose they are.
+  z.object({
+    type: z.literal("plan-link"),
+    projectId: z.uuid(),
+    title,
+    mine: z.boolean(),
+    organiser: z.string().max(200).default(""),
+    master: z.string().max(1024).default(""),
+    people: z.array(z.string().max(200)).max(200).default([]),
+    occurrences: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(1024),
+          date: day,
+          time: clock,
+          zone: planZone,
+          minutes: planLength,
+          url: z.string().max(2000).default(""),
+          meet: z.string().max(2000).default(""),
+        }),
+      )
+      .min(1)
+      .max(60),
   }),
   // A next step of a project, on its own: added (with whose it is and the
   // meeting it came out of), changed, or removed.
@@ -911,6 +1115,10 @@ export function libraryIsEmpty(library: SriLibrary): boolean {
 
 export type SriPerson = z.infer<typeof sriPersonSchema>;
 export type SriPlan = z.infer<typeof sriPlanSchema>;
+// A meeting, or its calendar event, as it is made: what is left out is
+// filled in as the schema says.
+export type SriPlanMade = z.input<typeof sriPlanSchema>;
+export type SriPlanEventMade = NonNullable<SriPlanMade["event"]> | null;
 export type SriFollowCard = z.infer<typeof sriFollowCardSchema>;
 export type SriPaper = z.infer<typeof sriPaperSchema>;
 export type SriProject = z.infer<typeof sriProjectSchema>;
@@ -1148,6 +1356,25 @@ export function seriesNeighbours(
   const all = seriesOf(library, plan);
   const at = all.findIndex((one) => one.id === plan.id);
   return {before: all[at - 1], after: all[at + 1], at: at + 1, of: all.length};
+}
+
+// The charter of the sprint a meeting is of: that of the kick-off of its
+// series, or its own; with the meeting that holds it.
+export function sprintCharter(
+  library: SriLibrary,
+  plan: SriPlan,
+): {charter: SriCharter; of: SriPlan} | undefined {
+  const holder = seriesOf(library, plan).find((one) => one.charter !== null);
+  return holder?.charter ? {charter: holder.charter, of: holder} : undefined;
+}
+
+// When a checkpoint's memo is due: a day before the meeting starts. Until
+// then nobody is reminded; from then until it starts, its people are, once.
+export function memoDue(plan: SriPlan): Date | undefined {
+  const times = planTimes(plan);
+  return times && plan.type === "checkpoint"
+    ? new Date(times.start.getTime() - 24 * 3_600_000)
+    : undefined;
 }
 
 // Which meetings of a series a change with a scope is for: the meeting

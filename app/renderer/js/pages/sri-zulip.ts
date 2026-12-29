@@ -71,6 +71,36 @@ export async function zulipPost(message: {
     : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
 }
 
+// Sends a direct message to one person, as whoever is signed in. Says
+// whether Zulip took it.
+export async function zulipDirect(message: {
+  to: number;
+  content: string;
+}): Promise<unknown> {
+  const token = document.querySelector<HTMLInputElement>(
+    'input[name="csrfmiddlewaretoken"]',
+  )?.value;
+  if (token === undefined) {
+    return {ok: false, error: "Nobody is signed in to Zulip there."};
+  }
+
+  const response = await fetch("/json/messages", {
+    method: "POST",
+    headers: {"X-CSRFToken": token},
+    body: new URLSearchParams({
+      type: "direct",
+      to: JSON.stringify([message.to]),
+      content: message.content,
+    }),
+  });
+  const said: {id?: number; msg?: string} = await response
+    .json()
+    .catch(() => ({}));
+  return response.ok && typeof said.id === "number"
+    ? {ok: true, id: said.id}
+    : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
+}
+
 // Who is signed in to Zulip in this page, by Zulip number; that nobody is;
 // or null if Zulip could not be asked just now.
 export async function zulipMe(): Promise<unknown> {

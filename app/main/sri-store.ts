@@ -11,6 +11,8 @@ import {
   type SriFollowCard,
   type SriPerson,
   type SriPlan,
+  type SriPlanEventMade,
+  type SriPlanMade,
   type SriPlanPart,
   type SriPlanType,
   addDays,
@@ -18,11 +20,13 @@ import {
   emptyLibrary,
   personNamed,
   planTemplate,
+  seriesOf,
   seriesScope,
   sriActionSchema,
   toDay,
   sriGoogleDomain,
   sriLibrarySchema,
+  sriPlanSchema,
   sriViewable,
 } from "../common/sri.ts";
 
@@ -65,6 +69,81 @@ function remove<Item extends {id: string}>(
   what: string,
 ): void {
   items.splice(items.indexOf(find(items, id, what)), 1);
+}
+
+// Changes where a next step stands, its words or its day, and keeps who
+// did so when and on which meeting's page (`at`). Where it stands is said
+// outright, or by the tick that says done. Renegotiated, it keeps the
+// words and the day it had before.
+function changeStep(
+  step: SriLibrary["projects"][number]["tasks"][number],
+  change: {
+    status?: typeof step.status | undefined;
+    done?: boolean | undefined;
+    text?: string | undefined;
+    due?: string | null | undefined;
+    by: string;
+    at: string | null;
+  },
+  now: string,
+): void {
+  const status =
+    change.status ??
+    (change.done === undefined
+      ? undefined
+      : change.done
+        ? "done"
+        : step.status === "done"
+          ? "open"
+          : step.status);
+  const renegotiated = change.status === "renegotiated";
+  const reworded =
+    (change.text !== undefined && change.text !== step.text) ||
+    (change.due !== undefined && change.due !== step.due);
+  if (
+    status !== undefined &&
+    (status !== step.status || (renegotiated && reworded))
+  ) {
+    step.history = [
+      ...step.history,
+      {
+        at: now,
+        by: change.by,
+        status,
+        planId: change.at,
+        // What it said and when it was due, before it was renegotiated.
+        text: renegotiated && reworded ? step.text : "",
+        due: renegotiated && reworded ? step.due : null,
+      },
+    ].slice(-60);
+    step.status = status;
+    step.done = status === "done";
+  }
+
+  if (change.text !== undefined) {
+    step.text = change.text;
+  }
+
+  if (change.due !== undefined) {
+    step.due = change.due;
+  }
+}
+
+// The meeting of a series that holds its sprint's charter, or is to: its
+// kick-off, failing that its first.
+function charterHolder(library: SriLibrary, plan: SriPlan): SriPlan {
+  const all = seriesOf(library, plan);
+  return (
+    all.find((one) => one.charter !== null) ??
+    all.find((one) => one.type === "kickoff") ??
+    all[0] ??
+    plan
+  );
+}
+
+// A meeting as it is kept: what was left out of it is filled in.
+function madePlan(plan: SriPlanMade): SriPlan {
+  return sriPlanSchema.parse(plan);
 }
 
 // The parts a meeting of a type starts out with.
@@ -524,9 +603,10 @@ export class SriStore {
 
   // Notes the event a planned meeting is in Google Calendar, or with null
   // that it is in the calendar no longer.
-  setPlanEvent(id: string, event: SriPlan["event"]): SriLibrary {
+  setPlanEvent(id: string, event: SriPlanEventMade): SriLibrary {
     const library = this.read();
-    find(library.plans, id, "Meeting").event = event;
+    const plan = find(library.plans, id, "Meeting");
+    plan.event = madePlan({...plan, event}).event;
     return this.write(library);
   }
 
@@ -622,48 +702,7 @@ export class SriStore {
           step.ownerId = action.ownerId;
         }
 
-        // Where it stands: said outright, or by the tick that says done.
-        const status =
-          action.status ??
-          (action.done === undefined
-            ? undefined
-            : action.done
-              ? "done"
-              : step.status === "done"
-                ? "open"
-                : step.status);
-        const renegotiated = action.status === "renegotiated";
-        const reworded =
-          (action.text !== undefined && action.text !== step.text) ||
-          (action.due !== undefined && action.due !== step.due);
-        if (
-          status !== undefined &&
-          (status !== step.status || (renegotiated && reworded))
-        ) {
-          step.history = [
-            ...step.history,
-            {
-              at: now,
-              by: action.by,
-              status,
-              planId: action.at,
-              // What it said and when it was due, before it was renegotiated.
-              text: renegotiated && reworded ? step.text : "",
-              due: renegotiated && reworded ? step.due : null,
-            },
-          ].slice(-60);
-          step.status = status;
-          step.done = status === "done";
-        }
-
-        if (action.text !== undefined) {
-          step.text = action.text;
-        }
-
-        if (action.due !== undefined) {
-          step.due = action.due;
-        }
-
+        changeStep(step, action, now);
         break;
       }
 
@@ -699,6 +738,7 @@ export class SriStore {
           by: action.follow.by,
           from: action.follow.from,
           cards: [...done, ...action.follow.cards].slice(0, 80),
+          announced: false,
         };
         break;
       }
@@ -709,12 +749,19 @@ export class SriStore {
           throw new Error("That was said yes to already.");
         }
 
-        const {state, by, text, owner, date, time} = action;
-        if (text !== undefined && text.trim() === "") {
+        const {state, by, text, owner, date, time, fields} = action;
+        // A change of status and a charter need no words of their own.
+        if (
+          text !== undefined &&
+          text.trim() === "" &&
+          card.kind !== "status" &&
+          card.kind !== "charter"
+        ) {
           throw new Error("Say what it is, or say no to it.");
         }
 
         Object.assign(card, {
+          ...(fields !== undefined && {fields}),
           ...(text !== undefined && {text}),
           ...(owner !== undefined && {owner}),
           ...(date !== undefined && {date}),
@@ -738,7 +785,13 @@ export class SriStore {
         }
 
         const words = card.text.trim();
-        if (words === "") {
+        if (
+          card.kind === "status"
+            ? card.stepId === null || card.status === null
+            : card.kind === "charter"
+              ? Object.values(card.fields).every((one) => one.trim() === "")
+              : words === ""
+        ) {
           throw new Error("There is nothing in it to say yes to.");
         }
 
@@ -778,11 +831,82 @@ export class SriStore {
               done: false,
               ownerId: personNamed(library, card.owner)?.id ?? null,
               planId: plan.id,
-              due: null,
+              due: card.date,
               status: "open" as const,
               history: [],
             };
             tasks.push(step);
+            break;
+          }
+
+          // Where a next step of the project stands, as a person would set
+          // it on this meeting's page.
+          case "status": {
+            const step = find(
+              library.projects,
+              plan.projectId,
+              "Project",
+            ).tasks.find((one) => one.id === card.stepId);
+            if (!step || card.status === null) {
+              throw new Error("That to-do is not this project's any more.");
+            }
+
+            changeStep(
+              step,
+              {
+                status: card.status,
+                ...(card.status === "renegotiated" && {
+                  ...(words !== "" && {text: words.slice(0, 240)}),
+                  ...(card.date !== null && {due: card.date}),
+                }),
+                by: action.by,
+                at: plan.id,
+              },
+              now,
+            );
+            card.made = step.id;
+            break;
+          }
+
+          // Into the meeting's record, once.
+          case "decision": {
+            card.made = card.id;
+            if (!plan.decisions.some((one) => one.id === card.id)) {
+              plan.decisions.push({
+                id: card.id,
+                text: words.slice(0, 1000),
+                by: action.by,
+                at: now,
+              });
+            }
+
+            break;
+          }
+
+          // The charter of the sprint, on its kick-off: said yes to, it is
+          // approved by whoever said so.
+          case "charter": {
+            const holder = charterHolder(library, plan);
+            const was = holder.charter;
+            // A part the card says nothing of stays as it was.
+            const part = (name: keyof typeof card.fields): string =>
+              card.fields[name].trim() === ""
+                ? (was?.[name] ?? "")
+                : card.fields[name];
+            holder.charter = {
+              object: part("object"),
+              hypothesis: part("hypothesis"),
+              success: part("success"),
+              deliverables: part("deliverables"),
+              criteria: part("criteria"),
+              decisionDay: card.date ?? was?.decisionDay ?? null,
+              // Whoever had it drafted, as the draft says.
+              by: (plan.follow?.by ?? "").slice(0, 120),
+              at: now,
+              approvedBy: action.by,
+              approvedAt: now,
+            };
+            card.made = holder.id;
             break;
           }
 
@@ -811,7 +935,11 @@ export class SriStore {
               title: `From the meeting ${plan.title}`.slice(0, 240),
               from: "self" as const,
               verdict: null,
-              summary: `Source: drafted by Muse from the notes of the meeting, and accepted by ${action.by === "" ? "someone in it" : action.by}.`,
+              summary:
+                `Source: drafted by a model from ${plan.follow?.from ?? "the notes of the meeting"}, and accepted by ${action.by === "" ? "someone in it" : action.by}.`.slice(
+                  0,
+                  5000,
+                ),
               answeredOn: plan.date,
             };
             library.answers.push(answer);
@@ -824,9 +952,10 @@ export class SriStore {
               break;
             }
 
-            const next = {
+            const next = madePlan({
               id: card.id,
               projectId: plan.projectId,
+              ownerId: plan.ownerId,
               title: words.slice(0, 240),
               date: card.date,
               time: card.date === null ? null : card.time,
@@ -870,17 +999,17 @@ export class SriStore {
               thread: "",
               event: null,
               createdAt: now,
-            };
+            });
             library.plans.push(next);
             break;
           }
 
+          // The meeting's summary: kept on the meeting, which is the
+          // record; `made` says where the copy in its thread is, if the
+          // window posted one.
           case "post": {
-            if (!action.made) {
-              throw new Error("The summary was not posted.");
-            }
-
-            card.made = action.made;
+            plan.summary = words;
+            card.made = action.made ?? "";
             break;
           }
         }
@@ -1029,46 +1158,50 @@ export class SriStore {
           throw new Error("A meeting is about questions of its own project.");
         }
 
-        library.plans.push({
-          id: crypto.randomUUID(),
-          projectId: action.projectId,
-          title:
-            action.title ??
-            (question
-              ? `Meeting on ${question.text}`.slice(0, 240)
-              : "Meeting"),
-          date: null,
-          time: null,
-          zone: "",
-          minutes: 60,
-          // Whoever plans a meeting is in it, once Zulip has said who that
-          // is; they can take themselves out like anyone else.
-          people: library.me === null ? [] : [{personId: library.me, role: ""}],
-          guests: [],
-          items: question
-            ? [
-                {
-                  questionId: question.id,
-                  goal: "",
-                  ownerId: null,
-                  success: "",
-                  toTry: "",
-                  tried: "",
-                  outcome: "",
-                },
-              ]
-            : [],
-          type: action.planType ?? "plain",
-          parts: partsFor(action.planType ?? "plain"),
-          decision: "",
-          series: null,
-          reading: [],
-          held: false,
-          follow: null,
-          thread: "",
-          event: null,
-          createdAt: now,
-        });
+        library.plans.push(
+          madePlan({
+            id: crypto.randomUUID(),
+            projectId: action.projectId,
+            title:
+              action.title ??
+              (question
+                ? `Meeting on ${question.text}`.slice(0, 240)
+                : "Meeting"),
+            date: null,
+            time: null,
+            zone: "",
+            minutes: 60,
+            // Whoever plans a meeting is in it, once Zulip has said who that
+            // is; they can take themselves out like anyone else.
+            people:
+              library.me === null ? [] : [{personId: library.me, role: ""}],
+            guests: [],
+            items: question
+              ? [
+                  {
+                    questionId: question.id,
+                    goal: "",
+                    ownerId: null,
+                    success: "",
+                    toTry: "",
+                    tried: "",
+                    outcome: "",
+                  },
+                ]
+              : [],
+            type: action.planType ?? "plain",
+            parts: partsFor(action.planType ?? "plain"),
+            decision: "",
+            series: null,
+            reading: [],
+            held: false,
+            ownerId: library.me,
+            follow: null,
+            thread: "",
+            event: null,
+            createdAt: now,
+          }),
+        );
         break;
       }
 
@@ -1147,28 +1280,31 @@ export class SriStore {
         for (let at = 1; at < action.count; at++) {
           const date = dayAfter(plan.date, at * action.weeks * 7);
           const type = at === action.count - 1 ? "roundoff" : "checkpoint";
-          library.plans.push({
-            id: crypto.randomUUID(),
-            projectId: plan.projectId,
-            title: plan.title,
-            date,
-            time: plan.time,
-            zone: plan.zone,
-            minutes: plan.minutes,
-            people: plan.people.map((one) => ({...one})),
-            guests: [...plan.guests],
-            items: [],
-            type,
-            parts: partsFor(type),
-            decision: "",
-            series: {id, weeks: action.weeks, slot: date},
-            reading: [],
-            held: false,
-            follow: null,
-            thread: "",
-            event: null,
-            createdAt: now,
-          });
+          library.plans.push(
+            madePlan({
+              id: crypto.randomUUID(),
+              projectId: plan.projectId,
+              title: plan.title,
+              date,
+              time: plan.time,
+              zone: plan.zone,
+              minutes: plan.minutes,
+              people: plan.people.map((one) => ({...one})),
+              guests: [...plan.guests],
+              items: [],
+              type,
+              parts: partsFor(type),
+              decision: "",
+              series: {id, weeks: action.weeks, slot: date},
+              reading: [],
+              held: false,
+              ownerId: plan.ownerId,
+              follow: null,
+              thread: "",
+              event: null,
+              createdAt: now,
+            }),
+          );
         }
 
         break;
@@ -1215,6 +1351,234 @@ export class SriStore {
 
       case "plan-decision": {
         find(library.plans, action.id, "Meeting").decision = action.decision;
+        break;
+      }
+
+      case "follow-announced": {
+        const {follow} = find(library.plans, action.id, "Meeting");
+        if (follow) {
+          follow.announced = true;
+        }
+
+        break;
+      }
+
+      case "plan-owner": {
+        if (action.ownerId !== null) {
+          find(library.people, action.ownerId, "Person");
+        }
+
+        const plan = find(library.plans, action.id, "Meeting");
+        for (const one of seriesScope(library, plan, action.scope)) {
+          one.ownerId = action.ownerId;
+        }
+
+        break;
+      }
+
+      case "plan-summary": {
+        find(library.plans, action.id, "Meeting").summary = action.summary;
+        break;
+      }
+
+      case "plan-decided": {
+        find(library.plans, action.id, "Meeting").decisions.push({
+          id: crypto.randomUUID(),
+          text: action.text,
+          by: action.by,
+          at: now,
+        });
+        break;
+      }
+
+      case "plan-undecided": {
+        remove(
+          find(library.plans, action.id, "Meeting").decisions,
+          action.decisionId,
+          "That decision",
+        );
+        break;
+      }
+
+      // With a memo there is nothing to remind anyone of; taken away again
+      // before its day, its people can be reminded.
+      case "plan-memo": {
+        const plan = find(library.plans, action.id, "Meeting");
+        plan.memo =
+          action.memo === null
+            ? null
+            : {
+                ...action.memo,
+                by: action.by === "" ? (plan.memo?.by ?? "") : action.by,
+                at: now,
+              };
+        break;
+      }
+
+      case "plan-reminded": {
+        find(library.plans, action.id, "Meeting").reminded = now;
+        break;
+      }
+
+      case "plan-charter": {
+        const plan = find(library.plans, action.id, "Meeting");
+        if (action.charter === null) {
+          plan.charter = null;
+          break;
+        }
+
+        // Started from what was noted under the kick-off's parts, where
+        // the charter itself does not say.
+        const noted = (title: string): string =>
+          plan.parts
+            .find((part) => part.title.toLowerCase().includes(title))
+            ?.notes.trim() ?? "";
+        const from = action.fromNotes
+          ? {
+              object: noted("object of study"),
+              hypothesis: noted("hypothesis"),
+              success: noted("success"),
+              deliverables: noted("deliverable"),
+              criteria: noted("decision criteria"),
+            }
+          : undefined;
+        const last = seriesOf(library, plan).at(-1);
+        plan.charter = {
+          object: action.charter.object || (from?.object ?? ""),
+          hypothesis: action.charter.hypothesis || (from?.hypothesis ?? ""),
+          success: action.charter.success || (from?.success ?? ""),
+          deliverables:
+            action.charter.deliverables || (from?.deliverables ?? ""),
+          criteria: action.charter.criteria || (from?.criteria ?? ""),
+          // Said, it is as said, also when it is taken away (null); not
+          // said, it stays, and for a charter that is started it is the
+          // day of the series' last meeting.
+          decisionDay:
+            action.charter.decisionDay === undefined
+              ? (plan.charter?.decisionDay ??
+                (last && last.id !== plan.id ? last.date : null))
+              : action.charter.decisionDay,
+          by: plan.charter?.by ?? action.by,
+          at: plan.charter?.at ?? now,
+          // Changed, it is to be approved again.
+          approvedBy: "",
+          approvedAt: "",
+        };
+        break;
+      }
+
+      case "plan-charter-approve": {
+        const {charter} = find(library.plans, action.id, "Meeting");
+        if (!charter) {
+          throw new Error("There is no charter to approve yet.");
+        }
+
+        charter.approvedBy = action.by;
+        charter.approvedAt = now;
+        break;
+      }
+
+      // Meetings made of what is in the calendar already: one for an
+      // event, a series for one that repeats. Nobody is invited or told.
+      case "plan-link": {
+        find(library.projects, action.projectId, "Project");
+        const taken = new Set(
+          library.plans.flatMap((one) => (one.event ? [one.event.id] : [])),
+        );
+        const fresh = action.occurrences
+          .filter((one) => !taken.has(one.id))
+          .toSorted(
+            (a, b) =>
+              a.date.localeCompare(b.date) || a.time.localeCompare(b.time),
+          );
+        if (fresh.length === 0) {
+          throw new Error("That event is linked to a meeting already.");
+        }
+
+        // Those invited whom the library knows by their Google account.
+        const addresses = new Set(
+          action.people.map((one) => one.toLowerCase()),
+        );
+        const people = library.people
+          .filter((one) => one.google !== "" && addresses.has(one.google))
+          .map((one) => ({personId: one.id, role: ""}));
+        const known = new Set(
+          library.people.flatMap((one) =>
+            one.google === "" ? [] : [one.google],
+          ),
+        );
+        // Those invited whom the library does not know stay invited, as
+        // guests by their address: bringing the event up to date from here
+        // must not take anyone off it.
+        const guests = [...addresses]
+          .filter(
+            (one) =>
+              !known.has(one) &&
+              // As the meeting itself takes an address: one it would
+              // refuse is left out, not the whole event.
+              sriPlanSchema.shape.guests.safeParse([one]).success,
+          )
+          .slice(0, 100);
+        const organiser = library.people.find(
+          (one) =>
+            one.google !== "" && one.google === action.organiser.toLowerCase(),
+        );
+        const owner = action.mine ? library.me : (organiser?.id ?? null);
+        const seriesId = fresh.length > 1 ? crypto.randomUUID() : null;
+        const weeks =
+          fresh.length > 1
+            ? Math.max(
+                1,
+                Math.min(
+                  52,
+                  Math.round(daysBetween(fresh[0]!.date, fresh[1]!.date) / 7),
+                ),
+              )
+            : 1;
+        for (const [at, one] of fresh.entries()) {
+          const type =
+            seriesId === null
+              ? "plain"
+              : at === 0
+                ? "kickoff"
+                : at === fresh.length - 1
+                  ? "roundoff"
+                  : "checkpoint";
+          library.plans.push(
+            madePlan({
+              id: crypto.randomUUID(),
+              projectId: action.projectId,
+              title: action.title,
+              date: one.date,
+              time: one.time,
+              zone: one.zone,
+              minutes: one.minutes,
+              people: people.map((each) => ({...each})),
+              guests: [...guests],
+              items: [],
+              type,
+              parts: partsFor(type),
+              series:
+                seriesId === null
+                  ? null
+                  : {id: seriesId, weeks, slot: one.date},
+              ownerId: owner,
+              event: {
+                id: one.id,
+                url: one.url,
+                meet: one.meet,
+                invited: action.people,
+                sentAt: now,
+                by: owner,
+                master: seriesId === null ? "" : action.master,
+                organiser: action.organiser,
+                foreign: !action.mine,
+              },
+              createdAt: now,
+            }),
+          );
+        }
+
         break;
       }
 

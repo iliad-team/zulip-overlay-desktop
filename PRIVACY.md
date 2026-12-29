@@ -80,9 +80,23 @@ computer. These things reach beyond your computer:
 - **The follow-up of a meeting, when you press its button.** "Draft the follow-up" on a held
   meeting's page sends to Muse's service the notes you chose there (the approved shared notes
   of a research meeting, or notes you typed in; never a transcript), the meeting's name, day,
-  people and agenda, and the names of the project's people and its questions. Muse answers
-  with proposals; none is carried out until you say yes to it. Nothing else on this side
-  uses Muse.
+  people and agenda, the names of the project's people, its questions and its open to-dos.
+  Muse answers with proposals; none is carried out until you say yes to it. Nothing else on
+  this side uses Muse.
+- **A meeting's transcript, read by its owner's agent.** Where the person whose meeting it is
+  runs an agent with the tool in `sri-cli/` (see `sri-cli/after-a-meeting.md`), that agent
+  reads the meeting's Google Meet transcript in their Google Drive, with their own access and
+  outside this app, and writes proposals onto the meeting: to-dos, where earlier ones stand,
+  decisions, a summary. The transcript itself is not put on the overlay service; the
+  proposals are, and everyone in the project sees them before anyone has reviewed them. The
+  agent is told to leave out personal details and what does not bear on the project, and to
+  quote nothing. What was said in a meeting is other people's words too: they should know
+  that it is transcribed and read this way.
+- **What your app sends for a meeting that is yours.** While it is open, with the
+  organization's tab signed in: a direct message in Zulip, from your account, to each other
+  person of the project when its checkpoint has no weekly memo a day before it; and a line in
+  the meeting's thread when proposals for what follows from it are there to be decided. Both
+  say that the app sent them. You do not press anything for these.
 - **Meetings with a transcript.** Once you connect your Google account and Codex, the app
   fetches the transcripts of your Google Meet meetings from Google and gives each to the Codex
   program on your computer, signed in as you, which sends it to a model at OpenAI to write

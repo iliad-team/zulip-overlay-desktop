@@ -36,7 +36,11 @@ export async function sendPlanEvent(
     throw new MeetingError("Meeting not found.");
   }
 
-  if (plan.event && plan.event.by !== null && plan.event.by !== library.me) {
+  if (
+    plan.event &&
+    (plan.event.foreign ||
+      (plan.event.by !== null && plan.event.by !== library.me))
+  ) {
     throw new MeetingError(
       "This event is in the calendar of whoever put it there. Only they can change it.",
     );
@@ -76,8 +80,11 @@ export async function sendPlanEvent(
     invited,
     sentAt: new Date().toISOString(),
     by: library.me,
-    // One of a series stays the occurrence of its repeating event.
+    // One of a series stays the occurrence of its repeating event, and one
+    // that was linked to stays whose it was.
     master: plan.event?.master ?? "",
+    organiser: plan.event?.organiser ?? "",
+    foreign: false,
   });
 }
 
@@ -329,6 +336,18 @@ export async function cancelSeriesEvent(
     return cancelPlanEvent(store, google, id);
   }
 
+  if (plan.event?.foreign) {
+    // Only linked to, and someone else's: let go of, nothing is cancelled
+    // in their calendar.
+    for (const one of library.plans) {
+      if (one.event?.master === master) {
+        library = store.setPlanEvent(one.id, null);
+      }
+    }
+
+    return library;
+  }
+
   if (plan.event?.by != null && plan.event.by !== library.me) {
     throw new MeetingError(
       "This series is in the calendar of whoever put it there. Only they can cancel it.",
@@ -358,6 +377,12 @@ export async function cancelPlanEvent(
 
   if (plan.event !== null) {
     const {me} = store.read();
+    // One that was only linked to, and is someone else's, is let go of:
+    // nothing is cancelled in their calendar.
+    if (plan.event.foreign) {
+      return store.setPlanEvent(id, null);
+    }
+
     if (plan.event.by !== null && plan.event.by !== me) {
       throw new MeetingError(
         "This event is in the calendar of whoever put it there. Only they can cancel it.",
