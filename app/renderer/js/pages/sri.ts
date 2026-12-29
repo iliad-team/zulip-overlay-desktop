@@ -87,6 +87,7 @@ import {
   followCards,
   followPost,
   followRequest,
+  museSignInRefused,
 } from "../../../common/sri-follow.ts";
 import {ipcRenderer} from "../typed-ipc-renderer.ts";
 
@@ -6489,9 +6490,13 @@ export class SriWorkspace {
         return "open the organization in the Zulip tab and sign in there";
       }
 
-      case -1:
-      case 401: {
+      case -1: {
         return "the app is not signed in to the overlay service yet";
+      }
+
+      // Signed in, and Muse's service does not take the sign-in.
+      case 401: {
+        return museSignInRefused(overlayTestBuild !== undefined);
       }
 
       case 0: {

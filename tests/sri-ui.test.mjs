@@ -10,7 +10,7 @@ import {setImmediate, setTimeout as wait} from "node:timers/promises";
 
 import {JSDOM} from "jsdom";
 
-import {followPost} from "../app/common/sri-follow.ts";
+import {followPost, museSignInRefused} from "../app/common/sri-follow.ts";
 import {
   addDays,
   emptyLibrary,
@@ -8709,14 +8709,16 @@ test("Muse says why it drafts nothing, and then nothing is put on the meeting", 
       () => ({status: -2, body: undefined}),
       "open the organization in the Zulip tab and sign in there",
     ],
-    // The overlay is not signed in to its service, or the sign-in is old.
+    // The overlay is not signed in to its service.
     [
       () => ({status: -1, body: undefined}),
       "the app is not signed in to the overlay service yet",
     ],
+    // It is, and Muse's service does not take the sign-in: that is not
+    // said as not being signed in.
     [
       () => ({status: 401, body: {detail: "Token expired"}}),
-      "the app is not signed in to the overlay service yet",
+      "Muse did not accept the app's sign-in to the overlay service: reload the organization in the Zulip tab and try again",
     ],
     // Nothing answers.
     [() => ({status: 0, body: undefined}), "Muse cannot be reached"],
@@ -8786,6 +8788,16 @@ test("Muse says why it drafts nothing, and then nothing is put on the meeting", 
     ],
     [() => ({status: 200, body: "done"}), "Muse's answer could not be read"],
   ];
+  // A test build is signed in to the test copy of the overlay service,
+  // which Muse's service does not know: that is what it says then.
+  t.assert.match(
+    museSignInRefused(true),
+    /^Muse does not take the sign-in of a test build, which is to the test copy of the overlay service: /v,
+  );
+  t.assert.strictEqual(
+    museSignInRefused(false),
+    why.find(([says]) => says()?.status === 401)[1],
+  );
   for (const [says, words] of why) {
     museSays = says;
     const asked = museAsked.length;

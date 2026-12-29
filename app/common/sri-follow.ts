@@ -437,3 +437,13 @@ export function followCards(
 
   return cards.slice(0, 60);
 }
+
+// What to say where Muse's service refuses the sign-in it was sent (401):
+// the app is signed in to the overlay service then, and Muse does not take
+// that sign-in. A test build is signed in to the test copy of the overlay
+// service, whose sign-ins Muse's service does not know.
+export function museSignInRefused(testBuild: boolean): string {
+  return testBuild
+    ? "Muse does not take the sign-in of a test build, which is to the test copy of the overlay service: this works in the released app, or once Muse's service accepts the test copy's sign-ins"
+    : "Muse did not accept the app's sign-in to the overlay service: reload the organization in the Zulip tab and try again";
+}
