@@ -809,6 +809,21 @@ const until = async (happened) => {
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const text = (selector) => $(selector).textContent.replaceAll(/\s+/gv, " ");
+// When a to-do was set to where it stands, as its history says it: "today
+// at 03:04 PM". Of the to-do with these words: each time it was set, the
+// last first, as the history lists them.
+const setAt = (iso) =>
+  `today at ${new Date(iso).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  })}`.replaceAll(/\s+/gv, " ");
+const setTimes = (words) =>
+  store
+    .read()
+    .projects.flatMap((one) => one.tasks)
+    .find((step) => step.text === words && step.history.length > 0)
+    .history.toReversed()
+    .map((entry) => setAt(entry.at));
 // A colour as the stand-in document gives it back from a style: "#4f8de4"
 // is read there as "rgb(79, 141, 228)".
 const asStyled = (color) => {
@@ -1166,7 +1181,17 @@ test("a project keeps next steps and saves notes as they are typed", async (t) =
         .trim(),
     ]),
     [
-      ["done", "done", "", "1 change of where it stands Done, today"],
+      [
+        "done",
+        "done",
+        "",
+        `1 change of where it stands Done, ${setAt(
+          store
+            .read()
+            .projects.flatMap((one) => one.tasks)
+            .find((step) => step.history.length === 1).history[0].at,
+        )}`,
+      ],
       ["open", "open", "", undefined],
     ],
   );
@@ -4299,13 +4324,11 @@ test("a project has people, who are the organization's Zulip accounts", async (t
     $$(".sri-step-history li").map((line) =>
       line.textContent.replaceAll(/\s+/gv, " ").trim(),
     ),
-    [
-      "Open, set by Ada Park, today",
-      "Done, set by Ada Park, today",
-      "Open, set by Ada Park, today",
-      "Done, set by Ada Park, today",
-      "At risk, set by Ada Park, today",
-    ],
+    // Each says the day and the time of day it was set.
+    ["Open", "Done", "Open", "Done", "At risk"].map(
+      (stands, at) =>
+        `${stands}, set by Ada Park, ${setAt(project().tasks[0].history.toReversed()[at].at)}`,
+    ),
   );
   t.assert.strictEqual(project().tasks[0].due, soon);
   // Given back to nobody, and removed with the × beside it.
@@ -5115,7 +5138,12 @@ test("a meeting has what is to be done after it and what is to be read before it
   // share a name.
   t.assert.match(
     text(".sri-plan-todos .sri-step-history").trim(),
-    /^1 change of where it stands Done, set by Ada Park, today, in Widths, again of [A-Z][a-z]{2} \d{1,2}$/v,
+    /^1 change of where it stands Done, set by Ada Park, today at [^,]+, in Widths, again of [A-Z][a-z]{2} \d{1,2}$/v,
+  );
+  t.assert.ok(
+    text(".sri-plan-todos .sri-step-history").includes(
+      `, ${setTimes("Rerun 32, 64 and 128")[0]}, in `,
+    ),
   );
   t.assert.strictEqual(text(".sri-plan-todos .sri-count"), "2 open");
 
@@ -10716,7 +10744,7 @@ test("the meetings of a series lead to one another, and a checkpoint checks what
     [
       "risk",
       "risk",
-      `1 change of where it stands At risk, set by Ada Park, today, in Sprint sync of ${dayShown(ahead(1))}`,
+      `1 change of where it stands At risk, set by Ada Park, ${setTimes("Rerun the sweep")[0]}, in Sprint sync of ${dayShown(ahead(1))}`,
     ],
   );
 
@@ -10801,8 +10829,8 @@ test("the meetings of a series lead to one another, and a checkpoint checks what
       (line) => squashed(line),
     ),
     [
-      `Renegotiated, set by Ada Park, today, in Sprint sync of ${dayShown(ahead(1))}. Before: “Rerun the sweep”, due ${dayShown(ahead(1))}`,
-      `At risk, set by Ada Park, today, in Sprint sync of ${dayShown(ahead(1))}`,
+      `Renegotiated, set by Ada Park, ${setTimes(rerun)[0]}, in Sprint sync of ${dayShown(ahead(1))}. Before: “Rerun the sweep”, due ${dayShown(ahead(1))}`,
+      `At risk, set by Ada Park, ${setTimes(rerun)[1]}, in Sprint sync of ${dayShown(ahead(1))}`,
     ],
   );
   // Renegotiated once more, to another day alone, it is recorded again.
@@ -10843,7 +10871,7 @@ test("the meetings of a series lead to one another, and a checkpoint checks what
     squashed(
       stepIn(check, "Ask Sam or Lena").querySelector(".sri-step-history li"),
     ),
-    `Renegotiated, set by Ada Park, today, in Sprint sync of ${dayShown(ahead(1))}. Before: “Ask Sam”, no day`,
+    `Renegotiated, set by Ada Park, ${setTimes("Ask Sam or Lena")[0]}, in Sprint sync of ${dayShown(ahead(1))}. Before: “Ask Sam”, no day`,
   );
   // Ticked here, a commitment was done by this meeting; its day changed
   // here is no change of where it stands.
@@ -11629,7 +11657,7 @@ test("a series is put in Google Calendar as one event that repeats, and its meet
   );
   t.assert.strictEqual(
     squashed($(".sri-step-history li")),
-    `Renegotiated, set by Ada Park, today. Before: “Rerun the sweep at width 64”, due ${dayShown(ahead(2))}`,
+    `Renegotiated, set by Ada Park, ${setTimes("Rerun the sweep at width 64")[0]}. Before: “Rerun the sweep at width 64”, due ${dayShown(ahead(2))}`,
   );
 });
 

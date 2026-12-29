@@ -201,6 +201,14 @@ function ago(iso: string): string {
   return agoDay(toDay(new Date(iso)));
 }
 
+// The same with the time of day: "today at 03:04 PM".
+function agoAt(iso: string): string {
+  return `${ago(iso)} at ${new Date(iso).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  })}`;
+}
+
 // The same of a calendar day.
 function agoDay(day: string): string {
   const [year, month, dayOfMonth] = day.split("-").map(Number);
@@ -540,7 +548,7 @@ function stepRow(
                             ${sriStepStatuses[entry.status]}${
                               entry.by === "" ? "" : `, set by ${entry.by}`
                             },
-                            ${ago(entry.at)}${
+                            ${agoAt(entry.at)}${
                               at
                                 ? `, in ${at.title}${
                                     at.date === null
