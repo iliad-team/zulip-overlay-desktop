@@ -6704,6 +6704,634 @@ test("an event is linked to whatever the addresses of those invited to it look l
   t.assert.strictEqual(store.read().plans.length, 4);
 });
 
+test("the meeting made of one event is of the type that was said, with that type's parts; the meetings of a series have theirs by their place, whatever was said", async (t) => {
+  const {store, library} = await fixture(t);
+  store.act(signedIn);
+  const [ada] = store.read().people;
+  const [project] = store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const occurrence = (id, date) => ({
+    id,
+    date,
+    time: "15:30",
+    zone: "Europe/Amsterdam",
+    minutes: 45,
+  });
+  const link = {type: "plan-link", projectId: project.id, mine: true};
+  const called = (title) =>
+    store.read().plans.filter((one) => one.title === title);
+  // What a meeting starts out as: its type, and each part of its agenda.
+  const shape = (plan) => [
+    plan.type,
+    plan.parts.map((part) => [part.kind, part.title, part.minutes, part.notes]),
+  ];
+  const startsAs = (type) => [
+    type,
+    planTemplate(type).map((part) => [part.kind, part.title, part.minutes, ""]),
+  ];
+
+  // One event, with a type said: one meeting of no series, of that type,
+  // whose agenda starts out with the parts of the type, and which is
+  // otherwise as a meeting made of an event is.
+  for (const type of Object.keys(sriPlanTypes)) {
+    store.act({
+      ...link,
+      title: `One ${type}`,
+      planType: type,
+      people: ["ada@iliad.ac", "stranger@example.org"],
+      occurrences: [occurrence(`one_${type}`, "2027-01-12")],
+    });
+    const made = called(`One ${type}`);
+    t.assert.strictEqual(made.length, 1, type);
+    t.assert.deepStrictEqual(shape(made[0]), startsAs(type), type);
+    t.assert.deepStrictEqual(
+      [
+        made[0].series,
+        made[0].date,
+        made[0].time,
+        made[0].zone,
+        made[0].minutes,
+        made[0].people,
+        made[0].guests,
+        made[0].ownerId,
+        made[0].event.id,
+        made[0].event.master,
+        made[0].event.foreign,
+      ],
+      [
+        null,
+        "2027-01-12",
+        "15:30",
+        "Europe/Amsterdam",
+        45,
+        [{personId: ada.id, role: ""}],
+        ["stranger@example.org"],
+        ada.id,
+        `one_${type}`,
+        "",
+        false,
+      ],
+      type,
+    );
+  }
+
+  // The types there are, each of which was made: the parts of the three
+  // that are not plain are something, and each part is a part of its own.
+  t.assert.deepStrictEqual(Object.keys(sriPlanTypes), [
+    "plain",
+    "kickoff",
+    "checkpoint",
+    "roundoff",
+  ]);
+  t.assert.deepStrictEqual(called("One plain")[0].parts, []);
+  for (const type of ["kickoff", "checkpoint", "roundoff"]) {
+    t.assert.ok(called(`One ${type}`)[0].parts.length > 0, type);
+  }
+
+  const partIds = store
+    .read()
+    .plans.flatMap((one) => one.parts.map((part) => part.id));
+  t.assert.strictEqual(new Set(partIds).size, partIds.length);
+
+  // With no type said it is a plain meeting, as before.
+  store.act({
+    ...link,
+    title: "No type said",
+    occurrences: [occurrence("untyped", "2027-01-13")],
+  });
+  t.assert.deepStrictEqual(shape(called("No type said")[0]), ["plain", []]);
+
+  // An event that repeats: its meetings are a kick-off, checkpoints and a
+  // round-off by their place, whatever type was said.
+  const days = ["2027-02-02", "2027-02-09", "2027-02-16"];
+  for (const [title, type, count] of [
+    ["Series said to be round-offs", "roundoff", 3],
+    ["Series said to be checkpoints", "checkpoint", 3],
+    ["Series said to be plain", "plain", 2],
+    ["Series said to be kick-offs", "kickoff", 2],
+  ]) {
+    store.act({
+      ...link,
+      title,
+      planType: type,
+      master: `rec_${type}`,
+      occurrences: days
+        .slice(0, count)
+        .map((day, at) => occurrence(`rec_${type}_${at}`, day)),
+    });
+    const places =
+      count === 3
+        ? ["kickoff", "checkpoint", "roundoff"]
+        : ["kickoff", "roundoff"];
+    t.assert.deepStrictEqual(
+      called(title).map((one) => shape(one)),
+      places.map((place) => startsAs(place)),
+      title,
+    );
+    t.assert.strictEqual(
+      new Set(called(title).map((one) => one.series.id)).size,
+      1,
+      title,
+    );
+  }
+
+  // The one occurrence of a repeating event that is not a meeting yet is
+  // one event: a meeting of no series, of the type that was said.
+  store.act({
+    ...link,
+    title: "The one that was left",
+    planType: "checkpoint",
+    master: "rec_roundoff",
+    occurrences: [
+      occurrence("rec_roundoff_2", days[2]),
+      occurrence("rec_roundoff_3", "2027-02-23"),
+    ],
+  });
+  t.assert.deepStrictEqual(
+    called("The one that was left").map((one) => [
+      ...shape(one),
+      one.series,
+      one.event.id,
+      one.event.master,
+    ]),
+    [[...startsAs("checkpoint"), null, "rec_roundoff_3", ""]],
+  );
+
+  // What is no type is refused, and nothing is made.
+  const made = store.read().plans.length;
+  for (const wrong of ["retro", "Checkpoint", "", null, 2]) {
+    t.assert.throws(
+      () =>
+        store.act({
+          ...link,
+          title: "Not made",
+          planType: wrong,
+          occurrences: [occurrence("not_made", "2027-03-01")],
+        }),
+      Error,
+      String(wrong),
+    );
+  }
+
+  t.assert.strictEqual(store.read().plans.length, made);
+  t.assert.deepStrictEqual(new SriStore(library).read(), store.read());
+});
+
+test("a meeting that is planned is linked to an event that is in Google Calendar already: it takes the event's day, time and length and those invited to it, and keeps the rest", async (t) => {
+  const {store, library} = await fixture(t);
+  store.act({type: "create-project", title: "Probe study", description: ""});
+  const [project] = store.read().projects;
+  const plan = (id) => store.read().plans.find((one) => one.id === id);
+  // A meeting planned in the project, of which only its name is said.
+  const planned = (title, more = {}) =>
+    store
+      .act({
+        type: "plan-meeting",
+        projectId: project.id,
+        questionId: null,
+        title,
+        ...more,
+      })
+      .plans.at(-1).id;
+  const occurrence = (eventId, more = {}) => ({
+    id: eventId,
+    date: "2027-01-12",
+    time: "15:30",
+    zone: "Europe/Amsterdam",
+    minutes: 45,
+    url: `https://calendar.google.com/event?eid=${eventId}`,
+    meet: "https://meet.google.com/abc-defg-hij",
+    ...more,
+  });
+  // Linked to an event of the person's own, unless it is said otherwise.
+  const attach = (id, eventId, more = {}) =>
+    store.act({
+      type: "plan-attach",
+      id,
+      mine: true,
+      organiser: "ada@iliad.ac",
+      occurrence: occurrence(eventId),
+      ...more,
+    });
+  const began = Date.now();
+
+  // Before Zulip has said who is signed in, a meeting is nobody's, and
+  // linked to an event of one's own it stays nobody's: nobody is made up.
+  const early = planned("Before sign-in");
+  attach(early, "early");
+  t.assert.deepStrictEqual(
+    [
+      plan(early).ownerId,
+      plan(early).people,
+      plan(early).guests,
+      plan(early).event.by,
+      plan(early).event.foreign,
+      plan(early).event.invited,
+    ],
+    [null, [], [], null, false, []],
+  );
+  t.assert.deepStrictEqual(store.read().people, []);
+
+  store.act(signedIn);
+  const [ada, noor] = store.read().people;
+  // Sam is known by name, with a Google account elsewhere; Kim has none.
+  store.act({type: "add-member", id: project.id, name: "Sam Okafor"});
+  store.act({type: "add-member", id: project.id, name: "Kim Lee"});
+  const sam = personNamed(store.read(), "Sam Okafor");
+  const kim = personNamed(store.read(), "Kim Lee");
+  store.act({
+    type: "link-google",
+    personId: sam.id,
+    google: "sam@elsewhere.org",
+  });
+
+  // A checkpoint that is planned: Ada's, on a day at a time, with Ada to
+  // moderate it and Kim in it, two guests by their address, a thread, a
+  // question on its agenda with its goal, something noted under a part of
+  // it, a summary, and a to-do that came out of it.
+  const id = planned("Widths", {planType: "checkpoint"});
+  store.act({
+    type: "save-plan",
+    id,
+    title: "Widths",
+    date: "2027-01-05",
+    time: "10:00",
+    minutes: 30,
+    zone: "UTC",
+  });
+  store.act({type: "plan-person", id, name: "Kim Lee"});
+  store.act({type: "plan-role", id, personId: ada.id, role: "Moderator"});
+  for (const email of ["guest@example.org", "Old@Example.org"]) {
+    store.act({type: "plan-guest", id, email, on: true});
+  }
+
+  store.act({
+    type: "plan-thread",
+    id,
+    thread:
+      "https://alignment-theory.zulipchat.com/#narrow/channel/7-probe/topic/Widths",
+  });
+  const question = store
+    .act({
+      type: "ask",
+      text: "Is seed 3 special?",
+      detail: "",
+      projectId: project.id,
+    })
+    .questions.at(-1);
+  store.act({type: "plan-question", id, questionId: question.id, on: true});
+  store.act({
+    type: "plan-item",
+    id,
+    questionId: question.id,
+    goal: "Decide whether to rerun",
+  });
+  store.act({
+    type: "plan-part",
+    id,
+    partId: plan(id).parts[0].id,
+    notes: "The sweep ran over the weekend.",
+  });
+  store.act({type: "plan-summary", id, summary: "Seed 3 is not special."});
+  store.act({
+    type: "add-task",
+    projectId: project.id,
+    text: "Rerun the sweep",
+    ownerId: ada.id,
+    planId: id,
+    due: "2027-01-19",
+  });
+  const before = plan(id);
+  const libraryBefore = store.read();
+  t.assert.deepStrictEqual(
+    [before.ownerId, before.people, before.guests, before.event],
+    [
+      ada.id,
+      [
+        {personId: ada.id, role: "Moderator"},
+        {personId: kim.id, role: ""},
+      ],
+      ["guest@example.org", "old@example.org"],
+      null,
+    ],
+  );
+  t.assert.deepStrictEqual(
+    [before.items.length, before.parts.length > 0, before.parts[0].notes],
+    [1, true, "The sweep ran over the weekend."],
+  );
+
+  // Linked to an event of Ada's own: the meeting is on the event's day, at
+  // its time in its zone, and as long. Those invited whose Google account
+  // the library knows, however the address is written, are put in it
+  // behind those it had, each once: Ada was in it and stays what she was
+  // there as, and Kim stays in it, who is not invited. Whoever else is
+  // invited is its guest by their address, each once, with the guests it
+  // had; what is no address is nobody's. The event is kept with every
+  // address as it was given, as one of this person's own calendar.
+  const people = [
+    "Ada@Iliad.ac",
+    "noor@iliad.ac",
+    "NOOR@iliad.ac",
+    "sam@elsewhere.org",
+    "Stranger@Example.org",
+    "stranger@example.org",
+    "guest@example.org",
+    "no address",
+  ];
+  attach(id, "ev1", {people});
+  const after = plan(id);
+  t.assert.deepStrictEqual(after, {
+    // Its name, type, agenda, thread, record and the rest are as they were.
+    ...before,
+    date: "2027-01-12",
+    time: "15:30",
+    zone: "Europe/Amsterdam",
+    minutes: 45,
+    people: [
+      {personId: ada.id, role: "Moderator"},
+      {personId: kim.id, role: ""},
+      {personId: noor.id, role: ""},
+      {personId: sam.id, role: ""},
+    ],
+    guests: ["guest@example.org", "old@example.org", "stranger@example.org"],
+    event: {
+      id: "ev1",
+      url: "https://calendar.google.com/event?eid=ev1",
+      meet: "https://meet.google.com/abc-defg-hij",
+      invited: people,
+      sentAt: after.event.sentAt,
+      by: ada.id,
+      master: "",
+      organiser: "ada@iliad.ac",
+      foreign: false,
+    },
+  });
+  t.assert.deepStrictEqual(
+    [after.title, after.type, after.ownerId, after.thread, after.summary],
+    [
+      "Widths",
+      "checkpoint",
+      ada.id,
+      "https://alignment-theory.zulipchat.com/#narrow/channel/7-probe/topic/Widths",
+      "Seed 3 is not special.",
+    ],
+  );
+  t.assert.ok(Date.parse(after.event.sentAt) >= began - 1000);
+  // Nothing else of the library is touched: its people, the project with
+  // its to-dos, the questions and the other meeting are as they were.
+  t.assert.deepStrictEqual(
+    {...store.read(), plans: store.read().plans.filter((one) => one.id !== id)},
+    {
+      ...libraryBefore,
+      plans: libraryBefore.plans.filter((one) => one.id !== id),
+    },
+  );
+  t.assert.deepStrictEqual(
+    planSteps(store.read(), id).map((step) => [step.text, step.due]),
+    [["Rerun the sweep", "2027-01-19"]],
+  );
+
+  // A meeting that is in the calendar is not linked again, to whatever
+  // event; and an event that a meeting is linked to is no other meeting's,
+  // whether it was linked to or a meeting was made of it. Nothing changes.
+  const other = planned("Another");
+  store.act({
+    type: "plan-link",
+    projectId: project.id,
+    title: "Made of an event",
+    mine: true,
+    occurrences: [occurrence("made1")],
+  });
+  const refused = store.read();
+  t.assert.throws(
+    () => attach(id, "ev2"),
+    /^Error: This meeting is in the calendar already\.$/v,
+  );
+  t.assert.throws(
+    () => attach(id, "ev1"),
+    /^Error: This meeting is in the calendar already\.$/v,
+  );
+  for (const taken of ["ev1", "made1", "early"]) {
+    t.assert.throws(
+      () => attach(other, taken, {people}),
+      /^Error: That event is linked to a meeting already\.$/v,
+      taken,
+    );
+  }
+
+  // It is a meeting there is, and an event with a day, a time, a time
+  // zone there is and a length a meeting can have.
+  t.assert.throws(
+    () => attach(crypto.randomUUID(), "ev3"),
+    /Meeting not found\./v,
+  );
+  for (const wrong of [
+    {occurrence: occurrence("")},
+    {occurrence: occurrence("ev3", {date: "12 January"})},
+    {occurrence: occurrence("ev3", {date: null})},
+    {occurrence: occurrence("ev3", {time: "25:00"})},
+    {occurrence: occurrence("ev3", {time: null})},
+    {occurrence: occurrence("ev3", {zone: "Mars/Olympus"})},
+    {occurrence: occurrence("ev3", {minutes: 2})},
+    {occurrence: occurrence("ev3", {minutes: 1441})},
+    {occurrence: undefined},
+    {mine: undefined},
+    {people: "noor@iliad.ac"},
+    {id: "Another"},
+  ]) {
+    t.assert.throws(
+      () => attach(other, "ev3", wrong),
+      Error,
+      JSON.stringify(wrong),
+    );
+  }
+
+  t.assert.deepStrictEqual(store.read(), refused);
+
+  // Whose the meeting is: it stays whose it was. A meeting that was
+  // nobody's becomes the person's own with an event of their own, and with
+  // someone else's event theirs, if the library knows whose Google account
+  // the organiser's is (however it is written), and nobody's if not. The
+  // event says in whose calendar it is, and that it is someone else's.
+  const whose = (title, ownerId, more) => {
+    const made = planned(title);
+    store.act({type: "plan-owner", id: made, ownerId});
+    attach(made, `event of ${title}`, more);
+    const {event, ...rest} = plan(made);
+    return [
+      rest.ownerId,
+      event.by,
+      event.foreign,
+      event.organiser,
+      // It had no day; now it has the event's.
+      [rest.date, rest.time, rest.zone, rest.minutes],
+      rest.people,
+      rest.guests,
+    ];
+  };
+
+  const when = ["2027-01-12", "15:30", "Europe/Amsterdam", 45];
+  const adaIn = [{personId: ada.id, role: ""}];
+  t.assert.deepStrictEqual(whose("Nobody's, own event", null, {}), [
+    ada.id,
+    ada.id,
+    false,
+    "ada@iliad.ac",
+    when,
+    adaIn,
+    [],
+  ]);
+  t.assert.deepStrictEqual(
+    whose("Nobody's, Noor's event", null, {
+      mine: false,
+      organiser: "Noor@Iliad.AC",
+      people: ["noor@iliad.ac"],
+    }),
+    [
+      noor.id,
+      noor.id,
+      true,
+      "Noor@Iliad.AC",
+      when,
+      [...adaIn, {personId: noor.id, role: ""}],
+      [],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    whose("Nobody's, a stranger's event", null, {
+      mine: false,
+      organiser: "chair@example.org",
+      people: ["chair@example.org", "ada@iliad.ac"],
+    }),
+    [null, null, true, "chair@example.org", when, adaIn, ["chair@example.org"]],
+  );
+  // Whose the event is may not be said at all.
+  t.assert.deepStrictEqual(
+    whose("Nobody's, an event of nobody known", null, {
+      mine: false,
+      organiser: undefined,
+    }),
+    [null, null, true, "", when, adaIn, []],
+  );
+  t.assert.deepStrictEqual(
+    whose("Ada's, Noor's event", ada.id, {
+      mine: false,
+      organiser: "noor@iliad.ac",
+    }),
+    [ada.id, noor.id, true, "noor@iliad.ac", when, adaIn, []],
+  );
+  t.assert.deepStrictEqual(whose("Noor's, own event", noor.id, {}), [
+    noor.id,
+    ada.id,
+    false,
+    "ada@iliad.ac",
+    when,
+    adaIn,
+    [],
+  ]);
+  t.assert.deepStrictEqual(
+    whose("Sam's, a stranger's event", sam.id, {
+      mine: false,
+      organiser: "chair@example.org",
+    }),
+    [sam.id, null, true, "chair@example.org", when, adaIn, []],
+  );
+
+  // A meeting of a series is linked alone: its place in the series stays,
+  // and the others of the series are as they were.
+  const first = planned("Sprint sync");
+  store.act({
+    type: "save-plan",
+    id: first,
+    title: "Sprint sync",
+    date: "2027-03-02",
+    time: "09:00",
+    minutes: 60,
+    zone: "UTC",
+  });
+  store.act({type: "plan-repeat", id: first, weeks: 1, count: 3});
+  const series = seriesOf(store.read(), plan(first));
+  attach(series[1].id, "sync2", {
+    occurrence: occurrence("sync2", {date: "2027-03-10", minutes: 25}),
+  });
+  t.assert.deepStrictEqual(
+    seriesOf(store.read(), plan(first)).map((one) => [
+      one.id,
+      one.type,
+      one.date,
+      one.time,
+      one.zone,
+      one.minutes,
+      one.series,
+      one.event?.id,
+      one.event?.master,
+    ]),
+    [
+      [
+        series[0].id,
+        "kickoff",
+        "2027-03-02",
+        "09:00",
+        "UTC",
+        60,
+        series[0].series,
+        undefined,
+        undefined,
+      ],
+      [
+        series[1].id,
+        "checkpoint",
+        "2027-03-10",
+        "15:30",
+        "Europe/Amsterdam",
+        25,
+        series[1].series,
+        "sync2",
+        "",
+      ],
+      [
+        series[2].id,
+        "roundoff",
+        "2027-03-16",
+        "09:00",
+        "UTC",
+        60,
+        series[2].series,
+        undefined,
+        undefined,
+      ],
+    ],
+  );
+  t.assert.deepStrictEqual(plan(series[1].id).parts, series[1].parts);
+
+  // An event that was let go of is linked to again, by this meeting or
+  // another; and the meeting that let go of it, to another event.
+  store.setPlanEvent(id, null);
+  attach(other, "ev1");
+  attach(id, "ev2");
+  t.assert.deepStrictEqual(
+    [plan(other).event.id, plan(id).event.id],
+    ["ev1", "ev2"],
+  );
+  // Nobody is put in the meeting twice, and no guest is its guest twice,
+  // when the same people are invited to the event it is linked to next.
+  t.assert.deepStrictEqual(
+    [plan(id).people, plan(id).guests, plan(id).event.invited],
+    [after.people, after.guests, []],
+  );
+  store.setPlanEvent(id, null);
+  attach(id, "ev3", {people});
+  t.assert.deepStrictEqual(
+    [plan(id).people, plan(id).guests, plan(id).event.invited],
+    [after.people, after.guests, people],
+  );
+  // All of it holds after a restart.
+  t.assert.deepStrictEqual(new SriStore(library).read(), store.read());
+});
+
 test("Muse is told what the project is committed to and when the series next meets, and may propose where a to-do stands, a decision and the sprint's charter", async (t) => {
   const {store} = await fixture(t);
   const {project, elsewhere, noor, ids} = signedInSprint(store);

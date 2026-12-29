@@ -862,6 +862,25 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     ownerId: z.uuid().nullable(),
     scope: z.enum(["one", "following", "all"]).default("one"),
   }),
+  // A meeting that is planned here is linked to an event that is in
+  // Google Calendar already: its day, time and length become the event's,
+  // those invited to it are put in the meeting, and nothing is sent.
+  z.object({
+    type: z.literal("plan-attach"),
+    id: z.uuid(),
+    mine: z.boolean(),
+    organiser: z.string().max(200).default(""),
+    people: z.array(z.string().max(200)).max(200).default([]),
+    occurrence: z.object({
+      id: z.string().min(1).max(1024),
+      date: day,
+      time: clock,
+      zone: planZone,
+      minutes: planLength,
+      url: z.string().max(2000).default(""),
+      meet: z.string().max(2000).default(""),
+    }),
+  }),
   // The meeting's record: its summary, and a decision added or taken away.
   z.object({
     type: z.literal("plan-summary"),
@@ -922,6 +941,9 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     type: z.literal("plan-link"),
     projectId: z.uuid(),
     title,
+    // The type of the meeting made of one event; a series' meetings have
+    // theirs by their place.
+    planType: planType.optional(),
     mine: z.boolean(),
     organiser: z.string().max(200).default(""),
     master: z.string().max(1024).default(""),

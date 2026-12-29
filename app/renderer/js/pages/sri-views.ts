@@ -1888,9 +1888,19 @@ function projectPanel(view: View): Html {
     <section class="sri-section">
       <div class="sri-section-head">
         <h2 class="sri-heading">Meetings</h2>
-        <button class="sri-link" data-act="plan-meeting" data-id="">
-          Plan a meeting
-        </button>
+        <span class="sri-head-links">
+          <button class="sri-link" data-act="plan-meeting" data-id="">
+            Plan a meeting
+          </button>
+          <button
+            class="sri-link"
+            data-act="link-event"
+            data-id="${project.id}"
+            title="Make a meeting in this project, or a series, of an event that is in your Google Calendar already; nobody is invited again"
+          >
+            From Google Calendar…
+          </button>
+        </span>
       </div>
       ${planRows(
         view,
@@ -3415,7 +3425,12 @@ function planCalendar(view: View, plan: SriPlan): Html {
                   : alone
                     ? still.some((one) => one.event?.foreign)
                       ? "Not linked to the calendar any more, while others of its series are. Putting it there now makes an event of its own in your calendar, beside the one it was linked to, and Google invites the people."
-                      : "Not in the calendar: this meeting's own occurrence was cancelled, while others of its series are there. Putting it there now makes an event of its own, with its own Meet link, and Google invites the people."
+                      : still.every(
+                            (one) =>
+                              one.event === null || one.event.master === "",
+                          )
+                        ? "Not in the calendar, while other meetings of its series each have an event of their own there. Putting it there makes an event of its own too, with its own Meet link, and Google invites the people; or link it to an event that is there already."
+                        : "Not in the calendar: this meeting's own occurrence was cancelled, while others of its series are there. Putting it there now makes an event of its own, with its own Meet link, and Google invites the people."
                     : "Not in the calendar. Putting it there makes an event with a Meet link in your Google Calendar, and Google invites the people."
               }
               ${who}
@@ -3445,6 +3460,14 @@ function planCalendar(view: View, plan: SriPlan): Html {
                       ? `Put the series of ${inSeries.length} in Google Calendar and invite`
                       : "Put in Google Calendar and invite"
                 }
+              </button>
+              <button
+                class="sri-link"
+                data-act="plan-attach"
+                data-id="${plan.id}"
+                title="Link this meeting to an event that is in your Google Calendar already: it takes the event's day, time and length, and nobody is invited again"
+              >
+                Link to an event that is there already…
               </button>
               ${
                 (inSeries.length > 1 ? inSeries : [plan]).some(

@@ -3569,3 +3569,16 @@ summary.sri-brief-heading:hover {
   color: var(--sri-accent);
   font-weight: 600;
 }
+
+/* What a dialog hides stays hidden, whatever its class lays out. */
+.sri-dialog .sri-button[hidden],
+.sri-dialog .sri-select[hidden],
+.sri-dialog .sri-dialog-note[hidden] {
+  display: none;
+}
+
+.sri-plan-connect {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

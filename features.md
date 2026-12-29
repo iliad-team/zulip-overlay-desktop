@@ -810,10 +810,15 @@ meets. None of them has a switch.
   with its own name and agenda, and its own time, length and people where
   it differs, and can be brought up to date or cancelled alone, as can the
   whole series. An event that is in the person's Google Calendar already
-  is made a meeting with "From Google Calendar…", and one that repeats a
+  is made a meeting with "From Google Calendar…" (on the Meetings page,
+  and on a project's page for that project), and one that repeats a
   series, one meeting for each time it is held in the coming ten weeks:
-  nobody is invited again. Such an event that is someone else's stays
-  theirs to change, and is only unlinked from here.
+  nobody is invited again. "New meeting" can be connected to such an
+  event while it is planned: the dialog then says what it is connected
+  to and fills in its name, and the meeting takes the event's day, time,
+  length and people. A meeting that is planned already is linked to one
+  from its page, and keeps everything else it has. Such an event that is
+  someone else's stays theirs to change, and is only unlinked from here.
 - **Where:** Desktop app, SRI side: a page of its own for each meeting, and
   lists on the Meetings page, a project's page and a question's page.
 - **Switch:** None. Nothing leaves the computer until one of the two

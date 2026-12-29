@@ -13785,6 +13785,1148 @@ test("a series made of someone else's repeating event is deleted here whole, and
   t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
 });
 
+// What is in the calendar in the tests below, its ids starting with `tag`:
+// an event of Ada's own with a Meet link, to which Noor and someone the app
+// does not know are invited as well; one of Noor's that repeats every two
+// weeks, three times, in a calendar that says no time zone; one of someone
+// the app does not know, with no Meet link, to which Ada alone is invited;
+// and one of Ada's own with no Meet link and nobody invited.
+const calendarOf = (tag) => {
+  const own = inCalendar(`${tag}1`, "Probe hour", 3, 14, 50, {
+    meet: "https://meet.google.com/own-ownn-own",
+    attendees: ["ada@iliad.ac", "noor@iliad.ac", "stranger@example.org"],
+  });
+  const theirs = [0, 14, 28].map((days, at) =>
+    inCalendar(`${tag}rec_${at + 1}`, "Weekly sync", 5 + days, 9, 30, {
+      master: `${tag}rec`,
+      zone: "",
+      meet: "https://meet.google.com/rec-recc-rec",
+      organiser: "noor@iliad.ac",
+      mine: false,
+      attendees: ["noor@iliad.ac", "ada@iliad.ac"],
+    }),
+  );
+  const office = inCalendar(`${tag}2`, "Office hour", 6, 16, 25, {
+    meet: "",
+    organiser: "chair@example.org",
+    mine: false,
+    attendees: ["ada@iliad.ac"],
+  });
+  const writing = inCalendar(`${tag}3`, "Writing time", 8, 8, 90, {
+    meet: "",
+    attendees: [],
+  });
+  return {own, theirs, office, writing};
+};
+
+// The day and the time a meeting takes from an event whose calendar says
+// no time zone: this computer's.
+const localOf = (iso) => {
+  const moment = new Date(iso);
+  return [
+    toDay(moment),
+    [moment.getHours(), moment.getMinutes()]
+      .map((part) => String(part).padStart(2, "0"))
+      .join(":"),
+  ];
+};
+
+const nothingToLink =
+  "Nothing in your Google Calendar in the coming ten weeks that is not linked already (events with a time; whole-day ones are left out).";
+const idsOf = (list) => new Set(list.map((one) => one.id));
+// The meetings and the projects that were not there before go again: a
+// meeting lets go of the event it is linked to first, which asks nothing
+// of Google.
+const goneAgain = async (plans, projects) => {
+  for (const {id} of store.read().plans) {
+    if (!plans.has(id)) {
+      store.setPlanEvent(id, null);
+      store.act({type: "delete-plan", id});
+    }
+  }
+
+  for (const {id} of store.read().projects) {
+    if (!projects.has(id)) {
+      store.act({type: "delete-project", id});
+    }
+  }
+
+  await lookAgain();
+  await click('.sri-nav-item[data-go="meetings"]');
+};
+
+// The New meeting dialog, opened from the Meetings page; and where it
+// stands with an event of the calendar: whether the button that asks the
+// calendar is hidden, whether the choice of events is, what is chosen
+// there, what the note under it says (null while it is hidden), and what
+// stands in the Name box.
+const newMeeting = async () => {
+  await click('.sri-nav-item[data-go="meetings"]');
+  await click('.sri-planned [data-act="new-plan"]');
+};
+
+const connectedTo = () => [
+  $("dialog [data-connect]").hidden,
+  $('dialog select[name="event"]').hidden,
+  $('dialog select[name="event"]').value,
+  $("dialog [data-connected]").hidden
+    ? null
+    : squashed($("dialog [data-connected]")),
+  $('dialog [name="title"]').value,
+];
+// What the dialog's note says of each of those events.
+const connectedNotes = ({own, theirs, office, writing}) => ({
+  own: `Connected to “Probe hour”: ${momentShown(new Date(own.start))}, 50 minutes, with its Google Meet link, 3 people invited. The meeting takes its day, time and length from it. Nobody is invited again.`,
+  theirs: `Connected to “Weekly sync”: ${momentShown(new Date(theirs[0].start))}, 30 minutes, with its Google Meet link, 2 people invited. It repeats: planning it makes a series of 3 meetings, one for each time it is held in the coming ten weeks. Nobody is invited again. It is in the calendar of noor@iliad.ac, whose it stays to change.`,
+  office: `Connected to “Office hour”: ${momentShown(new Date(office.start))}, 25 minutes, 1 person invited. The meeting takes its day, time and length from it. Nobody is invited again. It is in the calendar of chair@example.org, whose it stays to change.`,
+  writing: `Connected to “Writing time”: ${momentShown(new Date(writing.start))}, 90 minutes, 0 people invited. The meeting takes its day, time and length from it. Nobody is invited again.`,
+});
+
+test("a project's page leads to the events in Google Calendar as well, and the meeting made of one there is in that project", async (t) => {
+  const library = () => store.read();
+  const before = [idsOf(library().plans), idsOf(library().projects)];
+  t.after(async () => {
+    calendarUpcoming.length = 0;
+    await goneAgain(...before);
+  });
+  const project = memoProject();
+  const ada = known("Ada Park");
+  // The Meetings section of the page of a project, and its page.
+  const meetings = () =>
+    $$(".sri-main .sri-section").find(
+      (section) =>
+        section.querySelector(".sri-heading")?.textContent.trim() ===
+        "Meetings",
+    );
+  const link = () => meetings().querySelector('[data-act="link-event"]');
+  const show = async (id) => {
+    await click('.sri-nav-item[data-go="projects"]');
+    await click(`[data-act="show-project"][data-id="${id}"]`);
+  };
+
+  // Beside "Plan a meeting" stands what leads to the calendar, which knows
+  // of which project's page it is.
+  await show(project.id);
+  t.assert.deepStrictEqual(
+    [...meetings().querySelectorAll(".sri-section-head button")].map((one) => [
+      squashed(one),
+      one.dataset.act,
+      one.dataset.id,
+    ]),
+    [
+      ["Plan a meeting", "plan-meeting", ""],
+      ["From Google Calendar…", "link-event", project.id],
+    ],
+  );
+  t.assert.strictEqual(
+    link().title,
+    "Make a meeting in this project, or a series, of an event that is in your Google Calendar already; nobody is invited again",
+  );
+
+  // With nothing in the calendar that is said, as on the Meetings page.
+  $(".sri-status").textContent = "";
+  let read = calendarRead;
+  const asked = calendarAsked.length;
+  await click(link());
+  await flush();
+  t.assert.strictEqual(calendarRead, read + 1);
+  t.assert.strictEqual(text(".sri-status"), nothingToLink);
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual($("dialog"), null);
+
+  // With an event there, the same dialog as the Meetings page's opens,
+  // with this project chosen: of whichever project the page is.
+  const event = inCalendar("proj1", "Planning hour", 4, 10, 40, {
+    attendees: ["ada@iliad.ac"],
+  });
+  calendarUpcoming.push(event);
+  read = calendarRead;
+  await click(link());
+  await flush();
+  t.assert.strictEqual(calendarRead, read + 1);
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-title"),
+    "Meeting from Google Calendar",
+  );
+  t.assert.strictEqual(squashed($("dialog [type=submit]")), "Link");
+  t.assert.deepStrictEqual(offered(), [
+    ["proj1", `Planning hour · ${momentShown(new Date(event.start))} · yours`],
+  ]);
+  t.assert.deepStrictEqual(
+    choicesOf($('dialog select[name="projectId"]')),
+    library().projects.map((one) => [one.id, one.title]),
+  );
+  t.assert.strictEqual($('dialog select[name="projectId"]').value, project.id);
+  await click("dialog [data-cancel]");
+  await click('.sri-nav-item[data-go="projects"]');
+  const elsewhere = $$('[data-act="show-project"]')
+    .map((one) => one.dataset.id)
+    .filter((id) => id !== project.id);
+  t.assert.ok(elsewhere.length > 0);
+  for (const id of elsewhere) {
+    // eslint-disable-next-line no-await-in-loop
+    await show(id);
+    t.assert.strictEqual(link().dataset.id, id);
+    // eslint-disable-next-line no-await-in-loop
+    await click(link());
+    // eslint-disable-next-line no-await-in-loop
+    await flush();
+    t.assert.strictEqual($('dialog select[name="projectId"]').value, id);
+    // eslint-disable-next-line no-await-in-loop
+    await click("dialog [data-cancel]");
+  }
+
+  // Linked from the project's page, the meeting is made in that project,
+  // and its page is shown. Nothing is asked of Google but what is there.
+  const plans = library().plans.length;
+  await show(project.id);
+  await click(link());
+  await flush();
+  t.assert.strictEqual($('dialog select[name="projectId"]').value, project.id);
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "A meeting made of the event; nobody was invited again.",
+  );
+  t.assert.strictEqual(library().plans.length, plans + 1);
+  const made = library().plans.at(-1);
+  t.assert.deepStrictEqual(
+    [
+      made.projectId,
+      made.title,
+      made.type,
+      made.date,
+      made.time,
+      made.zone,
+      made.minutes,
+      made.people,
+      made.ownerId,
+      made.event.id,
+      made.event.foreign,
+    ],
+    [
+      project.id,
+      "Planning hour",
+      "plain",
+      event.start.slice(0, 10),
+      "10:00",
+      "UTC",
+      40,
+      [{personId: ada.id, role: ""}],
+      ada.id,
+      "proj1",
+      false,
+    ],
+  );
+  t.assert.strictEqual(text(".sri-title"), "Planning hour");
+  t.assert.match(text(".sri-lede"), / · Memo study · Ada Park's meeting ?$/v);
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+});
+
+test("a new meeting is connected to an event that is in Google Calendar already: the dialog asks the calendar, offers what is there and says what the meeting takes from the one chosen", async (t) => {
+  const library = () => store.read();
+  const before = [idsOf(library().plans), idsOf(library().projects)];
+  t.after(async () => {
+    calendarUpcoming.length = 0;
+    calendarRefuses = "";
+    await goneAgain(...before);
+  });
+  const ada = known("Ada Park");
+  const events = calendarOf("con");
+  const notes = connectedNotes(events);
+  const asked = calendarAsked.length;
+
+  // Under the project's fields of the dialog stands a button that asks the
+  // calendar: until it is pressed nothing is asked, no event is chosen and
+  // nothing is said of one.
+  let read = calendarRead;
+  await newMeeting();
+  t.assert.strictEqual(text("dialog .sri-dialog-title"), "New meeting");
+  t.assert.strictEqual(squashed($("dialog [type=submit]")), "Plan");
+  const button = $("dialog [data-connect]");
+  t.assert.deepStrictEqual(
+    [squashed(button), button.type, button.disabled],
+    ["Connect to an event in Google Calendar…", "button", false],
+  );
+  t.assert.ok(
+    $('dialog [name="project"]').compareDocumentPosition(button) &
+      dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  t.assert.deepStrictEqual(connectedTo(), [false, true, "", null, ""]);
+  t.assert.strictEqual($("dialog [data-connected]").textContent, "");
+  t.assert.deepStrictEqual(offered(), [["", "Not connected to an event"]]);
+  t.assert.strictEqual(calendarRead, read);
+
+  // If the calendar cannot be asked, the note says why; with nothing in it
+  // to link, that. Nothing else changes: the button stays to be pressed
+  // again, the dialog stays open, and the page says nothing.
+  $(".sri-status").textContent = "";
+  calendarRefuses = "Sign in to Google first.";
+  await click(button);
+  t.assert.strictEqual(calendarRead, read + 1);
+  t.assert.deepStrictEqual(connectedTo(), [
+    false,
+    true,
+    "",
+    "Sign in to Google first.",
+    "",
+  ]);
+  t.assert.strictEqual(button.disabled, false);
+  calendarRefuses = "";
+  await click(button);
+  t.assert.strictEqual(calendarRead, read + 2);
+  t.assert.deepStrictEqual(connectedTo(), [false, true, "", nothingToLink, ""]);
+  t.assert.deepStrictEqual(
+    [
+      button.disabled,
+      offered(),
+      text("dialog .sri-dialog-title"),
+      text("dialog .sri-dialog-error"),
+      text(".sri-status"),
+    ],
+    [false, [["", "Not connected to an event"]], "New meeting", "", ""],
+  );
+
+  // With events there, the button makes way for the choice of them: not
+  // connected, or one of the events that no meeting is linked to yet, an
+  // event that repeats once, with how often it is held. The first event is
+  // chosen, the note says what the meeting takes from it, and the Name box
+  // is filled with its name.
+  calendarUpcoming.push(
+    events.own,
+    ...events.theirs,
+    events.office,
+    events.writing,
+  );
+  await click(button);
+  t.assert.strictEqual(calendarRead, read + 3);
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
+    "con1",
+    notes.own,
+    "Probe hour",
+  ]);
+  t.assert.deepStrictEqual(offered(), [
+    ["", "Not connected to an event"],
+    ["con1", `Probe hour · ${momentShown(new Date(events.own.start))} · yours`],
+    [
+      "conrec",
+      `Weekly sync · ${momentShown(new Date(events.theirs[0].start))} · repeats, 3 times · of noor@iliad.ac`,
+    ],
+    [
+      "con2",
+      `Office hour · ${momentShown(new Date(events.office.start))} · of chair@example.org`,
+    ],
+    [
+      "con3",
+      `Writing time · ${momentShown(new Date(events.writing.start))} · yours`,
+    ],
+  ]);
+
+  // The name follows the choice while it is the one that was filled in,
+  // and the note says of each event what it is: one that repeats, one that
+  // is someone else's, one with no Meet link, one to which one person or
+  // nobody is invited.
+  const choose = async (value) => change('dialog select[name="event"]', value);
+  await choose("conrec");
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
+    "conrec",
+    notes.theirs,
+    "Weekly sync",
+  ]);
+  await choose("con2");
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
+    "con2",
+    notes.office,
+    "Office hour",
+  ]);
+  await choose("con3");
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
+    "con3",
+    notes.writing,
+    "Writing time",
+  ]);
+  // Not connected after all, the name that was filled in goes and the note
+  // with it; the choice stays, and an event chosen again fills it again.
+  await choose("");
+  t.assert.deepStrictEqual(connectedTo(), [true, false, "", null, ""]);
+  await choose("con1");
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
+    "con1",
+    notes.own,
+    "Probe hour",
+  ]);
+  // A name the person typed is theirs: it stays whatever is chosen.
+  fill('dialog [name="title"]', "Budget talk");
+  await choose("conrec");
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
+    "conrec",
+    notes.theirs,
+    "Budget talk",
+  ]);
+  await choose("");
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
+    "",
+    null,
+    "Budget talk",
+  ]);
+  // The calendar was asked once for all of this, and nothing else of it.
+  t.assert.strictEqual(calendarRead, read + 3);
+
+  // Planned while not connected to an event, it is a meeting as before:
+  // of the type chosen, in the project chosen, with no day and no event.
+  let plans = library().plans.length;
+  $('dialog [name="planType"]').value = "checkpoint";
+  $('dialog [name="projectId"]').value = memoProject().id;
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(library().plans.length, plans + 1);
+  let made = library().plans.at(-1);
+  t.assert.deepStrictEqual(
+    [
+      made.projectId,
+      made.title,
+      made.type,
+      made.date,
+      made.time,
+      made.people,
+      made.guests,
+      made.ownerId,
+      made.series,
+      made.event,
+    ],
+    [
+      memoProject().id,
+      "Budget talk",
+      "checkpoint",
+      null,
+      null,
+      [{personId: ada.id, role: ""}],
+      [],
+      ada.id,
+      null,
+      null,
+    ],
+  );
+  t.assert.strictEqual(text(".sri-title"), "Budget talk");
+  t.assert.strictEqual(text(".sri-plan-type"), "Checkpoint");
+  t.assert.match(squashed($(".sri-plan-calendar")), /Not in the calendar\./v);
+  t.assert.doesNotMatch(text(".sri-status"), /made of the event/v);
+
+  // A name typed before the calendar is asked is not written over.
+  read = calendarRead;
+  await newMeeting();
+  fill('dialog [name="title"]', "Typed first");
+  await click("dialog [data-connect]");
+  t.assert.strictEqual(calendarRead, read + 1);
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
+    "con1",
+    notes.own,
+    "Typed first",
+  ]);
+  // Given up, nothing is made of it.
+  plans = library().plans.length;
+  await click("dialog [data-cancel]");
+  t.assert.deepStrictEqual(
+    [$("dialog"), library().plans.length],
+    [null, plans],
+  );
+
+  // An event's name that was filled in is not the name of a meeting that
+  // is not connected to it after all: that one is called as a meeting with
+  // no name is.
+  await newMeeting();
+  await click("dialog [data-connect]");
+  t.assert.strictEqual($('dialog [name="title"]').value, "Probe hour");
+  await change('dialog select[name="event"]', "");
+  $('dialog [name="projectId"]').value = memoProject().id;
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(library().plans.length, plans + 1);
+  made = library().plans.at(-1);
+  t.assert.deepStrictEqual(
+    [made.projectId, made.title, made.type, made.date, made.event],
+    [memoProject().id, "Meeting", "plain", null, null],
+  );
+  t.assert.strictEqual(text(".sri-title"), "Meeting");
+  // No meeting was linked to any of the events, and nothing was sent.
+  t.assert.deepStrictEqual(
+    library().plans.filter((one) => one.event?.id.startsWith("con")),
+    [],
+  );
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+});
+
+test("a new meeting that is connected to an event is made of it when it is planned: one meeting of the type chosen, or of an event that repeats a series", async (t) => {
+  const library = () => store.read();
+  const before = [idsOf(library().plans), idsOf(library().projects)];
+  t.after(async () => {
+    calendarUpcoming.length = 0;
+    await goneAgain(...before);
+  });
+  const [ada, noor] = [known("Ada Park"), known("Noor Haddad")];
+  const events = calendarOf("new");
+  calendarUpcoming.push(
+    events.own,
+    ...events.theirs,
+    events.office,
+    events.writing,
+  );
+  const asked = calendarAsked.length;
+  const read = calendarRead;
+  const plans = library().plans.length;
+  const connected = async () => {
+    await newMeeting();
+    await click("dialog [data-connect]");
+  };
+
+  const choose = async (value) => change('dialog select[name="event"]', value);
+  const startsAs = (type) =>
+    planTemplate(type).map((part) => [part.kind, part.title]);
+  const shape = (plan) => ({
+    projectId: plan.projectId,
+    title: plan.title,
+    type: plan.type,
+    parts: plan.parts.map((part) => [part.kind, part.title]),
+    date: plan.date,
+    time: plan.time,
+    zone: plan.zone,
+    minutes: plan.minutes,
+    people: plan.people,
+    guests: plan.guests,
+    series: plan.series,
+    ownerId: plan.ownerId,
+    event: {...plan.event, sentAt: ""},
+  });
+
+  // Ada's own event, with a name typed for the meeting and a type chosen:
+  // one meeting in the project chosen, called as the Name box says, of
+  // that type with the parts of it, at the event's time and as long, with
+  // those invited to it, and linked to it. Its page is shown, and the
+  // page says that nobody was invited again.
+  await connected();
+  t.assert.strictEqual($('dialog select[name="event"]').value, "new1");
+  fill('dialog [name="title"]', "Probe check");
+  $('dialog [name="planType"]').value = "checkpoint";
+  $('dialog [name="projectId"]').value = memoProject().id;
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "A meeting made of the event; nobody was invited again.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  t.assert.strictEqual(library().plans.length, plans + 1);
+  t.assert.deepStrictEqual(shape(library().plans.at(-1)), {
+    projectId: memoProject().id,
+    title: "Probe check",
+    type: "checkpoint",
+    parts: startsAs("checkpoint"),
+    date: events.own.start.slice(0, 10),
+    time: "14:00",
+    zone: "UTC",
+    minutes: 50,
+    people: [
+      {personId: ada.id, role: ""},
+      {personId: noor.id, role: ""},
+    ],
+    guests: ["stranger@example.org"],
+    series: null,
+    ownerId: ada.id,
+    event: {
+      id: "new1",
+      url: "https://calendar.google.com/event?eid=new1",
+      meet: "https://meet.google.com/own-ownn-own",
+      invited: ["ada@iliad.ac", "noor@iliad.ac", "stranger@example.org"],
+      sentAt: "",
+      by: ada.id,
+      master: "",
+      organiser: "ada@iliad.ac",
+      foreign: false,
+    },
+  });
+  t.assert.ok(startsAs("checkpoint").length > 0);
+  t.assert.strictEqual(text(".sri-title"), "Probe check");
+  t.assert.strictEqual(text(".sri-plan-type"), "Checkpoint");
+  t.assert.match(text(".sri-lede"), / · Memo study · Ada Park's meeting ?$/v);
+  t.assert.match(
+    squashed($(".sri-plan-calendar")),
+    /^Google Calendar In your Google Calendar, linked or last sent /v,
+  );
+
+  // An event that has a meeting is not offered again. Another of Ada's
+  // own, with the name that was filled in left as it is and another type:
+  // a meeting called as the event is, of that type. Nobody is invited to
+  // that event, so nobody is in the meeting, which is Ada's all the same.
+  await connected();
+  t.assert.deepStrictEqual(
+    offered().map(([value]) => value),
+    ["", "newrec", "new2", "new3"],
+  );
+  t.assert.strictEqual($('dialog select[name="event"]').value, "newrec");
+  await choose("new3");
+  t.assert.strictEqual($('dialog [name="title"]').value, "Writing time");
+  $('dialog [name="planType"]').value = "kickoff";
+  $('dialog [name="projectId"]').value = memoProject().id;
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "A meeting made of the event; nobody was invited again.",
+  );
+  t.assert.strictEqual(library().plans.length, plans + 2);
+  t.assert.deepStrictEqual(shape(library().plans.at(-1)), {
+    projectId: memoProject().id,
+    title: "Writing time",
+    type: "kickoff",
+    parts: startsAs("kickoff"),
+    date: events.writing.start.slice(0, 10),
+    time: "08:00",
+    zone: "UTC",
+    minutes: 90,
+    people: [],
+    guests: [],
+    series: null,
+    ownerId: ada.id,
+    event: {
+      id: "new3",
+      url: "https://calendar.google.com/event?eid=new3",
+      meet: "",
+      invited: [],
+      sentAt: "",
+      by: ada.id,
+      master: "",
+      organiser: "ada@iliad.ac",
+      foreign: false,
+    },
+  });
+  t.assert.strictEqual(text(".sri-title"), "Writing time");
+  t.assert.strictEqual(text(".sri-plan-type"), "Kick-off");
+
+  // Someone else's event, with the Name box emptied and the type left as
+  // it is: a plain meeting called as the event is, which is nobody's, as
+  // the app does not know whose the event is; that one stays theirs.
+  await connected();
+  await choose("new2");
+  fill('dialog [name="title"]', "");
+  t.assert.strictEqual($('dialog [name="planType"]').value, "plain");
+  $('dialog [name="projectId"]').value = memoProject().id;
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "A meeting made of the event; nobody was invited again.",
+  );
+  t.assert.strictEqual(library().plans.length, plans + 3);
+  t.assert.deepStrictEqual(shape(library().plans.at(-1)), {
+    projectId: memoProject().id,
+    title: "Office hour",
+    type: "plain",
+    parts: [],
+    date: events.office.start.slice(0, 10),
+    time: "16:00",
+    zone: "UTC",
+    minutes: 25,
+    people: [{personId: ada.id, role: ""}],
+    guests: [],
+    series: null,
+    ownerId: null,
+    event: {
+      id: "new2",
+      url: "https://calendar.google.com/event?eid=new2",
+      meet: "",
+      invited: ["ada@iliad.ac"],
+      sentAt: "",
+      by: null,
+      master: "",
+      organiser: "chair@example.org",
+      foreign: true,
+    },
+  });
+  t.assert.strictEqual(text(".sri-title"), "Office hour");
+  t.assert.strictEqual(text(".sri-plan-owner"), "nobody's meeting yet");
+  t.assert.match(
+    squashed($(".sri-plan-calendar")),
+    /^Google Calendar Linked to an event that was in Google Calendar already, in the calendar of chair@example\.org, whose it is to change\./v,
+  );
+
+  // Noor's event that repeats, in a project that the dialog is to make,
+  // with a name typed and a type chosen: a series of three meetings in the
+  // new project, one for each time the event is held, all called as the
+  // Name box says. The type means nothing for them: they are a kick-off, a
+  // checkpoint and a round-off by their place. The first one's page is
+  // shown.
+  await connected();
+  t.assert.deepStrictEqual(
+    offered().map(([value]) => value),
+    ["", "newrec"],
+  );
+  t.assert.strictEqual($('dialog select[name="event"]').value, "newrec");
+  fill('dialog [name="title"]', "Sprint sync");
+  $('dialog [name="planType"]').value = "roundoff";
+  await change('dialog [name="projectId"]', "");
+  fill('dialog [name="project"]', "Linked study");
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "3 meetings made of the event's occurrences; nobody was invited again.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  t.assert.strictEqual(library().plans.length, plans + 6);
+  const linked = library().projects.filter(
+    (one) => one.title === "Linked study",
+  );
+  t.assert.strictEqual(linked.length, 1);
+  t.assert.strictEqual(before[1].has(linked[0].id), false);
+  const series = seriesOf(library(), linkedTo("newrec_1"));
+  t.assert.deepStrictEqual(
+    series.map((one) => shape(one)),
+    events.theirs.map((one, at) => ({
+      projectId: linked[0].id,
+      title: "Sprint sync",
+      type: ["kickoff", "checkpoint", "roundoff"][at],
+      parts: startsAs(["kickoff", "checkpoint", "roundoff"][at]),
+      date: localOf(one.start)[0],
+      time: localOf(one.start)[1],
+      zone: localZone(),
+      minutes: 30,
+      people: [
+        {personId: ada.id, role: ""},
+        {personId: noor.id, role: ""},
+      ],
+      guests: [],
+      series: {
+        id: series[0].series.id,
+        weeks: 2,
+        slot: localOf(one.start)[0],
+      },
+      ownerId: noor.id,
+      event: {
+        id: one.id,
+        url: `https://calendar.google.com/event?eid=${one.id}`,
+        meet: "https://meet.google.com/rec-recc-rec",
+        invited: ["noor@iliad.ac", "ada@iliad.ac"],
+        sentAt: "",
+        by: noor.id,
+        master: "newrec",
+        organiser: "noor@iliad.ac",
+        foreign: true,
+      },
+    })),
+  );
+  t.assert.strictEqual(text(".sri-title"), "Sprint sync");
+  t.assert.strictEqual(text(".sri-plan-type"), "Kick-off");
+  t.assert.match(
+    text(".sri-lede"),
+    / · Linked study · Noor Haddad's meeting ?$/v,
+  );
+  t.assert.strictEqual(
+    squashed($(".sri-plan-series")),
+    "1 of 3 in a series, every 2 weeks. The next ›",
+  );
+
+  // With every event linked, the dialog says that there is nothing left
+  // to connect to. All along Google's calendar was only read, once for
+  // each time it was asked what is there.
+  await connected();
+  t.assert.deepStrictEqual(connectedTo(), [false, true, "", nothingToLink, ""]);
+  await click("dialog [data-cancel]");
+  t.assert.strictEqual(library().plans.length, plans + 6);
+  t.assert.strictEqual(calendarRead, read + 5);
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+});
+
+test("a meeting that is planned is linked from its page to an event that is in Google Calendar already, one time it is held at a time", async (t) => {
+  const library = () => store.read();
+  const before = [idsOf(library().plans), idsOf(library().projects)];
+  t.after(async () => {
+    calendarUpcoming.length = 0;
+    calendarRefuses = "";
+    waitingReady = true;
+    await goneAgain(...before);
+  });
+  const [ada, noor, sam] = [
+    known("Ada Park"),
+    known("Noor Haddad"),
+    known("Sam Visitor"),
+  ];
+  const {own, theirs} = calendarOf("att");
+  const plan = (id) => library().plans.find((one) => one.id === id);
+  const planned = (more = {}) =>
+    store
+      .act({
+        type: "plan-meeting",
+        projectId: memoProject().id,
+        questionId: null,
+        ...more,
+      })
+      .plans.at(-1).id;
+  // Two meetings that are planned: one with the name a meeting has when
+  // none was said and no day yet; and a checkpoint with a name of its own,
+  // on the day after the second time Noor's event is held, with Sam in it,
+  // who has no Google account, and a guest by their address.
+  const unnamed = planned();
+  const named = planned({title: "Budget talk", planType: "checkpoint"});
+  store.act({
+    type: "save-plan",
+    id: named,
+    title: "Budget talk",
+    date: toDay(addDays(new Date(theirs[1].start), 1)),
+    time: "11:00",
+    minutes: 60,
+    zone: "UTC",
+  });
+  store.act({type: "plan-person", id: named, name: "Sam Visitor"});
+  store.act({
+    type: "plan-guest",
+    id: named,
+    email: "guest@example.org",
+    on: true,
+  });
+  await lookAgain();
+  t.assert.deepStrictEqual(
+    [plan(unnamed).title, plan(unnamed).date, plan(unnamed).ownerId],
+    ["Meeting", null, ada.id],
+  );
+  const section = () => squashed($(".sri-plan-calendar"));
+  const acts = () =>
+    $$(".sri-plan-calendar [data-act]")
+      .filter((one) => one.dataset.act !== "open-thread")
+      .map((one) => [squashed(one), one.dataset.act, one.dataset.id]);
+  const attach = () => $('.sri-plan-calendar [data-act="plan-attach"]');
+  const asked = calendarAsked.length;
+
+  // While the meeting is not in the calendar, beside what puts it there
+  // stands what links it to an event that is there already.
+  await openPlan(unnamed);
+  t.assert.match(section(), /^Google Calendar Not in the calendar\./v);
+  t.assert.deepStrictEqual(acts(), [
+    ["Put in Google Calendar and invite", "plan-event", unnamed],
+    ["Link to an event that is there already…", "plan-attach", unnamed],
+  ]);
+  t.assert.strictEqual(
+    attach().title,
+    "Link this meeting to an event that is in your Google Calendar already: it takes the event's day, time and length, and nobody is invited again",
+  );
+  t.assert.strictEqual(
+    attach().parentElement,
+    $('.sri-plan-calendar [data-act="plan-event"]').parentElement,
+  );
+  t.assert.strictEqual(attach().closest(".sri-form-row").hidden, false);
+
+  // If the calendar cannot be asked, the page says why; with nothing there
+  // to link to, that. No dialog opens, and the meeting is as it was.
+  const was = plan(unnamed);
+  let read = calendarRead;
+  calendarRefuses = "Sign in to Google first.";
+  await click(attach());
+  await flush();
+  t.assert.strictEqual(calendarRead, read + 1);
+  t.assert.strictEqual(text(".sri-status"), "Sign in to Google first.");
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual($("dialog"), null);
+  calendarRefuses = "";
+  await click(attach());
+  await flush();
+  t.assert.strictEqual(calendarRead, read + 2);
+  t.assert.strictEqual(text(".sri-status"), nothingToLink);
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(plan(unnamed), was);
+
+  // With events there, a dialog offers every time one is held as a choice
+  // of its own: the times an event that repeats is held one by one. For a
+  // meeting with no day they stand as the calendar gives them.
+  calendarUpcoming.push(own, ...theirs);
+  read = calendarRead;
+  await click(attach());
+  await flush();
+  t.assert.strictEqual(calendarRead, read + 1);
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-title"),
+    "Link to an event in Google Calendar",
+  );
+  t.assert.strictEqual(squashed($("dialog [type=submit]")), "Link");
+  t.assert.strictEqual(
+    squashed($("dialog .sri-dialog-note")),
+    "This meeting takes the event's day, time and length, and the people invited to it whose Google account the app knows are put in the meeting. Nobody is invited again and nothing is sent. Everything else of the meeting stays as it is, to be filled in.",
+  );
+  const sync = (one) =>
+    `Weekly sync · ${momentShown(new Date(one.start))} · of noor@iliad.ac`;
+  t.assert.deepStrictEqual(offered(), [
+    ["att1", `Probe hour · ${momentShown(new Date(own.start))} · yours`],
+    ["attrec_1", sync(theirs[0])],
+    ["attrec_2", sync(theirs[1])],
+    ["attrec_3", sync(theirs[2])],
+  ]);
+  t.assert.strictEqual($('dialog select[name="event"]').value, "att1");
+  // Given up, nothing is linked.
+  await click("dialog [data-cancel]");
+  t.assert.deepStrictEqual([$("dialog"), plan(unnamed)], [null, was]);
+
+  // Linked to Ada's own event: the meeting has the event's day, its time
+  // in its time zone and its length; Noor, who is invited to it, is put in
+  // the meeting behind Ada, who was in it, and whoever else is invited is
+  // its guest. It was called as a meeting with no name is, so it takes the
+  // event's name. The rest of it is as it was.
+  await click(attach());
+  await flush();
+  const began = Date.now();
+  await submit("dialog form");
+  await flush();
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Linked. The meeting has the event's day, time and length; nobody was invited again.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  t.assert.deepStrictEqual(
+    {...plan(unnamed), event: {...plan(unnamed).event, sentAt: ""}},
+    {
+      ...was,
+      title: "Probe hour",
+      date: own.start.slice(0, 10),
+      time: "14:00",
+      zone: "UTC",
+      minutes: 50,
+      people: [
+        {personId: ada.id, role: ""},
+        {personId: noor.id, role: ""},
+      ],
+      guests: ["stranger@example.org"],
+      event: {
+        id: "att1",
+        url: "https://calendar.google.com/event?eid=att1",
+        meet: "https://meet.google.com/own-ownn-own",
+        invited: ["ada@iliad.ac", "noor@iliad.ac", "stranger@example.org"],
+        sentAt: "",
+        by: ada.id,
+        master: "",
+        organiser: "ada@iliad.ac",
+        foreign: false,
+      },
+    },
+  );
+  t.assert.ok(Date.parse(plan(unnamed).event.sentAt) >= began - 1000);
+  // Its page stays, under its new name, and its calendar section shows
+  // the event as one of Ada's own calendar, which she can bring up to date
+  // or cancel; it is not linked a second time.
+  t.assert.strictEqual(text(".sri-title"), "Probe hour");
+  t.assert.deepStrictEqual(pills(), [
+    "Ada Park (you)",
+    "Noor Haddad",
+    "stranger@example.org",
+  ]);
+  t.assert.match(
+    section(),
+    /^Google Calendar In your Google Calendar, linked or last sent today\. /v,
+  );
+  t.assert.doesNotMatch(
+    section(),
+    /Who is invited has changed since it was sent/v,
+  );
+  t.assert.deepStrictEqual(
+    $$('.sri-plan-calendar [data-act="open-thread"]').map(
+      (one) => one.dataset.id,
+    ),
+    [
+      "https://calendar.google.com/event?eid=att1",
+      "https://meet.google.com/own-ownn-own",
+    ],
+  );
+  t.assert.deepStrictEqual(acts(), [
+    ["Update the invitation", "plan-event", unnamed],
+    ["Cancel the event", "plan-event-cancel", unnamed],
+  ]);
+  t.assert.strictEqual(attach(), null);
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+
+  // The other meeting has a day: the times nearest to it come first, and
+  // the nearest is chosen. What a meeting is linked to already is not
+  // offered.
+  const had = plan(named);
+  await openPlan(named);
+  t.assert.deepStrictEqual(acts(), [
+    ["Put in Google Calendar and invite", "plan-event", named],
+    ["Link to an event that is there already…", "plan-attach", named],
+  ]);
+  await click(attach());
+  await flush();
+  t.assert.deepStrictEqual(offered(), [
+    ["attrec_2", sync(theirs[1])],
+    ["attrec_3", sync(theirs[2])],
+    ["attrec_1", sync(theirs[0])],
+  ]);
+  t.assert.strictEqual($('dialog select[name="event"]').value, "attrec_2");
+  // Linked to another of them than the nearest, the third time Noor's
+  // event is held: the meeting moves to that day, at its time as this
+  // computer says it, and Noor is put in it; Sam and the guest stay, who
+  // are not invited to the event. It keeps its own name, its type, and
+  // whose it is: Ada's, while the event is Noor's alone to change.
+  $('dialog select[name="event"]').value = "attrec_3";
+  await submit("dialog form");
+  await flush();
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Linked. The meeting has the event's day, time and length; nobody was invited again.",
+  );
+  t.assert.deepStrictEqual(
+    {...plan(named), event: {...plan(named).event, sentAt: ""}},
+    {
+      ...had,
+      date: localOf(theirs[2].start)[0],
+      time: localOf(theirs[2].start)[1],
+      zone: localZone(),
+      minutes: 30,
+      people: [
+        {personId: ada.id, role: ""},
+        {personId: sam.id, role: ""},
+        {personId: noor.id, role: ""},
+      ],
+      guests: ["guest@example.org"],
+      event: {
+        id: "attrec_3",
+        url: "https://calendar.google.com/event?eid=attrec_3",
+        meet: "https://meet.google.com/rec-recc-rec",
+        invited: ["noor@iliad.ac", "ada@iliad.ac"],
+        sentAt: "",
+        by: noor.id,
+        master: "",
+        organiser: "noor@iliad.ac",
+        foreign: true,
+      },
+    },
+  );
+  t.assert.deepStrictEqual(
+    [had.title, had.type, had.ownerId, had.parts.length > 0],
+    ["Budget talk", "checkpoint", ada.id, true],
+  );
+  t.assert.strictEqual(text(".sri-title"), "Budget talk");
+  t.assert.strictEqual(text(".sri-plan-type"), "Checkpoint");
+  t.assert.deepStrictEqual(pills(), [
+    "Ada Park (you)",
+    "Sam Visitor",
+    "Noor Haddad",
+    "guest@example.org",
+  ]);
+  // Its calendar section says whose the event is, and the one thing to do
+  // is to let go of it.
+  t.assert.match(
+    section(),
+    /^Google Calendar Linked to an event that was in Google Calendar already, in the calendar of Noor Haddad, whose it is to change\. Nothing was sent from here, and nothing is\. .+ Unlink it$/v,
+  );
+  t.assert.deepStrictEqual(acts(), [["Unlink it", "plan-event-cancel", named]]);
+  t.assert.deepStrictEqual(
+    $$('.sri-plan-calendar [data-act="open-thread"]').map(
+      (one) => one.dataset.id,
+    ),
+    [
+      "https://calendar.google.com/event?eid=attrec_3",
+      "https://meet.google.com/rec-recc-rec",
+    ],
+  );
+  // Nothing was asked of Google but what is there, and the first meeting
+  // is as it was left.
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+  t.assert.strictEqual(plan(unnamed).event.id, "att1");
+
+  // Let go of, it can be linked again; while nobody is signed in to
+  // Google, what links it is hidden with what puts it in the calendar.
+  await click('.sri-plan-calendar [data-act="plan-event-cancel"]');
+  await until(() => plan(named).event === null);
+  t.assert.deepStrictEqual(acts(), [
+    ["Put in Google Calendar and invite", "plan-event", named],
+    ["Link to an event that is there already…", "plan-attach", named],
+  ]);
+  t.assert.strictEqual(attach().closest(".sri-form-row").hidden, false);
+  waitingReady = false;
+  await openPlan(named);
+  await flush();
+  t.assert.match(section(), /You are not signed in to Google yet/v);
+  t.assert.strictEqual(attach().closest(".sri-form-row").hidden, true);
+  waitingReady = true;
+  await openPlan(named);
+  await flush();
+  t.assert.strictEqual(attach().closest(".sri-form-row").hidden, false);
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+});
+
+test("a new meeting that could not be made of its event leaves no second project behind when it is planned again", async (t) => {
+  const library = () => store.read();
+  const before = [idsOf(library().plans), idsOf(library().projects)];
+  t.after(async () => {
+    calendarUpcoming.length = 0;
+    if ($("dialog")) {
+      await click("dialog [data-cancel]");
+    }
+
+    await goneAgain(...before);
+  });
+  // An event that the dialog offers, for a meeting in a project that the
+  // dialog is to make.
+  calendarUpcoming.push(inCalendar("raced1", "Raced", 4, 10, 40));
+  await newMeeting();
+  await click("dialog [data-connect]");
+  t.assert.strictEqual($('dialog select[name="event"]').value, "raced1");
+  await change('dialog [name="projectId"]', "");
+  fill('dialog [name="project"]', "Made once");
+  // Meanwhile a meeting is made of that event elsewhere, which this page
+  // has not seen: as on another computer, in a project that is shared.
+  store.act({
+    type: "plan-link",
+    projectId: memoProject().id,
+    title: "Raced",
+    mine: true,
+    occurrences: [{id: "raced1", ...hoursFromNow(72), minutes: 30}],
+  });
+  const plans = library().plans.length;
+  const made = () =>
+    library().projects.filter((one) => one.title === "Made once").length;
+
+  // Planned, the store refuses it: the dialog says why and stays as it is,
+  // and no meeting is made.
+  await submit("dialog form");
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-error"),
+    "That event is linked to a meeting already.",
+  );
+  t.assert.deepStrictEqual(
+    [
+      $('dialog [name="projectId"]').value,
+      $('dialog [name="project"]').value,
+      library().plans.length,
+    ],
+    ["", "Made once", plans],
+  );
+  // Planned again from the dialog as it stands, it is refused again; the
+  // project named in it is not made a second time.
+  await submit("dialog form");
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-error"),
+    "That event is linked to a meeting already.",
+  );
+  t.assert.strictEqual(library().plans.length, plans);
+  t.assert.ok(made() <= 1, `${made()} projects are called "Made once"`);
+});
+
 test("what was written on meetings' pages is among the artifacts: each memo and each sprint charter, leading to its meeting", async (t) => {
   const library = () => store.read();
   // The sprint's charter is on the kick-off, approved by Ada; a memo is

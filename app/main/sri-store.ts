@@ -1478,6 +1478,81 @@ export class SriStore {
         break;
       }
 
+      // A meeting that is here already is linked to an event that is in
+      // the calendar already: it takes the event's day, time and length,
+      // and those invited to it join the people it has.
+      case "plan-attach": {
+        const plan = find(library.plans, action.id, "Meeting");
+        if (plan.event !== null) {
+          throw new Error("This meeting is in the calendar already.");
+        }
+
+        if (
+          library.plans.some((one) => one.event?.id === action.occurrence.id)
+        ) {
+          throw new Error("That event is linked to a meeting already.");
+        }
+
+        const invited = new Set(action.people.map((one) => one.toLowerCase()));
+        const inIt = new Set(plan.people.map((one) => one.personId));
+        for (const person of library.people) {
+          if (
+            person.google !== "" &&
+            invited.has(person.google) &&
+            !inIt.has(person.id)
+          ) {
+            plan.people.push({personId: person.id, role: ""});
+          }
+        }
+
+        // Those invited whom the library does not know stay invited, as
+        // guests by their address.
+        const known = new Set(
+          library.people.flatMap((one) =>
+            one.google === "" ? [] : [one.google],
+          ),
+        );
+        plan.guests = [
+          ...new Set([
+            ...plan.guests,
+            ...[...invited].filter(
+              (one) =>
+                !known.has(one) &&
+                sriPlanSchema.shape.guests.safeParse([one]).success,
+            ),
+          ]),
+        ].slice(0, 100);
+        const organiser = library.people.find(
+          (one) =>
+            one.google !== "" && one.google === action.organiser.toLowerCase(),
+        );
+        const {occurrence} = action;
+        Object.assign(plan, {
+          date: occurrence.date,
+          time: occurrence.time,
+          zone: occurrence.zone,
+          minutes: occurrence.minutes,
+          // Whose the event is, where the meeting was nobody's yet.
+          ownerId:
+            plan.ownerId ??
+            (action.mine ? library.me : (organiser?.id ?? null)),
+          event: madePlan({
+            ...plan,
+            event: {
+              id: occurrence.id,
+              url: occurrence.url,
+              meet: occurrence.meet,
+              invited: action.people,
+              sentAt: now,
+              by: action.mine ? library.me : (organiser?.id ?? null),
+              organiser: action.organiser,
+              foreign: !action.mine,
+            },
+          }).event,
+        });
+        break;
+      }
+
       // Meetings made of what is in the calendar already: one for an
       // event, a series for one that repeats. Nobody is invited or told.
       case "plan-link": {
@@ -1538,7 +1613,7 @@ export class SriStore {
         for (const [at, one] of fresh.entries()) {
           const type =
             seriesId === null
-              ? "plain"
+              ? (action.planType ?? "plain")
               : at === 0
                 ? "kickoff"
                 : at === fresh.length - 1

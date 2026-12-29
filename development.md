@@ -715,7 +715,9 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     messages once, `reminded`), and for a kick-off the sprint's
     **charter** (`charter`; `sprintCharter` finds it for any meeting of
     the series). `plan-link` makes meetings of events that are in Google
-    Calendar already (`Google.upcoming`); one that is someone else's is
+    Calendar already (`Google.upcoming`), from the Meetings page, a
+    project's page or the New meeting dialog (`linkEvents`), and
+    `plan-attach` links a meeting that is there to one occurrence; one that is someone else's is
     `event.foreign` and is never changed from here.
   - `tools/muse-follow-up-stand-in.mjs` answers as Muse's service is
     meant to, with cards made up from the request and no model, for trying

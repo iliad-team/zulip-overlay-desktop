@@ -220,6 +220,95 @@ function field(data: FormData, name: string): string {
 // What a planned meeting says of each of its questions, in boxes typed into.
 const planFields = ["goal", "success", "toTry", "tried", "outcome"] as const;
 
+// An event that is in the person's Google Calendar already, as the main
+// process lists it.
+type CalendarFound = {
+  id: string;
+  master: string;
+  title: string;
+  start: string;
+  end: string;
+  zone: string;
+  url: string;
+  meet: string;
+  organiser: string;
+  mine: boolean;
+  attendees: string[];
+};
+
+// When such an event is, as this computer says it.
+function eventWhen(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+// Such an event as a meeting takes it: its day and time as its own time
+// zone says them, and its length.
+function occurrenceOf(one: CalendarFound): {
+  id: string;
+  date: string;
+  time: string;
+  zone: string;
+  minutes: number;
+  url: string;
+  meet: string;
+} {
+  const zone = isZone(one.zone) ? one.zone : localZone();
+  const at = new Date(one.start);
+  return {
+    id: one.id,
+    date: new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(at),
+    time: clockIn(at, zone),
+    zone,
+    minutes: Math.max(
+      5,
+      Math.min(
+        1440,
+        Math.round((new Date(one.end).getTime() - at.getTime()) / 60_000),
+      ),
+    ),
+    url: one.url,
+    meet: one.meet,
+  };
+}
+
+// The events as choices: one that repeats is one choice, with the times it
+// is held.
+function eventGroups(found: CalendarFound[]): Map<string, CalendarFound[]> {
+  const groups = new Map<string, CalendarFound[]>();
+  for (const one of found) {
+    const key = one.master === "" ? one.id : one.master;
+    groups.set(key, [...(groups.get(key) ?? []), one]);
+  }
+
+  return groups;
+}
+
+function eventOptions(groups: Map<string, CalendarFound[]>): Html {
+  return join(
+    [...groups].map(
+      ([key, all]) =>
+        html`<option value="${key}">
+          ${all[0]!.title} ·
+          ${eventWhen(all[0]!.start)}${
+            all.length > 1 ? ` · repeats, ${all.length} times` : ""
+          }
+          · ${all[0]!.mine ? "yours" : `of ${all[0]!.organiser}`}
+        </option>`,
+    ),
+  );
+}
+
 // For a meeting of a series: which of its meetings a change is for.
 function scopeChoice(what: string): Html {
   return html`<label class="sri-field"
@@ -932,8 +1021,14 @@ export class SriWorkspace {
         });
       }
     },
-    "link-event": () => {
-      void this.linkDialog();
+    // A meeting is made of an event that is in Google Calendar already
+    // (in the project given, from a project's page), or one that is here
+    // is linked to such an event.
+    "link-event": (id) => {
+      void this.linkDialog(id === "" ? undefined : id);
+    },
+    "plan-attach": (id) => {
+      void this.attachDialog(id);
     },
     // What follows from a held meeting: drafted, and each card of the
     // draft said yes or no to, changed first, or put back.
@@ -5317,48 +5412,88 @@ export class SriWorkspace {
     }
   }
 
-  // Makes a meeting, or a series of them, of an event that is in the
-  // person's Google Calendar already. Nothing is sent to anyone.
-  private async linkDialog(): Promise<void> {
-    let found: Awaited<ReturnType<typeof this.calendarUpcoming>>;
+  // The events in the person's Google Calendar in the coming ten weeks
+  // that no meeting here is linked to yet; or why they could not be had.
+  private async calendarEvents(): Promise<
+    {found: CalendarFound[]; problem: ""} | {found: undefined; problem: string}
+  > {
+    let found: CalendarFound[];
     try {
       found = await this.calendarUpcoming();
     } catch (error) {
-      this.notify(reason(error), true);
-      return;
+      return {found: undefined, problem: reason(error)};
     }
 
     const linked = new Set(
       this.library.plans.flatMap((one) => (one.event ? [one.event.id] : [])),
     );
-    // An event that repeats is one choice, with its occurrences.
-    const groups = new Map<string, typeof found>();
-    for (const one of found) {
-      if (!linked.has(one.id)) {
-        const key = one.master === "" ? one.id : one.master;
-        groups.set(key, [...(groups.get(key) ?? []), one]);
-      }
+    found = found.filter((one) => !linked.has(one.id));
+    return found.length === 0
+      ? {
+          found: undefined,
+          problem:
+            "Nothing in your Google Calendar in the coming ten weeks that is not linked already (events with a time; whole-day ones are left out).",
+        }
+      : {found, problem: ""};
+  }
+
+  // Makes a meeting of an event that is in the calendar already, or of one
+  // that repeats a series, one meeting for each of its occurrences, and
+  // goes to the first. Nothing is sent to anyone.
+  private async linkEvents(
+    projectId: string,
+    all: CalendarFound[],
+    title: string,
+    planType?: SriPlanType,
+  ): Promise<void> {
+    const first = all[0];
+    if (!first) {
+      throw new Error("Choose the event.");
     }
 
+    await this.apply({
+      type: "plan-link",
+      projectId,
+      title: (title === "" ? first.title : title).slice(0, 240),
+      ...(planType !== undefined && {planType}),
+      mine: first.mine,
+      organiser: first.organiser,
+      master: first.master,
+      people: [...new Set(all.flatMap((one) => one.attendees))].slice(0, 200),
+      occurrences: all.slice(0, 60).map((one) => occurrenceOf(one)),
+    });
+    const made = this.library.plans.find((one) => one.event?.id === first.id);
+    if (made) {
+      this.leave();
+      this.planId = made.id;
+      this.planPeopleOpen = false;
+      this.page = "plan";
+      void this.loadChannelMembers(made.id);
+    }
+
+    this.notify(
+      all.length > 1
+        ? `${all.length} meetings made of the event's occurrences; nobody was invited again.`
+        : "A meeting made of the event; nobody was invited again.",
+    );
+  }
+
+  // Makes a meeting, or a series of them, of an event that is in the
+  // person's Google Calendar already, in the project given or chosen.
+  private async linkDialog(projectId?: string): Promise<void> {
+    const {found, problem} = await this.calendarEvents();
     const {projects} = this.library;
-    if (groups.size === 0 || projects.length === 0) {
+    if (found === undefined || projects.length === 0) {
       this.notify(
         projects.length === 0
           ? "A meeting lives in a project: make the project first."
-          : "Nothing in your Google Calendar in the coming ten weeks that is not linked already (events with a time; whole-day ones are left out).",
+          : problem,
         true,
       );
       return;
     }
 
-    const when = (iso: string): string =>
-      new Date(iso).toLocaleString(undefined, {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
+    const groups = eventGroups(found);
     this.showDialog({
       title: "Meeting from Google Calendar",
       submit: "Link",
@@ -5373,18 +5508,7 @@ export class SriWorkspace {
         <label class="sri-field"
           >The event
           <select class="sri-select" name="event" required>
-            ${join(
-              [...groups].map(
-                ([key, all]) =>
-                  html`<option value="${key}">
-                    ${all[0]!.title} ·
-                    ${when(all[0]!.start)}${
-                      all.length > 1 ? ` · repeats, ${all.length} times` : ""
-                    }
-                    · ${all[0]!.mine ? "yours" : `of ${all[0]!.organiser}`}
-                  </option>`,
-              ),
-            )}
+            ${eventOptions(groups)}
           </select>
         </label>
         <label class="sri-field"
@@ -5401,82 +5525,100 @@ export class SriWorkspace {
       `,
       values: {
         event: [...groups.keys()][0]!,
-        projectId: (this.project() ?? projects[0])!.id,
+        projectId:
+          projects.find((one) => one.id === projectId)?.id ??
+          (this.project() ?? projects[0])!.id,
       },
       onSubmit: async (data) => {
-        const all = groups.get(field(data, "event")) ?? [];
-        const first = all[0];
-        if (!first) {
-          throw new Error("Choose the event.");
-        }
-
-        // Its day and time as its own time zone says them.
-        const inZone = (iso: string, zone: string): [string, string] => {
-          const at = new Date(iso);
-          const day = new Intl.DateTimeFormat("en-CA", {
-            timeZone: zone,
-            year: "numeric",
-            month: "2-digit",
-            day: "2-digit",
-          }).format(at);
-          return [day, clockIn(at, zone)];
-        };
-
-        await this.apply({
-          type: "plan-link",
-          projectId: field(data, "projectId"),
-          title: first.title.slice(0, 240),
-          mine: first.mine,
-          organiser: first.organiser,
-          master: first.master,
-          people: [...new Set(all.flatMap((one) => one.attendees))].slice(
-            0,
-            200,
-          ),
-          occurrences: all.slice(0, 60).map((one) => {
-            const zone = isZone(one.zone) ? one.zone : localZone();
-            const [date, time] = inZone(one.start, zone);
-            return {
-              id: one.id,
-              date,
-              time,
-              zone,
-              minutes: Math.max(
-                5,
-                Math.min(
-                  1440,
-                  Math.round(
-                    (new Date(one.end).getTime() -
-                      new Date(one.start).getTime()) /
-                      60_000,
-                  ),
-                ),
-              ),
-              url: one.url,
-              meet: one.meet,
-            };
-          }),
-        });
-        const made = this.library.plans.find(
-          (one) => one.event?.id === first.id,
-        );
-        if (made) {
-          this.leave();
-          this.planId = made.id;
-          this.planPeopleOpen = false;
-          this.page = "plan";
-        }
-
-        this.notify(
-          all.length > 1
-            ? `${all.length} meetings made of the event's occurrences; nobody was invited again.`
-            : "A meeting made of the event; nobody was invited again.",
+        await this.linkEvents(
+          field(data, "projectId"),
+          groups.get(field(data, "event")) ?? [],
+          "",
         );
       },
     });
   }
 
-  private async calendarUpcoming() {
+  // Links a meeting that is planned here to an event that is in Google
+  // Calendar already: the meeting takes the event's day, time and length,
+  // and those invited to it are put in the meeting. Nothing is sent.
+  private async attachDialog(planId: string): Promise<void> {
+    const plan = this.library.plans.find((one) => one.id === planId);
+    const {found, problem} = await this.calendarEvents();
+    if (!plan || found === undefined) {
+      this.notify(problem, true);
+      return;
+    }
+
+    // Each time an event is held is a choice of its own: one meeting is
+    // linked to one of them. Those nearest the meeting's day come first.
+    const near = (one: CalendarFound): number =>
+      plan.date === null
+        ? 0
+        : Math.abs(daysBetween(plan.date, occurrenceOf(one).date));
+    const choices = found.toSorted((a, b) => near(a) - near(b));
+    this.showDialog({
+      title: "Link to an event in Google Calendar",
+      submit: "Link",
+      body: html`
+        <p class="sri-dialog-note">
+          This meeting takes the event's day, time and length, and the people
+          invited to it whose Google account the app knows are put in the
+          meeting. Nobody is invited again and nothing is sent. Everything else
+          of the meeting stays as it is, to be filled in.
+        </p>
+        <label class="sri-field"
+          >The event
+          <select class="sri-select" name="event" required>
+            ${join(
+              choices.map(
+                (one) =>
+                  html`<option value="${one.id}">
+                    ${one.title} · ${eventWhen(one.start)} ·
+                    ${one.mine ? "yours" : `of ${one.organiser}`}
+                  </option>`,
+              ),
+            )}
+          </select>
+        </label>
+      `,
+      values: {event: choices[0]!.id},
+      onSubmit: async (data) => {
+        const one = choices.find((each) => each.id === field(data, "event"));
+        if (!one) {
+          throw new Error("Choose the event.");
+        }
+
+        await this.apply({
+          type: "plan-attach",
+          id: planId,
+          mine: one.mine,
+          organiser: one.organiser,
+          people: one.attendees.slice(0, 200),
+          occurrence: occurrenceOf(one),
+        });
+        // A meeting that had only a made-up name takes the event's.
+        const now = this.library.plans.find((each) => each.id === planId);
+        if (now && now.title.trim() === "Meeting") {
+          await this.apply({
+            type: "save-plan",
+            id: planId,
+            title: one.title.slice(0, 240),
+            date: now.date,
+            time: now.time,
+            minutes: now.minutes,
+            zone: now.zone,
+          });
+        }
+
+        this.notify(
+          "Linked. The meeting has the event's day, time and length; nobody was invited again.",
+        );
+      },
+    });
+  }
+
+  private async calendarUpcoming(): Promise<CalendarFound[]> {
     return ipcRenderer.invoke("sri-calendar-upcoming");
   }
 
@@ -5527,6 +5669,9 @@ export class SriWorkspace {
   // none or a new one is wanted), or a planned one's name, time and zone.
   private planDialog(plan?: SriPlan): void {
     const {projects} = this.library;
+    // The events of the calendar that a new meeting can be connected to,
+    // once they were asked for.
+    let connected = new Map<string, CalendarFound[]>();
     const dialog = this.showDialog({
       title: plan ? "Edit meeting" : "New meeting",
       submit: plan ? "Save" : "Plan",
@@ -5673,7 +5818,20 @@ export class SriWorkspace {
                       : "Name of the new project"
                   }
                   <input class="sri-input" name="project" maxlength="240"
-                /></label>`
+                /></label>
+                <div class="sri-field sri-plan-connect">
+                  <button
+                    type="button"
+                    class="sri-button sri-small"
+                    data-connect
+                  >
+                    Connect to an event in Google Calendar…
+                  </button>
+                  <select class="sri-select" name="event" hidden>
+                    <option value="">Not connected to an event</option>
+                  </select>
+                  <p class="sri-dialog-note" data-connected hidden></p>
+                </div>`
         }
       `,
       values: plan
@@ -5703,6 +5861,7 @@ export class SriWorkspace {
         const title = field(data, "title");
         if (!plan) {
           let projectId = field(data, "projectId");
+          let madeProject: string | undefined;
           if (projectId === "") {
             const name = field(data, "project");
             if (name === "") {
@@ -5716,6 +5875,34 @@ export class SriWorkspace {
               channel: "",
             });
             projectId = this.library.projects.at(-1)!.id;
+            madeProject = projectId;
+          }
+
+          // Connected to an event that is in the calendar already, the
+          // meeting is made of it: its day, time, length and people.
+          const event = connected.get(field(data, "event"));
+          if (event) {
+            const planType = typeField(data);
+            try {
+              await this.linkEvents(
+                projectId,
+                event,
+                title,
+                event.length === 1 && planType !== "plain"
+                  ? planType
+                  : undefined,
+              );
+            } catch (error) {
+              // No meeting was made: the project that was made for it
+              // goes again, so that trying once more makes no second one.
+              if (madeProject !== undefined) {
+                await this.apply({type: "delete-project", id: madeProject});
+              }
+
+              throw error;
+            }
+
+            return;
           }
 
           await this.apply({
@@ -5841,6 +6028,72 @@ export class SriWorkspace {
     repeats?.addEventListener("change", showRepeat);
     ends?.addEventListener("change", showRepeat);
     showRepeat();
+    // A new meeting is connected to an event that is in Google Calendar
+    // already: the events are asked for, one is chosen, and the dialog
+    // says what the meeting takes from it while the rest is filled in.
+    const connect = dialog.querySelector<HTMLButtonElement>("[data-connect]");
+    const events = dialog.querySelector<HTMLSelectElement>('[name="event"]');
+    const says = dialog.querySelector<HTMLElement>("[data-connected]");
+    const name = dialog.querySelector<HTMLInputElement>('[name="title"]');
+    let filled = "";
+    const showConnected = (): void => {
+      const all = connected.get(events?.value ?? "");
+      if (!says || !name) {
+        return;
+      }
+
+      // The name is the event's, unless the person typed one of their own.
+      if (name.value === filled) {
+        name.value = all?.[0]?.title.slice(0, 240) ?? "";
+        filled = name.value;
+      }
+
+      says.hidden = all === undefined;
+      const first = all?.[0];
+      if (first) {
+        const one = occurrenceOf(first);
+        says.textContent = `Connected to “${first.title}”: ${eventWhen(first.start)}, ${one.minutes} minutes${
+          first.meet === "" ? "" : ", with its Google Meet link"
+        }, ${plural(first.attendees.length, "person", "people")} invited. ${
+          all.length > 1
+            ? `It repeats: planning it makes a series of ${all.length} meetings, one for each time it is held in the coming ten weeks.`
+            : "The meeting takes its day, time and length from it."
+        } Nobody is invited again. ${
+          first.mine
+            ? ""
+            : `It is in the calendar of ${first.organiser}, whose it stays to change.`
+        }`;
+      }
+    };
+
+    connect?.addEventListener("click", () => {
+      connect.disabled = true;
+      void this.calendarEvents().then(({found, problem}) => {
+        connect.disabled = false;
+        if (!events || !says) {
+          return;
+        }
+
+        if (found === undefined) {
+          says.hidden = false;
+          says.textContent = problem;
+          return;
+        }
+
+        connected = eventGroups(found);
+        events.innerHTML = html`<option value="">
+            Not connected to an event
+          </option>
+          ${eventOptions(connected)}`.html;
+        events.hidden = false;
+        connect.hidden = true;
+        events.value = [...connected.keys()][0] ?? "";
+        showConnected();
+        events.focus();
+      });
+    });
+    events?.addEventListener("change", showConnected);
+
     // The name of a new project is asked for only when one is to be made.
     const chosen =
       dialog.querySelector<HTMLSelectElement>('[name="projectId"]');
