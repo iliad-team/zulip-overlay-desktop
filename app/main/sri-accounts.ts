@@ -11,7 +11,10 @@
 //   library.json ...    the library from before accounts were told apart.
 //                       It becomes the library of the first account that
 //                       signs in, by being moved, never copied or deleted.
-//                       A move that fails half way is finished the next
+//                       A move that cannot be done is undone, so that the
+//                       library stays whole where it was, and the app says
+//                       so; one that was cut short by the app stopping is
+//                       finished, into the same account's folder, the next
 //                       time an account is told.
 //
 // Meetings with a transcript and the Google sign-in are not kept here (see
@@ -91,38 +94,110 @@ export class SriAccounts {
       : path.join(this.base, "accounts", String(id));
   }
 
-  // Notes who is signed in now, or with null that nobody is, and says where
-  // their library is. The first account ever told takes over the library
-  // from before accounts were told apart.
-  use(id: number | null): string | undefined {
-    fs.mkdirSync(this.base, {recursive: true});
-    if (id !== null) {
-      // No account was ever told, or the telling of the first one was cut
-      // short (its move failed half way, or the app was stopped): who is
-      // signed in is noted only after the move, so with no note it is
-      // still owed, and what was not moved yet is moved now.
-      const first =
-        !fs.existsSync(path.join(this.base, "accounts")) ||
-        !fs.existsSync(path.join(this.base, "account.json"));
-      fs.mkdirSync(path.join(this.base, "accounts", String(id)), {
-        recursive: true,
-      });
-      if (first) {
-        // The library from before is that of the account it says it is
-        // of, if it says; otherwise of whoever signs in first.
-        const into = path.join(
-          this.base,
-          "accounts",
-          String(this.ownerOfOld() ?? id),
-        );
-        fs.mkdirSync(into, {recursive: true});
-        for (const name of kept) {
-          const from = path.join(this.base, name);
-          if (fs.existsSync(from) && !fs.existsSync(path.join(into, name))) {
-            fs.renameSync(from, path.join(into, name));
+  // The folders under `accounts`, by name.
+  private folders(): string[] {
+    try {
+      return fs.readdirSync(path.join(this.base, "accounts")).toSorted();
+    } catch {
+      return [];
+    }
+  }
+
+  // Whether the library from before accounts were told apart is still owed
+  // to an account: for as long as no account has a library of its own.
+  // (Not: for as long as there is no `accounts` folder or no note of who is
+  // signed in. Either can be there with the move not done: the folder is
+  // made before the move, and someone signed out is noted without one.)
+  private owed(): boolean {
+    return !this.folders().some((name) =>
+      fs.existsSync(path.join(this.base, "accounts", name, "library.json")),
+    );
+  }
+
+  // The account a move that was cut short was moving the library to: the
+  // one whose folder holds files of a library and not yet the library.
+  private halfMoved(): number | undefined {
+    const name = this.folders().find(
+      (one) =>
+        /^[1-9]\d*$/v.test(one) &&
+        kept.some(
+          (piece) =>
+            piece !== "library.json" &&
+            fs.existsSync(path.join(this.base, "accounts", one, piece)),
+        ),
+    );
+    return name === undefined ? undefined : Number(name);
+  }
+
+  // Moves the library from before into `into`, the files first. If
+  // something cannot be moved (a file of it open in another program, on
+  // Windows), what this call moved is put back and the failure is thrown:
+  // the library is then whole where it was, and nothing of it is in two
+  // places.
+  private move(into: string): void {
+    const done: Array<[from: string, to: string]> = [];
+    const step = (from: string, to: string): void => {
+      fs.renameSync(from, to);
+      done.push([from, to]);
+    };
+
+    try {
+      for (const name of kept) {
+        const from = path.join(this.base, name);
+        const to = path.join(into, name);
+        if (!fs.existsSync(from)) {
+          continue;
+        }
+
+        if (!fs.existsSync(to)) {
+          step(from, to);
+        } else if (name === "papers") {
+          // Files were moved by a move that was cut short, and others were
+          // added where the library still was: they join the first.
+          for (const file of fs.readdirSync(from)) {
+            if (!fs.existsSync(path.join(to, file))) {
+              step(path.join(from, file), path.join(to, file));
+            }
+          }
+
+          if (fs.readdirSync(from).length === 0) {
+            fs.rmdirSync(from);
           }
         }
       }
+    } catch (error) {
+      for (const [from, to] of done.toReversed()) {
+        fs.mkdirSync(path.dirname(from), {recursive: true});
+        fs.renameSync(to, from);
+      }
+
+      throw error;
+    }
+  }
+
+  // Notes who is signed in now, or with null that nobody is, and says where
+  // their library is. The first account ever told takes over the library
+  // from before accounts were told apart. Throws, with nothing changed and
+  // nobody noted, if that library cannot be moved.
+  use(id: number | null): string | undefined {
+    fs.mkdirSync(this.base, {recursive: true});
+    if (id !== null && this.owed()) {
+      // The library from before is that of the account a move that was cut
+      // short was taking it to; else of the account it says it is of, if
+      // it says; else of whoever signs in first.
+      const into = path.join(
+        this.base,
+        "accounts",
+        String(this.halfMoved() ?? this.ownerOfOld() ?? id),
+      );
+      fs.mkdirSync(into, {recursive: true});
+      this.move(into);
+    }
+
+    if (id !== null) {
+      fs.mkdirSync(path.join(this.base, "accounts", String(id)), {
+        recursive: true,
+      });
     }
 
     const temporary = path.join(this.base, "account.json.tmp");

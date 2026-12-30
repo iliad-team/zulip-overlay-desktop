@@ -1605,7 +1605,7 @@ export function planTopic(library: SriLibrary, plan: SriPlan): string {
     questions.length > 0 && planNameIsBare(plan, questions)
       ? questions[0]!
       : plan.title;
-  return [plan.date ?? "", name].join(" ").trim().slice(0, 60).trim();
+  return cutText([plan.date ?? "", name].join(" ").trim(), 60).trim();
 }
 
 // The agenda of a planned meeting in a few lines, for the top of what a
@@ -1758,6 +1758,47 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
 // What this side of the app is called where people read its name. The
 // code, the library's folder and the research collection keep "SRI".
 export const workspaceName = "Central Command";
+
+// Text cut to at most `most` units, never inside a character. A string is
+// counted in UTF-16 units and an emoji or a mathematical letter takes two
+// of them; half of one is no text, and the overlay service cannot give a
+// document that holds one back to anybody (it answers 500).
+export function cutText(text: string, most: number): string {
+  const cut = text.slice(0, most);
+  const last = cut.codePointAt(cut.length - 1) ?? 0;
+  return cut.length < text.length && last >= 0xd8_00 && last <= 0xdb_ff
+    ? cut.slice(0, -1)
+    : cut;
+}
+
+// The same value with every half character in its strings (a lone
+// surrogate, as a cut inside a character leaves) replaced by U+FFFD, the
+// mark for a character that could not be read. Earlier versions cut text
+// by units, so a library they wrote may hold such halves.
+export function wellFormed<Value>(value: Value): Value {
+  const mend = (one: unknown): unknown => {
+    if (typeof one === "string") {
+      return one.toWellFormed();
+    }
+
+    if (Array.isArray(one)) {
+      return one.map((item) => mend(item));
+    }
+
+    if (typeof one === "object" && one !== null) {
+      return Object.fromEntries(
+        Object.entries(one).map(([key, item]) => [
+          key.toWellFormed(),
+          mend(item),
+        ]),
+      );
+    }
+
+    return one;
+  };
+
+  return mend(value) as Value;
+}
 
 export function emptyLibrary(): SriLibrary {
   return {

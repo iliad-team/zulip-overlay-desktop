@@ -14,8 +14,11 @@ import {
   followRequest,
   followRequestSchema,
 } from "../app/common/sri-follow.ts";
+import {sharedDocs} from "../app/common/sri-share.ts";
 import {
   answeredDay,
+  cutText,
+  wellFormed,
   artifactsOf,
   askedDay,
   eventText,
@@ -3230,41 +3233,27 @@ test("each Zulip account has a library of its own; the one from before goes to i
   );
 });
 
-test("a move of the library from before that is cut short is finished at the next sign-in", async (t) => {
+test("a move of the library from before that cannot be done is undone and thrown; one that was cut short is finished into the same account", async (t) => {
   const entries = async (directory) => (await fs.readdir(directory)).toSorted();
   // Something in the library's folder cannot be moved, as when another
   // program has a file in it open.
   const real = syncFs.renameSync;
   const stuck = (name) =>
     t.mock.method(syncFs, "renameSync", (from, to) => {
-      if (path.basename(from) === name) {
+      if (path.basename(from) === name && !from.includes("accounts")) {
         throw new Error(`EPERM: operation not permitted, rename '${from}'`);
       }
 
       real(from, to);
     });
-  const cutShortAt = async (name) => {
+  const before = async () => {
     const {library: base, paper, store} = await fixture(t);
     store.act({type: "create-project", title: "From before", description: ""});
     await store.importFiles([paper], null);
-    const accounts = new SriAccounts(base);
-    const failing = stuck(name);
-    t.assert.throws(() => accounts.use(11), /EPERM/v);
-    failing.mock.restore();
-    // Nobody was noted, so the app still opens on the library from before,
-    // which says what it holds: the file that does is moved last.
-    t.assert.strictEqual(accounts.last(), undefined);
-    t.assert.strictEqual(accounts.directory(), base);
-    store.use(accounts.directory());
-    t.assert.deepStrictEqual(
-      store.read().projects.map((project) => project.title),
-      ["From before"],
-    );
+    return {base, paper, store, accounts: new SriAccounts(base)};
+  };
 
-    // The next time the account is told, what was not moved yet is: the
-    // library is whole in the account's folder, files and all, and nothing
-    // of it is left behind.
-    store.use(accounts.use(11));
+  const whole = async (base, store, account) => {
     const moved = store.read();
     t.assert.deepStrictEqual(
       moved.projects.map((project) => project.title),
@@ -3273,26 +3262,231 @@ test("a move of the library from before that is cut short is finished at the nex
     t.assert.strictEqual(moved.papers.length, 1);
     await fs.access(store.paperPath(moved.papers[0].id));
     t.assert.deepStrictEqual(await entries(base), ["account.json", "accounts"]);
-    t.assert.deepStrictEqual(await entries(path.join(base, "accounts", "11")), [
-      "library.json",
-      "papers",
-    ]);
+    t.assert.deepStrictEqual(
+      await entries(path.join(base, "accounts", String(account))),
+      ["library.json", "papers"],
+    );
   };
 
-  await cutShortAt("papers");
-  await cutShortAt("library.json");
+  const blockedAt = async (name, signedOutFirst) => {
+    const {base, store, accounts} = await before();
+    if (signedOutFirst) {
+      accounts.use(null);
+    }
+
+    const failing = stuck(name);
+    t.assert.throws(() => accounts.use(11), /EPERM/v);
+    t.assert.throws(() => accounts.use(11), /EPERM/v);
+    failing.mock.restore();
+    // Nothing changed: nobody new was noted, and the library is whole
+    // where it was, its files with it, whichever piece would not move.
+    // Nothing of it is in the account's folder.
+    t.assert.strictEqual(accounts.last(), signedOutFirst ? null : undefined);
+    t.assert.deepStrictEqual(
+      (await entries(base)).filter((one) => one !== "account.json"),
+      ["accounts", "library.json", "papers"],
+    );
+    t.assert.deepStrictEqual(
+      await entries(path.join(base, "accounts", "11")),
+      [],
+    );
+    store.use(base);
+    const still = store.read();
+    t.assert.deepStrictEqual(
+      still.projects.map((project) => project.title),
+      ["From before"],
+    );
+    await fs.access(store.paperPath(still.papers[0].id));
+
+    // The next time the account is told, it is moved: whole in the
+    // account's folder, files and all, and nothing of it left behind.
+    store.use(accounts.use(11));
+    await whole(base, store, 11);
+  };
+
+  await blockedAt("papers", false);
+  await blockedAt("library.json", false);
+  // Somebody signed out is noted without a move: it is still owed.
+  await blockedAt("papers", true);
 
   // The app was stopped after the account's folder was made and before
   // anything was moved: the same.
-  const {library: base, store} = await fixture(t);
-  store.act({type: "create-project", title: "From before", description: ""});
-  await fs.mkdir(path.join(base, "accounts", "11"), {recursive: true});
-  store.use(new SriAccounts(base).use(11));
+  {
+    const {base, store, accounts} = await before();
+    await fs.mkdir(path.join(base, "accounts", "11"), {recursive: true});
+    store.use(accounts.use(11));
+    await whole(base, store, 11);
+  }
+
+  // The app was stopped after the files were moved to account 11's folder
+  // and before the library was. Whoever signs in next, the library follows
+  // its files: it is not split between two accounts.
+  {
+    const {base, store, accounts} = await before();
+    await fs.mkdir(path.join(base, "accounts", "11"), {recursive: true});
+    await fs.rename(
+      path.join(base, "papers"),
+      path.join(base, "accounts", "11", "papers"),
+    );
+    store.use(accounts.use(22));
+    t.assert.strictEqual(accounts.last(), 22);
+    t.assert.deepStrictEqual(
+      await entries(path.join(base, "accounts", "22")),
+      [],
+    );
+    // Account 22 is offered it, as any library under another account.
+    t.assert.deepStrictEqual(
+      accounts.others().map((one) => [one.id, one.projects, one.artifacts]),
+      [[11, 1, 1]],
+    );
+    store.use(accounts.use(11));
+    await whole(base, store, 11);
+  }
+
+  // The same, and a file was added where the library still was before the
+  // move was finished: it joins the files that were moved first.
+  {
+    const {base, paper, store, accounts} = await before();
+    await fs.mkdir(path.join(base, "accounts", "11"), {recursive: true});
+    await fs.rename(
+      path.join(base, "papers"),
+      path.join(base, "accounts", "11", "papers"),
+    );
+    await fs.writeFile(paper, "# A second paper");
+    await store.importFiles([paper], null);
+    store.use(accounts.use(11));
+    const moved = store.read();
+    t.assert.strictEqual(moved.papers.length, 2);
+    await Promise.all(
+      moved.papers.map(async (one) => fs.access(store.paperPath(one.id))),
+    );
+    t.assert.deepStrictEqual(await entries(base), ["account.json", "accounts"]);
+  }
+});
+
+test("text is never cut inside a character, and half characters an earlier version left in a library are mended when it is read", async (t) => {
+  // Two UTF-16 units each: an emoji and a mathematical letter.
+  t.assert.strictEqual(cutText("ab\u{1F9E0}", 3), "ab");
+  t.assert.strictEqual(cutText("ab\u{1F9E0}", 4), "ab\u{1F9E0}");
+  t.assert.strictEqual(cutText("\u{1D465}\u{1D466}", 3), "\u{1D465}");
+  t.assert.strictEqual(cutText("abc", 2), "ab");
+  t.assert.strictEqual(cutText("abc", 5), "abc");
   t.assert.deepStrictEqual(
-    store.read().projects.map((project) => project.title),
-    ["From before"],
+    wellFormed({a: ["x\uD83E", {b: "\uDDE0y", c: 1, d: null}], e: "\u{1F9E0}"}),
+    {a: ["x�", {b: "�y", c: 1, d: null}], e: "\u{1F9E0}"},
   );
-  t.assert.deepStrictEqual(await entries(base), ["account.json", "accounts"]);
+
+  // A library as release 0.3.6 wrote it (its fields only), in which 0.3.6
+  // cut a topic made from a long Zulip message, the project's notes and a
+  // file's name inside an emoji, as its `.slice(0, 500)` did.
+  const {library: base, store} = await fixture(t);
+  const project = crypto.randomUUID();
+  const question = crypto.randomUUID();
+  const now = "2026-12-14T10:00:00.000Z";
+  const half = `${"x".repeat(499)}\u{1F9E0}`.slice(0, 500);
+  t.assert.strictEqual(half.isWellFormed(), false);
+  await fs.mkdir(base, {recursive: true});
+  await fs.writeFile(
+    path.join(base, "library.json"),
+    JSON.stringify(
+      {
+        version: 1,
+        papers: [],
+        projects: [
+          {
+            id: project,
+            title: "Probe study \u{1F9EA}",
+            description: "",
+            notes: `A whole one \u{1F9E0} and half of one \uD83E`,
+            tasks: [
+              {id: crypto.randomUUID(), text: half.slice(260), done: false},
+            ],
+            createdAt: now,
+            openedAt: null,
+          },
+        ],
+        questions: [
+          {
+            id: question,
+            text: half,
+            detail: `\uDDE0 the second half alone`,
+            projectId: project,
+            createdAt: now,
+            askedBy: "Ada Park",
+            threads: [],
+            sentTo: null,
+            sentAt: null,
+          },
+        ],
+        answers: [
+          {
+            id: crypto.randomUUID(),
+            questionId: question,
+            text: half,
+            paperId: null,
+            createdAt: now,
+            title: "",
+            from: "self",
+            verdict: null,
+            summary: "",
+          },
+        ],
+        schedule: {event: null, sprint: null, dismissed: false},
+        events: [],
+        sampled: true,
+        sampleRound: 2,
+      },
+      null,
+      2,
+    ),
+  );
+  // Whether a value holds half a character: written as JSON, a half is an
+  // escape, and a whole character is itself.
+  const halves = (value) =>
+    /\\ud[89a-f][\da-f]{2}/iv.test(JSON.stringify(value));
+  const onDisk = async (directory) =>
+    JSON.parse(await fs.readFile(path.join(directory, "library.json"), "utf8"));
+  t.assert.strictEqual(halves(await onDisk(base)), true);
+
+  // The first start of this version: the library goes to whoever signs
+  // in, and is read as the app's window asks for it.
+  const accounts = new SriAccounts(base);
+  store.use(accounts.use(11));
+  store.seedSchedule();
+  store.adoptAnswerFiles();
+  const library = store.seedSamples();
+  // Nothing in it is half a character any more, in what the app works
+  // with and in the file; what was whole is as it was, and nothing else
+  // changed: the mark for an unreadable character stands where a half was.
+  t.assert.strictEqual(halves(library), false);
+  t.assert.strictEqual(
+    halves(await onDisk(path.join(base, "accounts", "11"))),
+    false,
+  );
+  const mended = `${"x".repeat(499)}�`;
+  t.assert.strictEqual(library.projects[0].title, "Probe study \u{1F9EA}");
+  t.assert.strictEqual(
+    library.projects[0].notes,
+    "A whole one \u{1F9E0} and half of one �",
+  );
+  t.assert.strictEqual(library.projects[0].tasks[0].text, mended.slice(260));
+  const own = library.questions.find((one) => one.id === question);
+  t.assert.strictEqual(own.text, mended);
+  t.assert.strictEqual(own.detail, "� the second half alone");
+  t.assert.strictEqual(
+    library.answers.find((one) => one.questionId === question).text,
+    mended,
+  );
+  // And what would be sent of the project to the service holds none.
+  t.assert.strictEqual(halves([...sharedDocs(library, project)]), false);
+
+  // A file whose name is cut at 240 units inside an emoji keeps a whole
+  // title.
+  const {directory} = await fixture(t);
+  const named = path.join(directory, `${"n".repeat(239)}\u{1F9E0}.md`);
+  await fs.writeFile(named, "# Notes");
+  const [artifact] = (await store.importFiles([named], null)).papers;
+  t.assert.strictEqual(artifact.title, "n".repeat(239));
 });
 
 test("where a next step stands is said with who set it, when and at which meeting; renegotiated, it keeps what it said before", async (t) => {

@@ -788,8 +788,20 @@
       .trim();
   }
 
+  // Text cut to at most `length` units, never inside a character: an emoji
+  // or a mathematical letter takes two units, and half of one is no text
+  // (the same as `cutText` in app/common/sri.ts, which this file cannot
+  // import).
+  function cut(text, length) {
+    const start = text.slice(0, length);
+    const last = start.codePointAt(start.length - 1) ?? 0;
+    return start.length < text.length && last >= 0xd8_00 && last <= 0xdb_ff
+      ? start.slice(0, -1)
+      : start;
+  }
+
   function shorten(text, length) {
-    return text.length > length ? `${text.slice(0, length)}\u2026` : text;
+    return text.length > length ? `${cut(text, length)}\u2026` : text;
   }
 
   // Zulip's own encoding for names inside a #narrow URL fragment
@@ -3399,8 +3411,8 @@
     }
 
     return {
-      text: text.replaceAll("**", "").trim().slice(0, 500),
-      detail: detail.trim().slice(0, 5000),
+      text: cut(text.replaceAll("**", "").trim(), 500),
+      detail: cut(detail.trim(), 5000),
     };
   }
 
@@ -3436,9 +3448,9 @@
     const own = {
       draft: `${id}-${Date.now()}`,
       text: shorten(plainText(source), 200),
-      detail: source.slice(0, 5000),
+      detail: cut(source, 5000),
       thread: `${location.origin}/${topicHash(message.stream_id, message.subject)}/near/${id}`,
-      askedBy: String(message.sender_full_name ?? "").slice(0, 120),
+      askedBy: cut(String(message.sender_full_name ?? ""), 120),
       askedOn: localDay(message.timestamp),
     };
     const ask =
@@ -3477,7 +3489,7 @@
           : {
               ...own,
               ...wording,
-              askedBy: `${own.askedBy}, phrased by Muse`.slice(0, 120),
+              askedBy: cut(`${own.askedBy}, phrased by Muse`, 120),
               muse: "done",
             },
       )
@@ -3566,7 +3578,7 @@
 
     try {
       await bridge.sriProject({
-        title: title.slice(0, 240),
+        title: cut(title, 240),
         description: String(described?.stream?.description ?? "").slice(
           0,
           2000,

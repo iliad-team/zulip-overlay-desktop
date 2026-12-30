@@ -1094,7 +1094,13 @@ meets. None of them has a switch.
   anyone takes themselves out, and deleting a shared project here does
   that, leaving it to the others. A project the person was taken out of,
   or that is gone from the service, stays on their computer and is not put
-  back unasked: its page offers "Save it there again".
+  back unasked: its page offers "Save it there again". The service takes
+  no document above 300,000 bytes, counting every character outside ASCII
+  as six, and refuses a request that holds one; a project's notes and
+  to-dos are one document. A document that is too long is left out and
+  named in the status line and on the project's page, with how long it is,
+  so that the person can shorten or split it; the rest of the project is
+  saved. Nothing is sent with half a character in it (S12).
 - **Where:** Desktop app, SRI side: a line under a project's name, and in
   the list of projects a mark on one that is only on this computer. The
   service is asked through the Zulip page of the overlay's organization.
@@ -1359,9 +1365,16 @@ meets. None of them has a switch.
   accounts were told apart goes to the account it says it is of, or else
   to whoever signs in first; it is moved, not copied. Its files are moved
   before the file that says what it holds, and who is signed in is noted
-  only afterwards: a move that fails half way (a file open in another
-  program, the app stopped) leaves a library that still reads whole where
-  it was and is finished at the next sign-in. Where that guess
+  only afterwards. A move that cannot be done (a file of it open in
+  another program) is undone, so the library stays whole where it was:
+  Central Command shows it from there, says in the status line why it
+  could not be moved, sends nothing to the service meanwhile, and tries
+  again every quarter of a minute. A move cut short by the app stopping is
+  finished at the next sign-in into the folder it was going to, whoever
+  signs in, so a library is never split between two accounts. Text that an
+  earlier version cut inside a character (half an emoji) is mended as the
+  library is read, with the mark for an unreadable character in its place;
+  nothing the app cuts now is cut inside one. Where that guess
   files it under another account than the person is signed in as now, the
   overview's offer of the other libraries is how they get it back: a copy,
   files included, into a library that holds nothing; nothing is ever

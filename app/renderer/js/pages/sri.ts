@@ -67,6 +67,8 @@ import {
   sriStepStatuses,
   threadLabel,
   workspaceName,
+  cutText,
+  wellFormed,
   toDay,
   upcomingEvents,
   zulipChannel,
@@ -80,6 +82,11 @@ import {
   shareListSchema,
   mergeText,
   shareChangesAtOnce,
+  shareBytes,
+  shareDocBytes,
+  shareKey,
+  splitKey,
+  type ShareChange,
   sharePulledSchema,
   sharePushedSchema,
 } from "../../../common/sri-share.ts";
@@ -427,6 +434,16 @@ export class SriWorkspace {
   // Who is signed in to Zulip, as far as Zulip has said: their number;
   // null, nobody, and then SRI shows nothing; undefined before it said.
   private account: number | null | undefined;
+  // The library from before accounts were told apart could not be moved to
+  // the account that signed in (a file of it open in another program):
+  // said in the status line, tried again at every look, and nothing is
+  // sent to the service meanwhile.
+  private moveBlocked = false;
+  // Documents the service refused as too long, by project and "kind/id",
+  // with how long they were: left out of what is sent until they change,
+  // so that the rest of their project is not refused with them.
+  private readonly tooLong = new Map<string, number>();
+  private tooLongTold = ""; // What the status line last said of them
   // Other libraries on this computer that hold something, looked for while
   // the library of whoever is signed in holds nothing.
   private otherLibraries: SriOtherLibrary[] = [];
@@ -1329,7 +1346,13 @@ export class SriWorkspace {
     try {
       said = await this.hooks.inZulip(
         undefined,
-        zulipScript(zulipService, {method, path, body: body ?? null}),
+        // Everything that goes to the service goes through here: no half
+        // character goes with it (see `wellFormed`).
+        zulipScript(zulipService, {
+          method,
+          path,
+          body: wellFormed(body ?? null),
+        }),
       );
     } catch {
       return {status: 0, body: undefined};
@@ -1379,6 +1402,10 @@ export class SriWorkspace {
   // here is sent. Projects the person was put in meanwhile arrive, and one
   // they are no longer in stays as a project of their own.
   private async syncShared(): Promise<void> {
+    if (this.moveBlocked) {
+      return;
+    }
+
     if (this.syncing) {
       this.syncOwed = true;
       return;
@@ -1497,12 +1524,41 @@ export class SriWorkspace {
       // with more to send than that (one made before projects were kept
       // there, with hundreds of topics) is sent over several rounds, and
       // what is still left after these at the next bringing up to date.
-      for (let round = 0; round < 4 && step.changes.length > 0; round++) {
-        const sent = step.changes.slice(0, shareChangesAtOnce);
+      // A document the service refused as too long is left out until it
+      // changes, so that the rest of its project is not refused with it at
+      // every round; which one it is, is said below.
+      const held = (change: ShareChange): boolean =>
+        change.body !== null &&
+        this.tooLong.get(`${id} ${shareKey(change.kind, change.id)}`) ===
+          shareBytes(change.body);
+      for (let round = 0; round < 6; round++) {
+        const sent = step.changes
+          .filter((change) => this.tooLong.size === 0 || !held(change))
+          .slice(0, shareChangesAtOnce);
+        if (sent.length === 0) {
+          break;
+        }
+
         const pushed = await this.service("POST", `/projects/${id}/docs`, {
           changes: sent,
         });
         const taken = sharePushedSchema.safeParse(pushed.body);
+        const long = sent.filter(
+          (change) =>
+            change.body !== null && shareBytes(change.body) > shareDocBytes,
+        );
+        if (pushed.status === 413 && long.length > 0) {
+          // Refused whole because of these: noted, and the rest is sent.
+          for (const change of long) {
+            this.tooLong.set(
+              `${id} ${shareKey(change.kind, change.id)}`,
+              shareBytes(change.body),
+            );
+          }
+
+          continue;
+        }
+
         if (pushed.status !== 200 || !taken.success) {
           problem = this.refusal(pushed);
           break;
@@ -1515,16 +1571,69 @@ export class SriWorkspace {
           answer: taken.data,
         });
       }
+
+      // One that was shortened meanwhile, or is gone, is too long no more.
+      const still = new Set(
+        step.changes
+          .filter((change) => held(change))
+          .map((change) => `${id} ${shareKey(change.kind, change.id)}`),
+      );
+      for (const key of this.tooLong.keys()) {
+        if (key.startsWith(`${id} `) && !still.has(key)) {
+          this.tooLong.delete(key);
+        }
+      }
     }
 
     await this.sendFiles();
     await this.answerAgents();
+    // What is too long for the service is said by name, so that the person
+    // can shorten it: the rest of its project is up to date.
+    // On every project's page with how up to date it is, and once in the
+    // status line, which is seen wherever the person is.
+    const long = this.tooLongSaid();
+    if (long !== "" && long !== this.tooLongTold) {
+      this.notify(`Not saved on Iliad's server: ${long}.`, true);
+    }
+
+    this.tooLongTold = long;
+    problem = long === "" ? problem : long;
     return problem === ""
       ? `Up to date at ${new Date().toLocaleTimeString(undefined, {
           hour: "2-digit",
           minute: "2-digit",
         })}.`
       : `Not up to date: ${problem}.`;
+  }
+
+  // Which documents the service refused as too long, in words, for the
+  // person to shorten: "" if none.
+  private tooLongSaid(): string {
+    const said = [...this.tooLong].flatMap(([key, bytes]) => {
+      const [projectId, doc] = key.split(" ") as [string, string];
+      const project = this.library.projects.find((one) => one.id === projectId);
+      if (!project) {
+        return [];
+      }
+
+      const {kind, id} = splitKey(doc);
+      const topic = this.library.questions.find((one) => one.id === id);
+      const meeting = this.library.plans.find((one) => one.id === id);
+      const what =
+        kind === "project"
+          ? "its notes and to-dos together are"
+          : kind === "question" && topic
+            ? `the topic \u201C${cutText(topic.text, 60)}\u201D is`
+            : kind === "plan" && meeting
+              ? `the meeting ${cutText(meeting.title, 60)} is`
+              : `one ${kind} is`;
+      return [
+        `in ${project.title}, ${what} too long for Iliad's server (${bytes.toLocaleString("en-US")} bytes as it counts them; at most ${shareDocBytes.toLocaleString("en-US")})`,
+      ];
+    });
+    return said.length === 0
+      ? ""
+      : `${said.join("; ")}. A character outside the Latin alphabet counts as six bytes there. Shorten it, or split it into several; the rest is saved there`;
   }
 
   // ------------------------------------------------------------- agents
@@ -2505,7 +2614,7 @@ export class SriWorkspace {
           type: "plan-role",
           id: this.planId ?? "",
           personId: id,
-          role: target.value.trim().slice(0, 40),
+          role: cutText(target.value.trim(), 40),
         });
       } else if (id !== undefined && change === "member-role") {
         void this.setSeat(id, target.value);
@@ -3889,7 +3998,7 @@ export class SriWorkspace {
                 type: "project-link",
                 id: this.projectId,
                 url,
-                title: rest.join(" ").slice(0, 240),
+                title: cutText(rest.join(" "), 240),
               },
               "",
               form,
@@ -4630,7 +4739,7 @@ export class SriWorkspace {
           title: `Ask “${typed}”`,
           detail: "New topic",
           run: () => {
-            void this.ask(typed.slice(0, 500));
+            void this.ask(cutText(typed, 500));
           },
         },
         {
@@ -4639,7 +4748,7 @@ export class SriWorkspace {
           run: () => {
             void this.send({
               type: "create-project",
-              title: typed.slice(0, 240),
+              title: cutText(typed, 240),
               description: "",
               channel: "",
             }).then((created) => {
@@ -5639,7 +5748,7 @@ export class SriWorkspace {
     await this.apply({
       type: "plan-link",
       projectId,
-      title: (title === "" ? first.title : title).slice(0, 240),
+      title: cutText(title === "" ? first.title : title, 240),
       ...(planType !== undefined && {planType}),
       mine: first.mine,
       organiser: first.organiser,
@@ -5788,7 +5897,7 @@ export class SriWorkspace {
           await this.apply({
             type: "save-plan",
             id: planId,
-            title: one.title.slice(0, 240),
+            title: cutText(one.title, 240),
             date: now.date,
             time: now.time,
             minutes: now.minutes,
@@ -6211,7 +6320,7 @@ export class SriWorkspace {
 
       // The name is the event's, unless the person typed one of their own.
       if (name.value === filled) {
-        name.value = all?.[0]?.title.slice(0, 240) ?? "";
+        name.value = cutText(all?.[0]?.title ?? "", 240);
         filled = name.value;
       }
 
@@ -6308,8 +6417,8 @@ export class SriWorkspace {
       said = await this.hooks.inZulip(
         undefined,
         zulipScript(zulipCreateChannel, {
-          name: project.title.slice(0, 60),
-          description: project.description.slice(0, 1024),
+          name: cutText(project.title, 60),
+          description: cutText(project.description, 1024),
           members: me?.zulipId ? members : [],
           folder: folder.id,
         }),
@@ -6348,7 +6457,7 @@ export class SriWorkspace {
 
     const current =
       this.library.projects.find((one) => one.id === id) ?? project;
-    const name = project.title.slice(0, 60);
+    const name = cutText(project.title, 60);
     await this.send(
       {
         type: "save-project",
@@ -6387,7 +6496,7 @@ export class SriWorkspace {
         submit: "Make the channel",
         body: html`
           <p class="sri-dialog-note">
-            Makes a private channel named ${title.slice(0, 60)}, with the people
+            Makes a private channel named ${cutText(title, 60)}, with the people
             of the project who have a Zulip account in it.
           </p>
           <label class="sri-field"
@@ -7411,7 +7520,7 @@ export class SriWorkspace {
       return;
     }
 
-    const topic = question.text.slice(0, 60).trim();
+    const topic = cutText(question.text, 60).trim();
     let said: unknown;
     try {
       said = await this.hooks.inZulip(
@@ -7639,7 +7748,7 @@ export class SriWorkspace {
         minutes: "60",
         date: start,
         time: "15:00",
-        title: `${project.title}: sprint sync`.slice(0, 240),
+        title: cutText(`${project.title}: sprint sync`, 240),
         deliverables: "",
         topics: "",
         channel: "",
@@ -7891,7 +8000,7 @@ export class SriWorkspace {
           // eslint-disable-next-line no-await-in-loop
           await this.apply({
             type: "ask",
-            text: text.slice(0, 500),
+            text: cutText(text, 500),
             detail: "",
             projectId,
             askedBy: "",
@@ -8389,7 +8498,7 @@ export class SriWorkspace {
   // The page is not drawn afresh for it, which could take the caret out of
   // what is being typed; the next drawing has them.
   private async syncPeople(): Promise<void> {
-    if (Date.now() - this.peopleAsked < 10 * 60_000) {
+    if (this.moveBlocked || Date.now() - this.peopleAsked < 10 * 60_000) {
       return;
     }
 
@@ -8447,7 +8556,26 @@ export class SriWorkspace {
     }
 
     const first = this.account === undefined;
-    await this.enqueue(async () => ipcRenderer.invoke("sri-account", who));
+    try {
+      await this.enqueue(async () => ipcRenderer.invoke("sri-account", who));
+    } catch (error) {
+      // The library from before could not be moved to this account's
+      // folder. The main process put back what it had moved, so it is
+      // whole where it was and is read from there; the person is told, in
+      // words, and it is tried again at the next look.
+      this.moveBlocked = true;
+      this.notify(
+        `Your library could not be moved to your Zulip account's folder yet (${reason(error)}). Nothing of it is lost, and nothing is sent to Iliad's server meanwhile. Close other programs that have one of its files open: the move is tried again every quarter of a minute.`,
+        true,
+      );
+      return false;
+    }
+
+    if (this.moveBlocked) {
+      this.moveBlocked = false;
+      this.notify("The library is moved to your Zulip account's folder.");
+    }
+
     this.account = who;
     if (!first) {
       // Another person's library, or none: nothing of the last one's.
@@ -8646,7 +8774,7 @@ export class SriWorkspace {
             id: project.id,
             url: draft.thread,
             // A link's name is shorter than a topic's may be.
-            title: field(data, "text").slice(0, 240),
+            title: cutText(field(data, "text"), 240),
           });
           this.navigate("project", project.id);
           this.notify(`Linked to ${project.title} as a relevant thread.`);

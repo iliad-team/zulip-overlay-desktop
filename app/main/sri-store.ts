@@ -16,6 +16,7 @@ import {
   type SriPlanPart,
   type SriPlanType,
   addDays,
+  cutText,
   daysBetween,
   emptyLibrary,
   personNamed,
@@ -28,6 +29,7 @@ import {
   sriLibrarySchema,
   sriPlanSchema,
   sriViewable,
+  wellFormed,
 } from "../common/sri.ts";
 
 import {sampleRound, sriSamples} from "./sri-samples.ts";
@@ -323,9 +325,20 @@ export class SriStore {
 
   read(): SriLibrary {
     const file = path.join(this.directory, "library.json");
-    return !this.nobody && fs.existsSync(file)
-      ? sriLibrarySchema.parse(JSON.parse(fs.readFileSync(file, "utf8")))
-      : emptyLibrary();
+    if (this.nobody || !fs.existsSync(file)) {
+      return emptyLibrary();
+    }
+
+    // A library written by an earlier version may hold half characters
+    // (see `cutText`). They are mended as it is read, so that everything
+    // made from it is whole, and the next writing keeps it so. In the file
+    // a half character is written as an escape, which is what is looked
+    // for: a library without one costs nothing more to read.
+    const text = fs.readFileSync(file, "utf8");
+    const read: unknown = JSON.parse(text);
+    return sriLibrarySchema.parse(
+      /\\u[dD][89a-fA-F][\da-fA-F]{2}/v.test(text) ? wellFormed(read) : read,
+    );
   }
 
   // A library that never had a schedule gets an empty one: no sprint and no
@@ -496,11 +509,10 @@ export class SriStore {
           const title = path
             .basename(file, path.extname(file))
             .replaceAll(/[\-_]/gv, " ")
-            .trim()
-            .slice(0, 240);
+            .trim();
           return {
             id,
-            title: title === "" ? "Untitled artifact" : title,
+            title: title === "" ? "Untitled artifact" : cutText(title, 240),
             fileName: id + extension,
             size: (await fs.promises.stat(destination)).size,
             tags: [],
@@ -554,7 +566,7 @@ export class SriStore {
         title:
           title.trim() === ""
             ? "Untitled artifact"
-            : title.trim().slice(0, 240),
+            : cutText(title.trim(), 240),
         fileName,
         size: Buffer.byteLength(markdown),
         tags: [tag],
@@ -812,13 +824,14 @@ export class SriStore {
               throw new Error("That topic is not on this meeting's agenda.");
             }
 
-            item.outcome = (
+            item.outcome = cutText(
               item.outcome.trim() === "" || item.outcome.includes(words)
                 ? item.outcome.trim() === ""
                   ? words
                   : item.outcome
-                : `${item.outcome.trimEnd()}\n${words}`
-            ).slice(0, 5000);
+                : `${item.outcome.trimEnd()}\n${words}`,
+              5000,
+            );
             card.made = item.questionId;
             break;
           }
@@ -835,7 +848,7 @@ export class SriStore {
 
             const step = {
               id: card.id,
-              text: words.slice(0, 240),
+              text: cutText(words, 240),
               done: false,
               ownerId: personNamed(library, card.owner)?.id ?? null,
               planId: plan.id,
@@ -864,7 +877,7 @@ export class SriStore {
               {
                 status: card.status,
                 ...(card.status === "renegotiated" && {
-                  ...(words !== "" && {text: words.slice(0, 240)}),
+                  ...(words !== "" && {text: cutText(words, 240)}),
                   ...(card.date !== null && {due: card.date}),
                 }),
                 by: action.by,
@@ -882,7 +895,7 @@ export class SriStore {
             if (!plan.decisions.some((one) => one.id === card.id)) {
               plan.decisions.push({
                 id: card.id,
-                text: words.slice(0, 1000),
+                text: cutText(words, 1000),
                 by: action.by,
                 at: now,
               });
@@ -909,7 +922,7 @@ export class SriStore {
               criteria: part("criteria"),
               decisionDay: card.date ?? was?.decisionDay ?? null,
               // Whoever had it drafted, as the draft says.
-              by: (plan.follow?.by ?? "").slice(0, 120),
+              by: cutText(plan.follow?.by ?? "", 120),
               at: now,
               approvedBy: action.by,
               approvedAt: now,
@@ -938,7 +951,7 @@ export class SriStore {
               text: words,
               paperId: null,
               createdAt: now,
-              title: `From the meeting ${plan.title}`.slice(0, 240),
+              title: cutText(`From the meeting ${plan.title}`, 240),
               from: "self" as const,
               verdict: null,
               summary:
@@ -962,7 +975,7 @@ export class SriStore {
               id: card.id,
               projectId: plan.projectId,
               ownerId: plan.ownerId,
-              title: words.slice(0, 240),
+              title: cutText(words, 240),
               date: card.date,
               time: card.date === null ? null : card.time,
               zone: plan.zone,
@@ -1277,7 +1290,7 @@ export class SriStore {
             title:
               action.title ??
               (question
-                ? `Meeting on ${question.text}`.slice(0, 240)
+                ? cutText(`Meeting on ${question.text}`, 240)
                 : "Meeting"),
             date: null,
             time: null,

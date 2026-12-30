@@ -24,6 +24,7 @@ import {
   type SriFollowCard,
   type SriLibrary,
   type SriPlan,
+  cutText,
   personNamed,
   planLead,
   planPeople,
@@ -198,11 +199,13 @@ export function followPost(text: string, name: string, read: boolean): string {
     (match) => match[1]!.length,
   );
   const fence = "`".repeat(Math.max(3, ...inner.map((length) => length + 1)));
-  const first = (body.split("\n").find((line) => line.trim() !== "") ?? "")
-    .replace(/^\s*(?:#{1,6}\s+|>\s*|[\-*+]\s+|\d+[.\)]\s+)/v, "")
-    .replaceAll(/[`*]/gv, "")
-    .trim()
-    .slice(0, 80);
+  const first = cutText(
+    (body.split("\n").find((line) => line.trim() !== "") ?? "")
+      .replace(/^\s*(?:#{1,6}\s+|>\s*|[\-*+]\s+|\d+[.\)]\s+)/v, "")
+      .replaceAll(/[`*]/gv, "")
+      .trim(),
+    80,
+  );
   const header = `${read ? "\u{1F7E1}" : "\u{1F534}"} Muse, via ${
     name === "" ? "the meeting's page" : name
   }`.replaceAll("`", "");
@@ -224,7 +227,7 @@ export function followRequest(
   let text = notes.trim();
   if (text.length > followNotesLimit) {
     // Cut at the end of a line, unless that would lose much of it.
-    text = text.slice(0, followNotesLimit);
+    text = cutText(text, followNotesLimit);
     const line = text.lastIndexOf("\n");
     text = line > followNotesLimit * 0.8 ? text.slice(0, line) : text;
   }
@@ -417,9 +420,9 @@ export function followCards(
     }
 
     if (one.kind === "meeting") {
-      card.text = one.title.slice(0, 5000);
+      card.text = cutText(one.title, 5000);
     } else if (one.kind !== "status" && one.kind !== "charter") {
-      card.text = one.text.slice(0, 5000);
+      card.text = cutText(one.text, 5000);
     }
 
     card.source = one.source.trim();

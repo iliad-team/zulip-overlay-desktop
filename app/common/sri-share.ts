@@ -17,6 +17,7 @@ import {z} from "zod";
 import {
   type SriLibrary,
   type SriPerson,
+  cutText,
   sriAnswerSchema,
   sriEventSchema,
   sriFollowCardSchema,
@@ -32,6 +33,24 @@ import {
 // `overlay_service.py`), beyond which it refuses the whole request. What is
 // left goes in the next one.
 export const shareChangesAtOnce = 500;
+
+// How large one document may be to the service (`DOC_BYTES` there), and how
+// large a document is to it: the service measures it written as JSON
+// without spaces and with every character outside ASCII as an escape of six
+// bytes for each of its UTF-16 units. So text in a script other than Latin
+// counts six times, and notes of about 50,000 such characters are too long.
+export const shareDocBytes = 300_000;
+export function shareBytes(body: unknown): number {
+  const text = JSON.stringify(body);
+  let bytes = text.length;
+  for (let at = 0; at < text.length; at++) {
+    if (text.charCodeAt(at) > 0x7f) {
+      bytes += 5;
+    }
+  }
+
+  return bytes;
+}
 
 export type ShareBody = Record<string, unknown>;
 // What a project is made of to the service: bodies by "kind/id".
@@ -462,7 +481,7 @@ function personOf(library: SriLibrary, who: unknown): SriPerson | undefined {
   }
 
   const {z: zulipId, n} = read.data;
-  const name = n.trim().slice(0, 120);
+  const name = cutText(n.trim(), 120);
   let person =
     zulipId === null
       ? undefined
@@ -562,7 +581,7 @@ export function applyDocs(
         if (person && body !== undefined && google.success) {
           person.google = google.data.toLowerCase();
           if (typeof body.name === "string" && body.name.trim() !== "") {
-            person.name = body.name.trim().slice(0, 120);
+            person.name = cutText(body.name.trim(), 120);
           }
         }
 
@@ -667,8 +686,8 @@ export function applyDocs(
               : {
                   ...follow,
                   // Longer than is kept, they are cut, not refused.
-                  by: follow.by.slice(0, 120),
-                  from: follow.from.slice(0, 300),
+                  by: cutText(follow.by, 120),
+                  from: cutText(follow.from, 300),
                   cards: follow.cards
                     .filter(
                       (card) => sriFollowCardSchema.safeParse(card).success,

@@ -116,6 +116,21 @@ export class FakeShareService {
         return answer(400, {detail: "at most 500 changes per request"});
       }
 
+      // As the service: DOC_BYTES, counted as it counts (every character
+      // outside ASCII as an escape of six bytes for each UTF-16 unit).
+      for (const change of body.changes) {
+        const text = change.body === null ? "" : JSON.stringify(change.body);
+        const outside = [...text].reduce(
+          (sum, one) => sum + (one > "\u007F" ? one.length : 0),
+          0,
+        );
+        if (text.length + 5 * outside > 300_000) {
+          return answer(413, {
+            detail: "a document may be at most 300000 bytes",
+          });
+        }
+      }
+
       const results = body.changes.map((change) => {
         const key = `${change.kind}/${change.id}`;
         const doc = project.docs.get(key);
