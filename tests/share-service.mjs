@@ -12,6 +12,9 @@ export class FakeShareService {
   refusePosts;
   // The votes: "kind/id" -> Map(user -> {value, via}).
   votes = new Map();
+  // The people who have no sign-in of their own on the service: the bot
+  // writes them nothing for an agent.
+  unsigned = new Set();
 
   // `via` is what the agent calls itself, when an agent asks for `user`.
   request(user, method, address, body, via = "") {
@@ -45,6 +48,26 @@ export class FakeShareService {
       }
 
       return answer(200, scoreOf(key));
+    }
+
+    if (parts[0] === "votes" && parts[1] === "agents" && method === "GET") {
+      return answer(200, {
+        votes: [...this.votes].flatMap(([key, cast]) => {
+          const mine = cast.get(user);
+          return mine && mine.via !== ""
+            ? [
+                {
+                  kind: key.split("/")[0],
+                  target_id: Number(key.split("/")[1]),
+                  value: mine.value,
+                  via: mine.via,
+                  updated: 1_800_000_000,
+                  stream_id: 5,
+                },
+              ]
+            : [];
+        }),
+      });
     }
 
     if (parts[0] === "scores" && method === "POST") {
@@ -150,6 +173,23 @@ export class FakeShareService {
       }
     }
 
+    if (parts[2] === "posts" && method === "GET") {
+      return answer(200, {
+        posts: this.posts
+          .filter((one) => one.project === parts[1] && one.for === user)
+          .map((one) => ({
+            id: one.id,
+            via: one.via,
+            stream_id: one.stream_id ?? null,
+            topic: one.topic ?? null,
+            user_ids: one.user_ids ?? null,
+            state: "sent",
+            created: 1_800_000_000,
+            updated: 1_800_000_000,
+          })),
+      });
+    }
+
     // The bot posts for a person whose agent asks, once for each name a
     // post is asked under.
     if (parts[2] === "posts" && method === "POST") {
@@ -176,16 +216,34 @@ export class FakeShareService {
         /@(\*\*(?:all|everyone|channel|stream|topic)\*\*|\*[^*\n]+\*)/g;
       const silenced = [...new Set(body.content.match(many) ?? [])].toSorted();
       body = {...body, content: body.content.replaceAll(many, "@_$1")};
+      const written = (body.user_ids ?? []).filter(
+        (to) => !this.unsigned.has(to),
+      );
+      const without = (body.user_ids ?? [])
+        .filter((to) => this.unsigned.has(to))
+        .map((to) => ({
+          user_id: to,
+          detail:
+            "has no sign-in of their own on the overlay service, so the bot does not write to them for an agent",
+        }));
+      if (body.user_ids !== undefined && written.length === 0) {
+        return answer(403, {
+          detail: `none of these people has a sign-in of their own on the overlay service, so the bot writes to none of them for an agent: ${body.user_ids.join(", ")}`,
+        });
+      }
+
       const said =
         body.user_ids === undefined
           ? {id: body.id, message_id: number, silenced}
           : {
               id: body.id,
-              sent: body.user_ids.map((to, at) => ({
+              sent: written.map((to, at) => ({
                 user_id: to,
                 message_id: number + at,
               })),
-              refused: [],
+              refused: without,
+              // The one message that tells the person what was sent.
+              copy: {message_id: number + written.length},
               silenced,
             };
       this.posts.push({

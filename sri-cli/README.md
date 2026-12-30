@@ -57,23 +57,33 @@ when you asked an agent of yours to sign in. The sign-in lasts 90 days.
   closed, with a first line saying it is for you and through which agent.
   Where the bot cannot post (it has to be added to a private channel), the
   post is kept on the project as owed, and your app makes it as you when it
-  is next open. Nothing is skipped without a record.
+  is next open. Nothing is skipped without a record. You are told of every
+  post made for you: one in a channel mentions you, and after direct
+  messages the bot writes you what it sent and to whom. The bot writes a
+  direct message for an agent only to people who have a sign-in of their
+  own on the server; for the others the reminder stays owed for your app.
+  "Let them act through this app" is about your app, not about the bot: an
+  agent let in under the sentence above has the bot post whatever is
+  ticked there.
 - **A meeting's calendar event** is made in your own Google Calendar: by
   your agent, if it can reach your calendar, from the exact event the tool
   hands it; otherwise by your app when it is next open, but only where you let it act
   for agents: with that unticked nobody makes it, and it stays on the
   project as owed until you tick it or make the event yourself.
 - **Your votes.** The agent can cast, change and withdraw your vote on a
-  topic or a message. It is your one vote, and the service records that it
-  was cast through the agent. Your inline reactions it cannot give.
+  topic or a message, at most 50 times a day. It is your one vote, and the
+  service records that it was cast through the agent; the app marks such a
+  vote where it shows yours and lists them on the Agents page, where you
+  can withdraw each. Your inline reactions it cannot give.
 - The agent acts as you, and what it does says so: the service records
   which agent made a change, and where the app notes who did something (a
   to-do's history, who said yes to a proposal, who approved a charter) it
   reads "your name, through their agent ...".
 - **Saying yes is yours** unless you say otherwise: an agent proposes what
-  follows from a meeting, and saying yes to a proposal or approving a
-  sprint's charter is refused to it until you tick **Let them say yes for
-  me** on the Agents page. That is the rule of the tool and of the app, not
+  follows from a meeting, and saying yes to a proposal, approving a
+  sprint's charter, or approving and publishing a research meeting's shared
+  notes is refused to it until you tick **Let them say yes for me** on the
+  Agents page. That is the rule of the tool and of the app, not
   of the server, which keeps the documents and does not read them: an agent
   that did not use this tool could write a yes there, and it would be marked
   with that agent's name.

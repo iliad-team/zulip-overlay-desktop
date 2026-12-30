@@ -134,7 +134,8 @@
   const state = {
     token: undefined,
     userId: undefined,
-    scores: {message: new Map(), topic: new Map()}, // Id -> {score, my_vote}
+    // Id -> {score, my_vote, my_vote_via}
+    scores: {message: new Map(), topic: new Map()},
     meta: new Map(), // Message id -> {stream_id, topic, sender_id, sender_name, timestamp}
     metaUnavailable: false, // Zulip refused the message-details request
     anchors: new Map(), // Topic key -> Promise of its first message, or undefined
@@ -886,6 +887,21 @@
       "zo-active",
       entry.score !== 0 || entry.my_vote !== 0,
     );
+    // A vote of the person's own that an agent of theirs cast for them
+    // (the service says through which) is marked, and says so when
+    // pointed at. Nobody else is shown it.
+    const via = entry.my_vote === 0 ? "" : (entry.my_vote_via ?? "");
+    $votes.classList.toggle("zo-agent", via !== "");
+    for (const [name, direction] of [
+      ["zo-up", 1],
+      ["zo-down", -1],
+    ]) {
+      const $button = $votes.querySelector(`.${name}`);
+      $button.title =
+        via !== "" && entry.my_vote === direction
+          ? `Your vote, cast for you through your agent ${via}. Click to take it back.`
+          : ($button.getAttribute("aria-label") ?? "");
+    }
   }
 
   function renderAllVotes(kind, id) {

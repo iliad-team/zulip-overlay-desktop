@@ -8397,8 +8397,10 @@ test("agents: who is signed in as you, what they see, and what the app does for 
     tags: ["agent"],
   });
   // And the review of a research meeting's shared notes is done as asked:
-  // a passage kept, the approval under the person's name through the
-  // agent, and the saving.
+  // a passage kept, and, since the person has ticked that an agent may say
+  // yes for them, the approval under the person's name through the agent,
+  // and the saving.
+  await tick("agents-approve", true);
   const calls = meetingCalls.length;
   ask("r-keep", "held", {meeting: meetingNotes.id, what: "keep", passage: 1});
   ask("r-approve", "held", {meeting: meetingNotes.id, what: "approve"});
@@ -17575,6 +17577,164 @@ test("an agent says yes for the person only where the person has ticked that it 
   store.act({type: "project-meetings", id: project.id, thread: ""});
   await lookAgain();
   await sync();
+});
+
+test("the Agents page says what each agent was let in for and what the boxes do not govern, lists the votes agents cast with a way to take each back, and keeps a yes to a held meeting's notes for the person", async (t) => {
+  const service = serviceSays;
+  const agent = "Claude in a test";
+  serviceSays = (request) =>
+    request.path === "/auth/agents"
+      ? {
+          status: 200,
+          body: {
+            agents: [
+              {
+                id: 1,
+                agent,
+                created: 1_790_000_000,
+                last_used: 1_790_000_100,
+                consent: 2,
+                reach: "projects, votes and posts",
+              },
+              {
+                id: 2,
+                agent: "An older Claude",
+                created: 1_780_000_000,
+                last_used: 1_780_000_100,
+                consent: 1,
+                reach: "projects only",
+              },
+            ],
+          },
+        }
+      : asAda(request);
+  t.after(() => {
+    serviceSays = service;
+    overlay.votes.clear();
+  });
+  const open = async () => {
+    await click('.sri-nav-item[data-go="agents"]');
+    await flush();
+    await flush();
+  };
+
+  const tick = async (name, on) => {
+    await open();
+    const box = $(`[data-change="${name}"]`);
+    box.checked = on;
+    box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+    await flush();
+    await flush();
+  };
+
+  // Each agent with the sentence it was let in under, and beside each the
+  // way to take it out. (What agents asked of the app is listed in rows of
+  // the same kind, further down.)
+  const signedInRows = () =>
+    $$(".sri-agent").filter((row) =>
+      row.querySelector('[data-act="agent-revoke"]'),
+    );
+  overlay.request(11, "PUT", "/votes/topic/4242", {value: 1}, agent);
+  overlay.request(11, "PUT", "/votes/message/4243", {value: -1});
+  await open();
+  t.assert.deepStrictEqual(
+    signedInRows().map((row) => [
+      row.querySelector(".sri-row-title").textContent,
+      /let in for: (?<reach>.*)$/v.exec(
+        squashed(row.querySelector(".sri-row-meta")),
+      )?.groups.reach,
+      squashed(row.querySelector('[data-act="agent-revoke"]')),
+    ]),
+    [
+      [agent, "projects, votes and posts", "Sign out"],
+      ["An older Claude", "projects only", "Sign out"],
+    ],
+  );
+  // The box about this app says that it is not about the bot.
+  t.assert.match(
+    $$(".sri-agents-about")
+      .map((one) => squashed(one))
+      .join(" "),
+    /This box is about what this app does\. It does not govern the overlay's bot: an agent that you let in with the sentence that speaks of votes and posts has the bot post in Zulip for you, marked as for you and through it, whatever is ticked here, and casts your votes\./v,
+  );
+
+  // The one vote an agent cast for the person is listed, the one they
+  // cast themselves is not; withdrawn, it is the person's vote that goes.
+  t.assert.deepStrictEqual(
+    $$(".sri-agent-vote").map((row) => [
+      squashed(row.querySelector(".sri-row-title")),
+      squashed(row.querySelector(".sri-row-meta")).replace(/ · .*$/v, ""),
+      row.querySelector('[data-act="agent-vote-withdraw"]').dataset.id,
+    ]),
+    [["Up on a topic", `through ${agent}`, "topic/4242"]],
+  );
+  await click('[data-act="agent-vote-withdraw"]');
+  await flush();
+  await flush();
+  t.assert.strictEqual(text(".sri-status"), "Vote withdrawn.");
+  t.assert.strictEqual(overlay.votes.get("topic/4242").size, 0);
+  t.assert.strictEqual(overlay.votes.get("message/4243").size, 1);
+  t.assert.strictEqual($$(".sri-agent-vote").length, 0);
+
+  // An agent asks the app to approve a held meeting's shared notes. The
+  // app acts for agents, but a yes is the person's: refused, with why,
+  // until the third box is ticked.
+  await tick("agents-see", true);
+  await tick("agents-act", true);
+  const sync = async () => {
+    await openProject("Coordination study");
+    await click('[data-act="sync-shared"]');
+    await flush();
+    await flush();
+  };
+
+  await sync();
+  const {space} = store.read().agents;
+  const ask = (id) =>
+    overlay.request(
+      11,
+      "POST",
+      `/projects/${space}/docs`,
+      {
+        changes: [
+          {
+            kind: "request",
+            id,
+            body: {
+              do: "held",
+              about: "approve the notes",
+              by: agent,
+              args: {meeting: "no-such-meeting", what: "approve"},
+              state: "asked",
+              askedAt: "2026-12-30T12:00:00.000Z",
+              result: "",
+              doneAt: "",
+            },
+            base: 0,
+          },
+        ],
+      },
+      agent,
+    );
+  const answered = (id) =>
+    overlay.projects.get(space).docs.get(`request/${id}`).body;
+  ask("approve-1");
+  await sync();
+  await sync();
+  await until(() => answered("approve-1").state !== "asked");
+  t.assert.strictEqual(answered("approve-1").state, "refused");
+  t.assert.match(
+    answered("approve-1").result,
+    /are the person's own yes, and they have not said that an agent may give it.*"Let them say yes for me"/v,
+  );
+  // Ticked, the app goes on to do it (and here finds no such meeting).
+  await tick("agents-approve", true);
+  ask("approve-2");
+  await sync();
+  await sync();
+  await until(() => answered("approve-2").state !== "asked");
+  t.assert.notStrictEqual(answered("approve-2").state, "refused");
+  await tick("agents-see", false);
 });
 
 test("a meeting posted twice in a row, while the project's meetings thread is still being made, goes into that thread and into no thread of its own", async (t) => {

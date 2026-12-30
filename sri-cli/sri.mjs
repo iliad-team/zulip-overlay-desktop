@@ -8183,6 +8183,11 @@ function applySpaceDocs(library, docs, agent = false) {
 	const questions = new Set(library.questions.map((one) => one.id));
 	library.answers = library.answers.filter((one) => questions.has(one.questionId));
 }
+var heldApprovals = /* @__PURE__ */ new Set([
+	"approve",
+	"drive",
+	"collection"
+]);
 var agentRequestSchema = object({
 	do: string().max(40),
 	about: string().max(300).default(""),
@@ -10560,12 +10565,14 @@ After a meeting (sri help follow-up)
 Posts, reminders and the calendar (sri help due)
   sri due                   what is owed or due outside the library, and
                             does what it can of it
+  sri posts PROJECT         what the bot posted for the person there
   sri meeting event MEETING the event to make of a meeting in the calendar
 
 Votes (sri help votes)
   sri vote topic|message MESSAGE up|down|none
   sri scores --topics MESSAGE,... --messages MESSAGE,...
   sri top [--kind topic|message] [--days N]
+  sri votes                 the person's votes that an agent cast
 
 What only the person's app can do (sri help app)
   sri app ...               the calendar, a post in Zulip, files, meetings
@@ -10640,6 +10647,13 @@ which is worth running whenever you work and on a schedule. It also lists,
 apart, the meetings nobody owns that have proposals nobody has decided:
 nothing is posted for those, since the note is the owner's, so tell the
 person.
+The person is told of every post made for them: a post in a channel
+mentions them in its first line, and after direct messages the bot writes
+them what it sent and to whom. The bot writes a direct message for an agent
+only to people of the project who have a sign-in of their own on the
+service: the others are named in the tool's answer, and for them the
+reminder stays owed for the person's app. "sri posts PROJECT" lists what
+the bot posted for the person in a project (where and when, not the text).
 What could not be done is kept on its project as owed, with why and since
 when (sri show PROJECT lists it under "owed"). "sri due" tries each again,
 and the person's app does it when it is next open. --list only lists.
@@ -10666,7 +10680,11 @@ A MESSAGE is its number in Zulip or a link to it (ending in /near/NUMBER);
 a topic is voted on by its first message. "scores" gives the sum of votes
 and the person's own vote for each; "top" the highest-scored. A vote on
 the person's own message or topic is not counted, and the service says so.
-Vote as the person told you to, or would: it stands as theirs.`,
+Vote as the person told you to, or would: it stands as theirs. A person's
+agents together cast, change or withdraw at most 50 votes in 24 hours for
+them; the service refuses more and says the count. "sri votes" lists the
+person's votes that an agent cast; they see the same list in the app, under
+Agents, and can withdraw each there.`,
 	"follow-up": `sri meeting waiting [PROJECT] [--unowned] [--all]
 sri meeting context MEETING
 sri meeting propose MEETING FILE [--check] [--replace] [--not-held]
@@ -10739,7 +10757,9 @@ button a person would press, and writes back how it went.
       [--answer ANSWER]    a file you put on the service ("sri file put")
       taken in as an artifact, or as an answer's file
   sri app held --meeting ID --what WHAT ...   a held meeting marked, its
-      notes changed, a research meeting's shared notes reviewed
+      notes changed, a research meeting's shared notes reviewed. Approving
+      those notes and publishing them (approve, drive, collection) are the
+      person's own yes: refused unless they let agents say yes for them.
   sri app act --action JSON        any action, run by the app
 "sri app list" shows what was asked and how each went; --wait SECONDS waits
 for the answer. sri whoami says when the app was last seen.
@@ -11172,14 +11192,33 @@ async function run(argv, world = {}) {
 				user_id: number(),
 				detail: string()
 			})).optional(),
-			silenced: array(string()).optional()
+			silenced: array(string()).optional(),
+			copy: object({
+				message_id: number().optional(),
+				detail: string().optional()
+			}).optional()
 		}).safeParse(answer.body);
 		if (answer.status === 200 && posted.success && (post.to === "channel" ? posted.data.message_id !== void 0 : (posted.data.sent ?? []).length > 0)) {
-			const done = effectDone(library, effect, post, posted.data.message_id);
-			if (done) store.act(done);
-			const refused = posted.data.refused ?? [];
+			const missed = (posted.data.refused ?? []).map((one) => `${library.people.find((each) => each.zulipId === one.user_id)?.name ?? `Zulip user ${one.user_id}`} (${one.detail})`);
+			if (missed.length === 0) {
+				const done = effectDone(library, effect, post, posted.data.message_id);
+				if (done) store.act(done);
+			} else {
+				store.act({
+					type: "owe",
+					projectId,
+					what: effect.what,
+					about: effect.about,
+					reason: `the bot did not write to ${missed.join("; ")}`.slice(0, 500),
+					via: session.agent ?? ""
+				});
+				outcome.owed = true;
+				outcome.reason = `not written to: ${missed.join("; ")}`;
+			}
 			const told = [
-				`Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}, ${post.to === "channel" ? `at ${zulipTopicLink(post.channel, post.topic, posted.data.message_id)}` : `as a direct message to ${post.people.filter((one) => (posted.data.sent ?? []).some((sent) => sent.user_id === one.zulipId)).map((one) => one.name).join(", ")}`}.${refused.length === 0 ? "" : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`}`,
+				`Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}, ${post.to === "channel" ? `at ${zulipTopicLink(post.channel, post.topic, posted.data.message_id)}` : `as a direct message to ${post.people.filter((one) => (posted.data.sent ?? []).some((sent) => sent.user_id === one.zulipId)).map((one) => one.name).join(", ")}`}.`,
+				...missed.length === 0 ? [] : [`  Not written to: ${missed.join("; ")}. For them it is noted on the project as owed: the person's app sends the reminder itself when it is next open before the meeting (to everyone, so those the bot wrote to get it twice).`],
+				post.to === "channel" ? "  The person is told: the post's first line mentions them, so Zulip notifies them." : posted.data.copy?.message_id === void 0 ? `  The person was not told by the bot what it sent${posted.data.copy?.detail ? ` (${posted.data.copy.detail})` : ""}: tell them yourself.` : "  The person is told: the bot also wrote them what it sent and to whom.",
 				`  ${post.to === "channel" ? `In the topic ${quote(post.topic)}, under` : "Under"} the bot's own first line ("For ${library.people.find((one) => one.id === library.me)?.name ?? "the person"}, via their Claude (${session.agent ?? ""})."), it says:`,
 				...(posted.data.silenced ?? []).reduce((text, one) => text.replaceAll(one, `@_${one.slice(1)}`), post.content).split("\n").map((line) => `    ${line}`),
 				...(posted.data.silenced ?? []).length > 0 ? [`  The bot notifies nobody in bulk for an agent: ${posted.data.silenced.join(", ")} ${posted.data.silenced.length === 1 ? "was" : "were"} made silent in it (the words stand, nobody is notified by them).`] : []
@@ -11433,7 +11472,8 @@ async function run(argv, world = {}) {
 				agent: string(),
 				current: boolean().optional(),
 				created: number(),
-				last_used: number()
+				last_used: number(),
+				reach: string().optional()
 			})) });
 			let listed;
 			if (words[0] === "revoke") {
@@ -11444,7 +11484,7 @@ async function run(argv, world = {}) {
 			} else if (words.length > 0) throw new Fail(`"sri agents ${words[0]}" is not a command.`);
 			else listed = form.parse(await call("GET", "/auth/agents"));
 			const day = (at) => (/* @__PURE__ */ new Date(at * 1e3)).toISOString().slice(0, 16).replace("T", " ");
-			for (const each of listed.agents) say(`${each.id}  ${each.agent}${each.current ? "  (you)" : ""}  signed in ${day(each.created)}, last active ${day(each.last_used)} UTC`);
+			for (const each of listed.agents) say(`${each.id}  ${each.agent}${each.current ? "  (you)" : ""}  signed in ${day(each.created)}, last active ${day(each.last_used)} UTC${each.reach === void 0 ? "" : `, let in for: ${each.reach}`}`);
 			if (listed.agents.length === 0) say("No agent is signed in as this person.");
 			result = listed;
 		},
@@ -12115,6 +12155,7 @@ async function run(argv, world = {}) {
 					args[key] = read;
 				}
 			}
+			if (verb === "held" && typeof args.what === "string" && heldApprovals.has(args.what) && !place(library)?.approve) throw new Fail("Approving a research meeting's shared notes and publishing them are the person's own yes, and they have not said that an agent may give it.", ["You prepare and they decide: tell them the notes wait for their approval, on the meeting's page in the app.", "If they want you to do it for them, they tick \"Let them say yes for me\" in the app, under Agents. sri whoami says how it stands."]);
 			if (verb === "calendar" && args.what === "cancel") {
 				const plan = library.plans.find((each) => each.id === args.meeting);
 				if (plan?.event && plan.event.organiser !== "") throw new Fail(`${quote(plan.title)} is linked to an event that the app did not make (it is ${plan.event.organiser}'s in the calendar). Cancelling it through the app would delete that event and tell everyone invited, so the tool does not ask for it.`, "The person cancels or unlinks it themselves, in the app or in Google Calendar.");
@@ -12267,6 +12308,29 @@ async function run(argv, world = {}) {
 				...now
 			};
 		},
+		async votes(words) {
+			parse(words, {});
+			const answer = object({ votes: array(object({
+				kind: string(),
+				target_id: number(),
+				value: number(),
+				via: string(),
+				updated: number(),
+				stream_id: number()
+			})) }).parse(await call("GET", "/votes/agents"));
+			for (const one of answer.votes) say(`${one.kind} ${one.target_id}  ${one.value > 0 ? "up" : "down"}  through ${one.via}  ${(/* @__PURE__ */ new Date(one.updated * 1e3)).toISOString().slice(0, 16).replace("T", " ")} UTC  (channel ${one.stream_id})`);
+			if (answer.votes.length === 0) say("No vote of the person's stands that an agent cast.");
+			result = answer;
+		},
+		async posts(words) {
+			const { args } = parse(words, {});
+			const library = await sync();
+			const found = one(library, args.join(" "), "project");
+			const answer = object({ posts: array(record(string(), unknown())) }).parse(await call("GET", `/projects/${found.id}/posts`));
+			for (const post of answer.posts) say(`${String(post.id)}  ${String(post.state)}  ${(/* @__PURE__ */ new Date(Number(post.created) * 1e3)).toISOString().slice(0, 16).replace("T", " ")} UTC  through ${String(post.via)}  ${post.stream_id === null || post.stream_id === void 0 ? `direct, to ${Array.isArray(post.user_ids) ? post.user_ids.map((id) => library.people.find((each) => each.zulipId === id)?.name ?? `Zulip user ${String(id)}`).join(", ") : "nobody"}` : `channel ${String(post.stream_id)}, topic ${quote(post.topic)}`}`);
+			if (answer.posts.length === 0) say("The bot has posted nothing for the person in this project.");
+			result = answer;
+		},
 		async scores(words) {
 			const { opts } = parse(words, {
 				topics: "value",
@@ -12356,6 +12420,7 @@ async function run(argv, world = {}) {
 				"app"
 			].includes(name) ? ["app"] : [
 				"vote",
+				"votes",
 				"scores",
 				"top"
 			].includes(name) ? ["votes"] : name in details ? [name] : []);

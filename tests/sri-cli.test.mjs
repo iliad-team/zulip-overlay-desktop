@@ -980,7 +980,7 @@ test("what a change brings with it outside the library is posted by the bot, or 
   // The agent is told what was posted and where, and its log has it.
   assert.match(
     await a.ok("log"),
-    /plan-meeting\n(?:.*\n)*.*Posted in Zulip by the overlay's bot.*the thread for the project's meetings, at https:\/\/chat\.invalid\/#narrow\/channel\/5-probe\/topic\/Meetings\/near\/9000\.\n.*In the topic "Meetings", under the bot's own first line \("For Ada Park, via their Claude \(Claude in a test\)\."\), it says:\n.*\*\*The meetings of Probe the basis\*\*/,
+    /plan-meeting\n(?:.*\n)*.*Posted in Zulip by the overlay's bot.*the thread for the project's meetings, at https:\/\/chat\.invalid\/#narrow\/channel\/5-probe\/topic\/Meetings\/near\/9000\.\n.*The person is told: the post's first line mentions them, so Zulip notifies them\.\n.*In the topic "Meetings", under the bot's own first line \("For Ada Park, via their Claude \(Claude in a test\)\."\), it says:\n.*\*\*The meetings of Probe the basis\*\*/,
   );
   assert.match(
     await a.ok("actions", "plan-meeting"),
@@ -1116,6 +1116,14 @@ test("what a change brings with it outside the library is posted by the bot, or 
     /the reminder that the checkpoint's memo is due.*due now\n.*Posted in Zulip by the overlay's bot/s,
   );
   assert.deepEqual(a.service.posts[2].user_ids, [12]);
+  assert.match(
+    await a.ok("log"),
+    /The person is told: the bot also wrote them what it sent and to whom/,
+  );
+  assert.match(
+    await a.ok("posts", "probe"),
+    /memo-reminder\.[\da-f-]{36} {2}sent .* direct, to Noor Haddad/,
+  );
   assert.match(
     a.service.posts[2].content,
     /The weekly memo for \*\*Probe the basis\*\* is due/,
@@ -1488,4 +1496,100 @@ test("nothing an agent asks deletes a calendar event the app did not make", asyn
     "asked",
   );
   assert.equal(requests().length, 1);
+});
+
+test("the bot writes for an agent only to people with a sign-in of their own; for the others the reminder stays owed", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Sam Okafor");
+  await a.ok(
+    "act",
+    "save-plan",
+    "--id",
+    made.meeting,
+    "--date",
+    "2026-12-31",
+    "--time",
+    "09:00",
+    "--zone",
+    "Europe/Amsterdam",
+    "--planType",
+    "checkpoint",
+  );
+  a.world.now = () => new Date("2026-12-30T12:00:00Z");
+  // Sam never signed in to the service: an agent could have put anyone in
+  // a project, so the bot does not write to him for one.
+  a.service.unsigned.add(13);
+  const due = await a.ok("due");
+  assert.match(due, /as a direct message to Noor Haddad\./);
+  assert.match(
+    due,
+    /Not written to: Sam Okafor \(has no sign-in of their own on the overlay service.*For them it is noted on the project as owed/s,
+  );
+  assert.match(
+    due,
+    /The person is told: the bot also wrote them what it sent and to whom/,
+  );
+  const mine = await computer(t, a.service);
+  let library = await mine.sync();
+  // Not noted as reminded, so that the person's own app still reminds.
+  assert.equal(library.plans[0].reminded, "");
+  assert.equal(library.projects[0].owed[0].what, "memo-reminder");
+  assert.match(
+    library.projects[0].owed[0].reason,
+    /the bot did not write to Sam Okafor/,
+  );
+  // Asked again, nothing is posted a second time; it stays owed.
+  const posts = a.service.posts.length;
+  assert.match(await a.ok("due"), /owed since/);
+  assert.equal(a.service.posts.length, posts);
+  // Nobody of the project with a sign-in: nothing is sent, and it is owed.
+  a.service.unsigned.add(12);
+  a.service.posts.length = 0;
+  const none = await a.ok("due");
+  assert.match(
+    none,
+    /Not posted: the reminder that the checkpoint's memo is due, because none of these people has a sign-in of their own/,
+  );
+  // The person's app, opened, reminds: then it is owed no more.
+  await mine.sync();
+  mine.store.act({type: "plan-reminded", id: made.meeting});
+  library = await mine.sync();
+  assert.deepEqual(library.projects[0].owed, []);
+  assert.match(await a.ok("due"), /Nothing is due or owed/);
+
+  // Approving a held meeting's shared notes is the person's own yes too.
+  mine.store.act({type: "agents", see: true, act: true, approve: false});
+  await mine.sync();
+  const refused = await a.sri(
+    "app",
+    "held",
+    "--meeting",
+    "m1",
+    "--what",
+    "approve",
+  );
+  assert.equal(refused.code, 1);
+  assert.match(
+    refused.stderr,
+    /Approving a research meeting's shared notes and publishing them are the person's own yes/,
+  );
+  assert.equal(
+    (await a.json("app", "held", "--meeting", "m1", "--what", "done")).state,
+    "asked",
+  );
+  mine.store.act({type: "agents", see: true, act: true, approve: true});
+  await mine.sync();
+  assert.equal(
+    (await a.json("app", "held", "--meeting", "m1", "--what", "approve")).state,
+    "asked",
+  );
+
+  // The votes an agent cast are listed.
+  await a.ok("vote", "message", "4242", "up");
+  assert.match(
+    await a.ok("votes"),
+    /message 4242 {2}up {2}through Claude in a test/,
+  );
 });

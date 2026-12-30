@@ -77,6 +77,7 @@ import {
   type AgentRequest,
   type ShareStepAsked,
   type ShareStepDone,
+  heldApprovals,
   mergeText,
 } from "../../../common/sri-share.ts";
 import {
@@ -455,6 +456,7 @@ export class SriWorkspace {
   // The Agents page: who is signed in as the person, why that could not
   // be asked, and what agents asked this app to do since it was opened.
   private agentList: AgentsView["list"];
+  private agentVotes: AgentsView["votes"];
   private agentProblem = "";
   private readonly agentLog: AgentsView["log"] = [];
   // The library's own place on the service was made, or found made.
@@ -836,6 +838,9 @@ export class SriWorkspace {
     },
     "agent-revoke": (id) => {
       void this.revokeAgent(id);
+    },
+    "agent-vote-withdraw": (id) => {
+      void this.withdrawVote(id);
     },
     "show-plan": (id) => {
       this.navigate("plan", id);
@@ -1778,6 +1783,12 @@ export class SriWorkspace {
         }
 
         const {meeting, what, notes, passage} = args.data;
+        if (heldApprovals.has(what) && !this.library.agents.approve) {
+          return refused(
+            "Approving a research meeting's shared notes and publishing them are the person's own yes, and they have not said that an agent may give it. They say so in SRI, under Agents: \"Let them say yes for me\".",
+          );
+        }
+
         let told: string | undefined;
         try {
           if (what === "keep" || what === "remove") {
@@ -1902,6 +1913,9 @@ export class SriWorkspace {
             agent: z.string(),
             created: z.number(),
             last_used: z.number(),
+            // Which sentence of consent it was let in under, in words; a
+            // service from before that was kept says nothing.
+            reach: z.string().max(200).optional(),
           }),
         ),
       })
@@ -1909,6 +1923,23 @@ export class SriWorkspace {
     if (asked.status === 200 && read.success) {
       this.agentList = read.data.agents;
       this.agentProblem = "";
+      // The person's votes that an agent cast for them. A service that
+      // does not let agents vote has none to list.
+      const cast = z
+        .object({
+          votes: z.array(
+            z.object({
+              kind: z.enum(["topic", "message"]),
+              target_id: z.number(),
+              value: z.number(),
+              via: z.string(),
+              updated: z.number(),
+              stream_id: z.number(),
+            }),
+          ),
+        })
+        .safeParse((await this.service("GET", "/votes/agents")).body);
+      this.agentVotes = cast.success ? cast.data.votes : undefined;
     } else {
       this.agentList = undefined;
       this.agentProblem =
@@ -1920,6 +1951,22 @@ export class SriWorkspace {
     if (this.page === "agents") {
       this.render();
     }
+  }
+
+  // Takes back a vote that an agent cast for the person: it is the
+  // person's own vote, withdrawn as from the Zulip side.
+  private async withdrawVote(id: string): Promise<void> {
+    const [kind, target] = id.split("/");
+    const done = await this.service("PUT", `/votes/${kind}/${target}`, {
+      value: 0,
+    });
+    this.notify(
+      done.status === 200
+        ? "Vote withdrawn."
+        : `Not withdrawn: ${this.refusal(done)}.`,
+      done.status !== 200,
+    );
+    await this.loadAgents();
   }
 
   private async revokeAgent(id: string): Promise<void> {
@@ -4423,6 +4470,7 @@ export class SriWorkspace {
       shareable: this.shareable,
       agents: {
         list: this.agentList,
+        votes: this.agentVotes,
         problem: this.agentProblem,
         log: this.agentLog,
       },

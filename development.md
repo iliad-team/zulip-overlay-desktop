@@ -1017,7 +1017,17 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     `throughAgent(name, agent)` and refuses a `by` of the agent's own, so
     a to-do's history, a decision, an approval and a yes to a proposal
     made by an agent say so. Votes are the service's (`sri vote`,
-    `scores`, `top`), not actions of the store.
+    `scores`, `top`, `votes`), not actions of the store. The overlay marks
+    a vote of the person's own that an agent cast (`my_vote_via` in
+    `renderVotes`, `app/overlay/overlay.js`), and the Agents page lists
+    them from `GET /votes/agents` with a way to withdraw each
+    (`withdrawVote`), beside what each agent was let in for (`reach` in
+    `GET /auth/agents`).
+  - **Whom the bot writes to.** The service writes a direct message for
+    an agent only to members with a sign-in of their own and names the
+    rest; `settle` then does not note the reminder as done but as owed
+    (`owe`), so the person's app sends it when it is next open, to
+    everyone, and those the bot wrote to get it twice.
   - **A yes is the person's.** `sriApprovals` in `app/common/sri.ts`
     names the actions that are a person's own yes (`follow-accept`,
     `plan-charter-approve`). `agents.approve`, the third switch of the
@@ -1026,7 +1036,10 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     refuses them without it (`perform`), and so does the window when an
     agent asks it to act (`carryOut`). The service cannot: it does not
     read the documents. The tool also refuses a `plan-follow` whose cards
-    are not plainly proposed. **An action that is a yes of the person's
+    are not plainly proposed. The approval and the publishing of a
+    research meeting's shared notes, which an agent asks of the app
+    ("held"), are behind the same switch (`heldApprovals` in
+    `app/common/sri-share.ts`). **An action that is a yes of the person's
     goes in that list.**
   - **The calendar's deletions** are the window's (`planEvent`, which
     deletes the event in Google Calendar and tells those invited). The

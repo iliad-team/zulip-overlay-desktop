@@ -146,7 +146,10 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   because they belong to its first message. Turns itself off if the topic
   header changes. S13: an agent the person let in may cast, change and
   withdraw the person's vote with `sri vote`; it is the same one vote, and
-  the service records through which agent it was cast.
+  the service records through which agent it was cast. Such a vote of the
+  person's own is drawn with a dotted outline and says through which
+  agent it was cast when pointed at; S14's Agents page lists them with a
+  way to withdraw each.
 - **Code:** `app/overlay/overlay.js`: `buildVotes`, `castVote`, `markTop`,
   `attachHeader`, `sortControl`, `sortValue`, `loadSortData`, `flush`.
 - **Checked by:** `extension/test-votes.mjs`, what is drawn on a message.
@@ -1425,8 +1428,16 @@ due` lists what is owed and tries it again, and lists apart the
   reads the person's name "through their agent" and the agent's.
   The agent casts, changes and withdraws the person's own vote on a topic
   or a message (`sri vote`), and reads scores and the top list.
-  Saying yes to a proposal and approving a charter are refused to an
-  agent unless the person ticked "Let them say yes for me" (S14). The
+  Saying yes to a proposal, approving a charter, and approving or
+  publishing a research meeting's shared notes are refused to an agent
+  unless the person ticked "Let them say yes for me" (S14). The bot
+  writes a direct message for an agent only to people of the project who
+  have a sign-in of their own on the service; the tool names the others,
+  and for them the reminder stays owed for the person's app. The person
+  is told of every post made for them (mentioned in a channel post,
+  written to by the bot after direct messages), and `sri posts` lists
+  them. A person's agents cast at most 50 votes a day for them; `sri
+votes` lists those that stand. The
   tool asks the app to cancel a meeting's calendar event only where the
   app itself made the event; one that was linked to is the person's to
   cancel, and no action of the tool deletes an event. A mention of many
@@ -1534,10 +1545,18 @@ restore`) and the library as it was when it last asked what changed.
   meeting as a thread in Zulip, delete a project, take a file the agent put on the service into the library as an artifact or as an answer's file, remove an artifact, mark a held meeting as research or private, done or skipped, prepare it again or change its notes, review a research meeting's shared notes (keep or take out a marked passage, approve them, save them to Drive or to the collection), or any other change to the library. An approval is recorded under the person's name "through their agent" and the agent's. The page lists what was
   asked since the app was opened, by which agent, and how it went.
   **Let them say yes for me**: saying yes to a proposal of what follows
-  from a meeting and approving a sprint's charter are the person's own;
+  from a meeting, approving a sprint's charter, and approving a research
+  meeting's shared notes or saving them to Drive or the collection are
+  the person's own;
   an agent's yes is refused, by the tool and by the app when an agent
   asks it, until this is ticked. Ticked or not, the record says that it
   was the agent. It waits for the first switch, as the second does.
+  The page says beside the second box that it does not govern the
+  overlay's bot, which posts for an agent let in under the sentence that
+  speaks of votes and posts whatever is ticked. Each agent is listed with
+  what it was let in for ("projects only", or "projects, votes and
+  posts") and the button that signs it out. The person's votes that an
+  agent cast are listed there, each with a way to withdraw it.
   Changing these switches is never done for an agent.
 - **Where:** Desktop app, SRI side: the last item of the left column.
 - **Switch:** The two boxes on the page, each off at first; acting needs

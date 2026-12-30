@@ -1119,6 +1119,17 @@ export function applySpaceDocs(
 // about what. The app answers in the same document: `state` becomes
 // "done", "failed" (it tried) or "refused" (it may not, or cannot tell
 // what is meant), and `result` says in words how it went.
+// What an agent may ask of a meeting that was held ("held") that is an
+// approval of the person's: approving a research meeting's shared notes,
+// and publishing them to Drive or to the collection. Like the other things
+// that are a person's own yes (`sriApprovals` in sri.ts) these are done for
+// an agent only where the person said so (`agents.approve`).
+export const heldApprovals: ReadonlySet<string> = new Set([
+  "approve",
+  "drive",
+  "collection",
+]);
+
 export const agentRequestSchema = z.object({
   do: z.string().max(40),
   // What is asked, in the agent's words, for the person to read.
