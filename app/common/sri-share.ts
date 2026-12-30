@@ -372,8 +372,13 @@ export function mergeText(base: string, local: string, server: string): string {
 // document: whatever the document had (`base`) that the tool's forms do not
 // keep (`local` is without it) stays as it was. Every field these forms
 // know is always written, so one that is missing is one they do not know.
+// (A field that a later form makes optional, and that is taken away by
+// leaving it out, would be put back here for ever: none is optional today.)
 // Things of a list are matched as everywhere here; one that is gone from
-// the list is gone.
+// the list is gone. A thing that has nothing to be matched by (a person
+// named on a card) keeps what it had only where it stands at the same place
+// in the list and is otherwise as it was: one that was changed or moved may
+// be another, and what a later version wrote of one is not put on another.
 export function withUnknown(base: unknown, local: unknown): unknown {
   if (plain(base) && plain(local)) {
     const whole: Record<string, unknown> = {...local};
@@ -393,10 +398,15 @@ export function withUnknown(base: unknown, local: unknown): unknown {
       }
     }
 
-    return local.map((item: unknown) => {
+    return local.map((item: unknown, at) => {
       const id = identity(item);
-      return id !== undefined && was.has(id)
-        ? withUnknown(was.get(id), item)
+      if (id !== undefined) {
+        return was.has(id) ? withUnknown(was.get(id), item) : item;
+      }
+
+      const whole = withUnknown(base[at], item);
+      return identity(base[at]) === undefined && same(whole, base[at])
+        ? whole
         : item;
     });
   }
@@ -404,19 +414,81 @@ export function withUnknown(base: unknown, local: unknown): unknown {
   return local;
 }
 
+// What a member is beside manager or member, as a project's document says
+// it of one of them.
+const seatSchema = z.object({
+  who: z.unknown(),
+  as: z.enum(["lead", "observer"]),
+});
+
+// A list as it is sent, given the list the service had (`was`) and the one
+// made from the library (`mine`): the things of `was` that could not be
+// read, and so never were in the library, stay where they were. One that
+// was read is there unless the person took it away, and what the person
+// added comes after. An unread one gives way only to one the person has
+// since made of the same thing (a member given a seat this version knows).
+function withUnread(
+  was: unknown[],
+  mine: unknown[],
+  reads: (item: unknown) => boolean,
+): unknown[] {
+  const here = new Set(mine.map((one) => identity(one)));
+  const known = new Set<string>();
+  const all: unknown[] = [];
+  for (const item of was) {
+    const id = identity(item);
+    if (!reads(item)) {
+      if (id === undefined || !here.has(id)) {
+        all.push(item);
+      }
+
+      continue;
+    }
+
+    if (id !== undefined) {
+      known.add(id);
+      all.push(...mine.filter((one) => identity(one) === id));
+    }
+  }
+
+  all.push(
+    ...mine.filter((one) => {
+      const id = identity(one);
+      return id === undefined || !known.has(id);
+    }),
+  );
+  return all;
+}
+
 // A document as this app sends it, given what the service was last seen to
 // have (`base`). The people in a project do not all run the same version
 // of the app, and a later one writes what this one has no form for. None
 // of that is this app's to take away: a field it does not know stays as it
-// was (`withUnknown`), and so does a card of a meeting's draft that it
-// could not read and so never had (`applyDocs` leaves those out of the
-// library, which is not the person taking them away).
+// was (`withUnknown`), and so does what it could not read and so never had
+// (`applyDocs` leaves those out of the library, which is not the person
+// taking them away): a card of a meeting's draft, and a member's seat of a
+// kind this version does not know.
 export function keepUnread(
   kind: string,
   base: ShareBody,
   local: ShareBody,
 ): ShareBody {
   const whole = withUnknown(base, local) as ShareBody;
+  if (
+    kind === "project" &&
+    Array.isArray(base.seats) &&
+    Array.isArray(whole.seats)
+  ) {
+    return {
+      ...whole,
+      seats: withUnread(
+        base.seats,
+        whole.seats,
+        (seat) => seatSchema.safeParse(seat).success,
+      ),
+    };
+  }
+
   const was = plain(base.follow) ? base.follow.cards : undefined;
   if (
     kind !== "plan" ||
@@ -427,26 +499,10 @@ export function keepUnread(
     return whole;
   }
 
-  const mine: unknown[] = whole.follow.cards;
-  const known = new Set<string>();
-  const cards: unknown[] = [];
-  for (const card of was) {
-    const read = sriFollowCardSchema.safeParse(card);
-    if (!read.success) {
-      cards.push(card);
-      continue;
-    }
-
-    // One that was read is here unless the person took it away.
-    known.add(read.data.id);
-    cards.push(...mine.filter((one) => identity(one) === read.data.id));
-  }
-
-  cards.push(
-    ...mine.filter((one) => {
-      const id = identity(one);
-      return id === undefined || !known.has(id);
-    }),
+  const cards = withUnread(
+    was,
+    whole.follow.cards,
+    (card) => sriFollowCardSchema.safeParse(card).success,
   );
   return {...whole, follow: {...whole.follow, cards}};
 }
@@ -830,15 +886,22 @@ export function applyDocs(
   }
 
   // What each is beside manager or member, as the project's document says.
-  const seats = z
-    .array(z.object({who: z.unknown(), as: z.enum(["lead", "observer"])}))
-    .safeParse(docs.get(shareKey("project", projectId))?.seats);
-  if (project && seats.success) {
+  // Each seat is read by itself: one of a kind only a later version of the
+  // app knows is left out, and the others stand (`keepUnread` keeps it on
+  // the service).
+  const seats: unknown = docs.get(shareKey("project", projectId))?.seats;
+  if (project && Array.isArray(seats)) {
     // Two made the scientific lead on two computers at once: the first the
     // document names is the lead, the same one on every computer.
     let led = false;
     const said = new Map(
-      seats.data.flatMap((seat) => {
+      seats.flatMap((one: unknown) => {
+        const read = seatSchema.safeParse(one);
+        if (!read.success) {
+          return [];
+        }
+
+        const seat = read.data;
         const person = personOf(library, seat.who);
         if (!person || (seat.as === "lead" && led)) {
           return [];

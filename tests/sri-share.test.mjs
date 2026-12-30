@@ -3369,6 +3369,60 @@ test("a document of a later version that this one cannot read is left as it is o
   t.assert.strictEqual(kept("plan", plan.id).body.minutes, 30);
 });
 
+test("a member's seat of a kind only a later version knows stays on the service, and the other seats stand", async (t) => {
+  const {service, ada, id, seats, kept, share, as} = await projectOfThree(t);
+  share();
+  as(ada, "Noor Haddad", "lead");
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  // A later version of the app has a seat this one does not: Sam is given
+  // it, by Noor's app, straight on the service.
+  const advisor = {who: {z: 13, n: "Sam Okafor"}, as: "advisor", since: "w2"};
+  const lead = {who: {z: 12, n: "Noor Haddad"}, as: "lead"};
+  t.assert.deepStrictEqual(kept().body.seats, [lead]);
+  const answer = service.request(12, "POST", `/projects/${id}/docs`, {
+    changes: [
+      {
+        kind: "project",
+        id,
+        base: kept().version,
+        body: {...kept().body, seats: [advisor, lead]},
+      },
+    ],
+  });
+  t.assert.strictEqual(answer.body.results[0].accepted, true);
+  const written = kept().version;
+
+  // This app, with nothing changed here, writes nothing; Noor is still the
+  // lead on it and Sam, whose seat it cannot show, a plain member.
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(kept().version, written);
+  t.assert.deepStrictEqual(kept().body.seats, [advisor, lead]);
+  t.assert.deepStrictEqual(seats(ada), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", "lead"],
+    ["Sam Okafor", "member", ""],
+  ]);
+
+  // Another seat is changed here: that arrives, and Sam's is as it was.
+  as(ada, "Noor Haddad", "observer");
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(kept().body.seats, [
+    advisor,
+    {who: {z: 12, n: "Noor Haddad"}, as: "observer"},
+  ]);
+  // Sam is given a seat here, by someone who decides it: that is his seat.
+  as(ada, "Sam Okafor", "observer");
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(
+    kept().body.seats.map((seat) => [seat.who.n, seat.as]),
+    [
+      ["Noor Haddad", "observer"],
+      ["Sam Okafor", "observer"],
+    ],
+  );
+});
+
 test("an answer to a topic that could not be read is kept back with it, and taken in once the topic can be read", async (t) => {
   const {service, ada, id, kept, later} = await withLater(t);
   // A topic this app never had, sent somewhere only the later version
@@ -3478,4 +3532,48 @@ test("a card of a later kind stays in a meeting's draft on the service when this
     ],
   );
   t.assert.deepStrictEqual(cards()[1], poem);
+});
+
+test("what a later version wrote of a person named on a card stays, though nothing tells one such person from another but the place", async (t) => {
+  const {service, ada, id, plan, kept, later} = await withLater(t);
+  ada.store.act({type: "plan-held", id: plan.id, held: true});
+  const mine = {
+    id: crypto.randomUUID(),
+    kind: "todo",
+    text: "Write it up",
+  };
+  ada.store.act({
+    type: "plan-follow",
+    id: plan.id,
+    follow: {by: "Ada Park", from: "notes typed in by hand", cards: [mine]},
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  const people = [
+    {name: "Noor Haddad", role: "required", email: "noor@example.org"},
+    {name: "Sam Okafor", role: "optional", email: "sam@example.org"},
+  ];
+  const meeting = later("plan", plan.id, (body) => ({
+    ...body,
+    follow: {
+      ...body.follow,
+      cards: body.follow.cards.map((card) => ({...card, people})),
+    },
+  }));
+  const card = () => kept("plan", plan.id).body.follow.cards[0];
+
+  // Nothing changed here: nothing written, and the addresses are there.
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(kept("plan", plan.id).version, meeting.version);
+  // Something else of the meeting is changed here: they still are.
+  ada.store.act({
+    type: "save-plan",
+    id: plan.id,
+    title: "Checkpoint",
+    date: null,
+    time: null,
+    minutes: 45,
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(kept("plan", plan.id).body.minutes, 45);
+  t.assert.deepStrictEqual(card().people, people);
 });
