@@ -77,11 +77,13 @@ import {
   type AgentRequest,
   type ShareStepAsked,
   type ShareStepDone,
-  shareListSchema,
   mergeText,
-  sharePulledSchema,
-  sharePushedSchema,
 } from "../../../common/sri-share.ts";
+import {
+  memberOnService,
+  putOnService,
+  shareRound,
+} from "../../../common/sri-round.ts";
 import {
   followAnswerSchema,
   followCards,
@@ -407,6 +409,11 @@ function caretAfter(before: string, caret: number, after: string): number {
     ? Math.min(caret, after.length)
     : found + (caret - lineStart);
 }
+
+// Why a project cannot be put on the service yet: the app has not been told
+// by Zulip which account is the person's.
+const noZulipAccount =
+  "open the organization in the Zulip tab once, so that the app knows which account is yours";
 
 export class SriWorkspace {
   private library: SriLibrary = emptyLibrary();
@@ -1443,72 +1450,21 @@ export class SriWorkspace {
 
     await this.keepForAgents();
     // A project is kept on the service from when it is made: one that is
-    // not there yet is put there now, with the people in it.
-    let problem = "";
-    for (const project of this.library.projects) {
-      if (!project.shared && !project.left) {
-        // eslint-disable-next-line no-await-in-loop
-        const put = await this.putOnServer(project.id);
-        problem = put.problem === "" ? problem : put.problem;
-        if (put.without > 0) {
-          this.notify(
-            `${project.title} is saved on Iliad's server. ${plural(put.without, "person", "people")} without a Zulip account ${
-              put.without === 1 ? "is" : "are"
-            } not in it there.`,
-          );
-        }
-      }
-    }
-
-    const listed = await this.service("GET", "/projects");
-    const list = shareListSchema.safeParse(listed.body);
-    if (listed.status !== 200 || !list.success) {
-      return `Not up to date: ${this.refusal(listed)}.`;
-    }
-
-    let step = await this.shareStep({step: "revs"});
-    const mine = new Set(list.data.projects.map((one) => one.id));
-    for (const id of new Set([...mine, ...Object.keys(step.revs)])) {
-      if (!mine.has(id)) {
-        // Left, taken out, or the project is gone: what is here stays.
-        step = await this.shareStep({step: "end", id});
-        continue;
-      }
-
-      if (!(id in step.revs)) {
-        step = await this.shareStep({step: "begin", id});
-      }
-
-      const pulled = await this.service(
-        "GET",
-        `/projects/${id}?since=${step.revs[id] ?? 0}`,
-      );
-      const answer = sharePulledSchema.safeParse(pulled.body);
-      if (pulled.status !== 200 || !answer.success) {
-        problem = this.refusal(pulled);
-        continue;
-      }
-
-      step = await this.shareStep({step: "pulled", id, answer: answer.data});
-      // What the service refuses because someone else was first comes back
-      // brought together, and is sent again: a few rounds settle it.
-      for (let round = 0; round < 4 && step.changes.length > 0; round++) {
-        const sent = step.changes;
-        const pushed = await this.service("POST", `/projects/${id}/docs`, {
-          changes: sent,
-        });
-        const taken = sharePushedSchema.safeParse(pushed.body);
-        if (pushed.status !== 200 || !taken.success) {
-          problem = this.refusal(pushed);
-          break;
-        }
-
-        step = await this.shareStep({
-          step: "pushed",
-          id,
-          sent,
-          answer: taken.data,
-        });
+    // not there yet is put there now, with the people in it. The round
+    // itself is the one the tool for agents runs too (sri-round.ts).
+    const {problem, put} = await shareRound(
+      this.service.bind(this),
+      this.shareStep.bind(this),
+      this.refusal.bind(this),
+      noZulipAccount,
+    );
+    for (const one of put) {
+      if (one.without > 0) {
+        this.notify(
+          `${one.title} is saved on Iliad's server. ${plural(one.without, "person", "people")} without a Zulip account ${
+            one.without === 1 ? "is" : "are"
+          } not in it there.`,
+        );
       }
     }
 
@@ -2049,46 +2005,13 @@ export class SriWorkspace {
   private async putOnServer(
     id: string,
   ): Promise<{problem: string; without: number}> {
-    const project = this.library.projects.find((one) => one.id === id);
-    const me = this.library.people.find((one) => one.id === this.library.me);
-    if (!project) {
-      return {problem: "", without: 0};
-    }
-
-    if (me?.zulipId === null || me === undefined) {
-      return {
-        problem:
-          "open the organization in the Zulip tab once, so that the app knows which account is yours",
-        without: 0,
-      };
-    }
-
-    const made = await this.service("POST", "/projects", {id});
-    // 409: there already, perhaps from here and cut short; go on.
-    if (made.status !== 200 && made.status !== 409) {
-      return {problem: this.refusal(made), without: 0};
-    }
-
-    const others = project.members.flatMap((member) => {
-      const person = this.library.people.find(
-        (one) => one.id === member.personId,
-      );
-      return person && person.id !== me.id ? [{person, role: member.role}] : [];
-    });
-    for (const {person, role} of others) {
-      if (person.zulipId !== null) {
-        // eslint-disable-next-line no-await-in-loop
-        await this.service("PUT", `/projects/${id}/members/${person.zulipId}`, {
-          role,
-        });
-      }
-    }
-
-    await this.shareStep({step: "begin", id});
-    return {
-      problem: "",
-      without: others.filter((one) => one.person.zulipId === null).length,
-    };
+    return putOnService(
+      this.service.bind(this),
+      this.shareStep.bind(this),
+      this.refusal.bind(this),
+      id,
+      noZulipAccount,
+    );
   }
 
   // The same, asked for by the person: of a project that is on this
@@ -2129,8 +2052,14 @@ export class SriWorkspace {
     personId: string,
     role: "owner" | "member" | null,
   ): Promise<boolean> {
-    const person = this.library.people.find((one) => one.id === personId);
-    if (person?.zulipId === null || person === undefined) {
+    const done = await memberOnService(
+      this.service.bind(this),
+      this.library,
+      projectId,
+      personId,
+      role,
+    );
+    if (done === undefined) {
       this.notify(
         "Only someone with a Zulip account can be in a shared project: choose one of the names offered.",
         true,
@@ -2138,11 +2067,6 @@ export class SriWorkspace {
       return false;
     }
 
-    const done = await this.service(
-      "PUT",
-      `/projects/${projectId}/members/${person.zulipId}`,
-      {role},
-    );
     if (done.status !== 200) {
       this.notify(`Not changed: ${this.refusal(done)}.`, true);
     }

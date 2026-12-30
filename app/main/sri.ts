@@ -100,31 +100,7 @@ export function registerSri(window: BrowserWindow): void {
   // here and takes back what to send there; see sri-share.ts.
   ipcMain.handle("sri-share", (event, step) => {
     authorize(event);
-    const asked = shareStepSchema.parse(step);
-    switch (asked.step) {
-      case "revs": {
-        return {library: store.read(), changes: [], revs: share.revs()};
-      }
-
-      case "begin": {
-        return {...share.begin(asked.id), revs: share.revs()};
-      }
-
-      case "end": {
-        return {library: share.end(asked.id), changes: [], revs: share.revs()};
-      }
-
-      case "pulled": {
-        return {...share.pulled(asked.id, asked.answer), revs: share.revs()};
-      }
-
-      case "pushed": {
-        return {
-          ...share.pushed(asked.id, asked.sent, asked.answer),
-          revs: share.revs(),
-        };
-      }
-    }
+    return share.step(shareStepSchema.parse(step));
   });
   // The library's files, for the person's agents: kept with the library's
   // own place on the service, each under its artifact's id. The window
