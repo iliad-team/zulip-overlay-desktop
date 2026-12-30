@@ -6287,8 +6287,10 @@ export class SriWorkspace {
 
   // Makes a private Zulip channel for a project, named after it, with the
   // people of the project who have a Zulip account in it, and links the
-  // project to it. A channel of that name that is there already is linked
-  // to instead, and the people joined to it.
+  // project to it. Where a channel of that name is there already, nothing
+  // is made, nobody is put in it and the project is not linked to it: which
+  // channel that is, and whether it is public, is said, and the person
+  // gives the project another name.
   private async createChannel(id: string): Promise<void> {
     const project = this.library.projects.find((one) => one.id === id);
     if (!project || project.channel !== "") {
@@ -6345,9 +6347,31 @@ export class SriWorkspace {
           existed: z.boolean().catch(false),
           filed: z.boolean().catch(false),
         }),
-        z.object({ok: z.literal(false), error: z.string().catch("")}),
+        z.object({
+          ok: z.literal(false),
+          error: z.string().catch(""),
+          taken: z
+            .object({name: z.string(), open: z.boolean().nullable()})
+            .optional()
+            .catch(undefined),
+        }),
       ])
       .safeParse(said);
+    if (made.success && !made.data.ok && made.data.taken) {
+      const {name, open} = made.data.taken;
+      this.notify(
+        `No channel made: a channel named ${name} is there already${
+          open === null
+            ? ""
+            : open
+              ? ", and it is public: everyone in the organization can read it"
+              : ", a private one"
+        }. Nobody was put in it and the project is not linked to it. Give the project another name (Edit), then make its channel.`,
+        true,
+      );
+      return;
+    }
+
     if (!made.success || !made.data.ok) {
       this.notify(
         `No channel made. ${made.success && !made.data.ok ? made.data.error : ""}`.trim(),

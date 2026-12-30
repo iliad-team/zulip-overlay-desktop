@@ -6555,12 +6555,26 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
         options?.method ?? "GET",
         [...(options?.body ?? [])],
       ]);
+      // Zulip knows no channel named Fresh channel until one is made, and
+      // has a public one named Reading group and a private one named
+      // Staff room.
       const answers = {
         "/json/streams/77/members": {subscribers: [11, 12, 13]},
         "/json/users/me/subscriptions": {subscribed: {11: ["Fresh"]}},
-        "/json/get_stream_id?stream=Fresh%20channel": {stream_id: 88},
+        "/json/get_stream_id?stream=Fresh%20channel": asked.some(
+          ([to, method]) =>
+            method === "POST" && to === "/json/users/me/subscriptions",
+        )
+          ? {stream_id: 88}
+          : null,
+        "/json/get_stream_id?stream=reading%20group": {stream_id: 91},
+        "/json/streams/91": {
+          stream: {name: "Reading group", invite_only: false},
+        },
+        "/json/get_stream_id?stream=Staff%20room": {stream_id: 92},
+        "/json/streams/92": {stream: {name: "Staff room", invite_only: true}},
       };
-      const answer = answers[address];
+      const answer = answers[address] ?? null;
       return answer === null
         ? {ok: false, status: 400, json: async () => ({msg: "Refused"})}
         : {ok: true, status: 200, json: async () => answer};
@@ -6610,9 +6624,11 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
   // With no folder said, the channel is made in none. Which folders there
   // are is not asked here, and none is made: the person chose among those
   // there are before this was run.
+  // Whether a channel of that name is there is asked before anything.
   t.assert.deepStrictEqual(await requests(null), [
     channelMade(false),
     [
+      "GET /json/get_stream_id?stream=Fresh%20channel",
       "POST /json/users/me/subscriptions",
       "GET /json/get_stream_id?stream=Fresh%20channel",
     ],
@@ -6622,11 +6638,39 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
   t.assert.deepStrictEqual(await requests(7), [
     channelMade(true),
     [
+      "GET /json/get_stream_id?stream=Fresh%20channel",
       "POST /json/users/me/subscriptions",
       "GET /json/get_stream_id?stream=Fresh%20channel",
     ],
   ]);
   t.assert.deepStrictEqual(asked.at(-2), subscribed(["folder_id", "7"]));
+  // A channel of that name is there already (Zulip takes names without
+  // regard to capitals): asked to make it, Zulip would put the people in
+  // that channel, public or not. So Zulip is not asked to: nobody is put
+  // in anything, and which channel it is and whether everyone can read it
+  // is said.
+  const taken = async (name) => {
+    asked.length = 0;
+    const answer = await zulipCreateChannel({...fresh, name, folder: null});
+    return [answer, asked.map(([address, method]) => `${method} ${address}`)];
+  };
+
+  t.assert.deepStrictEqual(await taken("reading group"), [
+    {
+      ok: false,
+      error: "A channel of that name is there already.",
+      taken: {name: "Reading group", open: true},
+    },
+    ["GET /json/get_stream_id?stream=reading%20group", "GET /json/streams/91"],
+  ]);
+  t.assert.deepStrictEqual(await taken("Staff room"), [
+    {
+      ok: false,
+      error: "A channel of that name is there already.",
+      taken: {name: "Staff room", open: false},
+    },
+    ["GET /json/get_stream_id?stream=Staff%20room", "GET /json/streams/92"],
+  ]);
   /* eslint-enable camelcase */
   fetched.mock.mockImplementation(async () => ({
     ok: false,
@@ -6758,6 +6802,30 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
     text(".sri-project-channel"),
     /No Zulip channel yet\. Create one for it/v,
   );
+  // Zulip has a public channel of the project's name: none is made, the
+  // project is linked to nothing, and the page says which channel is in
+  // the way and that everyone can read it.
+  const zulipHas = zulipSays;
+  zulipSays = (script) =>
+    script.startsWith("(async function zulipCreateChannel")
+      ? {
+          ok: false,
+          error: "A channel of that name is there already.",
+          taken: {name: "made for a meeting", open: true},
+        }
+      : zulipHas(script);
+  await click('[data-act="create-channel"]');
+  await flush();
+  await submit("dialog form");
+  await flush();
+  zulipSays = zulipHas;
+  t.assert.strictEqual(zulipRan("zulipCreateChannel").length, channelsMade + 1);
+  t.assert.strictEqual(library().projects.at(-1).channel, "");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "No channel made: a channel named made for a meeting is there already, and it is public: everyone in the organization can read it. Nobody was put in it and the project is not linked to it. Give the project another name (Edit), then make its channel.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
   // With a folder chosen, the channel is asked for in it, by its number.
   await click('[data-act="create-channel"]');
   await flush();
@@ -6766,7 +6834,7 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
   await submit("dialog form");
   await flush();
   t.assert.strictEqual($("dialog"), null);
-  t.assert.strictEqual(zulipRan("zulipCreateChannel").length, channelsMade + 1);
+  t.assert.strictEqual(zulipRan("zulipCreateChannel").length, channelsMade + 2);
   t.assert.deepStrictEqual(zulipRan("zulipCreateChannel").at(-1)[1], {
     name: "Made for a meeting",
     description: "",

@@ -719,7 +719,11 @@ meets. None of them has a switch.
   discussed in, as a link, or have a private channel made for it, named
   after it, with its people in it; making one first asks which of the
   organization's channel folders it goes into, and puts it in none unless
-  one is chosen, which Zulip lists under "Other". A project also names
+  one is chosen, which Zulip lists under "Other". Where Zulip has a
+  channel of that name already, none is made, nobody is put in that
+  channel and the project is not linked to it: the app says which channel
+  it is and whether it is public, and the project is given another name
+  first. A project also names
   the one conversation of its channel that its meetings are posted in
   (S10), set in the Edit project dialog or opened by the app. "Relevant
   threads and pages" on its page is a list of links that bear on it,

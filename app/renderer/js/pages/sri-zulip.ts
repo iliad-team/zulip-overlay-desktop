@@ -129,8 +129,12 @@ export async function zulipChannelMembers(channel: number): Promise<unknown> {
 }
 
 // Makes a private channel with these people in it (the one signed in must
-// be among them), or joins them to the channel of that name if there is
-// one already. Says its number and where the organization is. A new one
+// be among them). Zulip, asked to make a channel of a name that is taken,
+// puts the people in the channel of that name instead, private or not, so
+// that is asked first: where one is there, nothing is done, and `taken`
+// says its name and whether everyone in the organization can read it
+// (`open`; null where Zulip does not say). Says its number and where the
+// organization is. A new one
 // goes into the organization's channel folder with the number `folder`, or
 // into none, which Zulip shows under "Other" (`filed` says whether it was
 // put in one).
@@ -148,6 +152,27 @@ export async function zulipCreateChannel(channel: {
   }
 
   const folder = channel.folder ?? undefined;
+  const address = `/json/get_stream_id?stream=${encodeURIComponent(channel.name)}`;
+  const before = await fetch(address);
+  const there: {stream_id?: number} = await before.json().catch(() => ({}));
+  if (before.ok && typeof there.stream_id === "number") {
+    const about = await fetch(`/json/streams/${there.stream_id}`);
+    const one: {stream?: {name?: unknown; invite_only?: unknown}} = await about
+      .json()
+      .catch(() => ({}));
+    return {
+      ok: false,
+      error: "A channel of that name is there already.",
+      taken: {
+        name:
+          typeof one.stream?.name === "string" ? one.stream.name : channel.name,
+        open:
+          typeof one.stream?.invite_only === "boolean"
+            ? !one.stream.invite_only
+            : null,
+      },
+    };
+  }
 
   const response = await fetch("/json/users/me/subscriptions", {
     method: "POST",
@@ -173,9 +198,7 @@ export async function zulipCreateChannel(channel: {
     };
   }
 
-  const found = await fetch(
-    `/json/get_stream_id?stream=${encodeURIComponent(channel.name)}`,
-  );
+  const found = await fetch(address);
   const which: {stream_id?: number} = await found.json().catch(() => ({}));
   return typeof which.stream_id === "number"
     ? {
