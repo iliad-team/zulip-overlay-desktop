@@ -3149,3 +3149,333 @@ test("where a to-do stands, a decision, the charter and the summary that one say
   );
   t.assert.deepStrictEqual(planOf(noor).follow, planOf(ada).follow);
 });
+
+// The people in a project do not all run the same version of the app. What
+// follows is a later version than this one writing documents: Ada's app is
+// this one, and `later` writes a document straight to the service as Noor,
+// from what the service has of it, as a later app would.
+async function withLater(t) {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const [{id}] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  ada.store.act({type: "add-task", projectId: id, text: "Rerun the sweep"});
+  const plan = ada.store
+    .act({
+      type: "plan-meeting",
+      projectId: id,
+      questionId: null,
+      title: "Checkpoint",
+      planType: "checkpoint",
+    })
+    .plans.at(-1);
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  const kept = (kind, docId) =>
+    service
+      .request(12, "GET", `/projects/${id}`)
+      .body.docs.find((doc) => doc.kind === kind && doc.id === docId);
+  const later = (kind, docId, change) => {
+    const before = kept(kind, docId);
+    const answer = service.request(12, "POST", `/projects/${id}/docs`, {
+      changes: [
+        {
+          kind,
+          id: docId,
+          base: before?.version ?? 0,
+          body: change(structuredClone(before?.body)),
+        },
+      ],
+    });
+    t.assert.strictEqual(answer.body.results[0].accepted, true);
+    return kept(kind, docId);
+  };
+
+  return {service, ada, id, plan, kept, later};
+}
+
+test("what a later version of the app wrote into a document, and this one has no form for, stays in it", async (t) => {
+  const {service, ada, id, plan, kept, later} = await withLater(t);
+  const project = later("project", id, (body) => ({
+    ...body,
+    laterField: "of a later version",
+    tasks: body.tasks.map((task) => ({...task, laterInStep: 1})),
+  }));
+  const meeting = later("plan", plan.id, (body) => ({
+    ...body,
+    laterField: {deep: ["a", "b"]},
+    parts: body.parts.map((part) => ({...part, laterInPart: true})),
+  }));
+  t.assert.ok(meeting.body.parts.length > 0);
+
+  // This app takes both in and has nothing to say to either: they stay as
+  // the later one wrote them, at the version it wrote.
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(
+    [kept("project", id), kept("plan", plan.id)],
+    [project, meeting],
+  );
+
+  // The person changes something else in each. That arrives, and what the
+  // later version wrote is still there: in the document, in the to-do that
+  // was there, in each part.
+  const [step] = ada.store.read().projects[0].tasks;
+  ada.store.act({type: "add-task", projectId: id, text: "Write it up"});
+  ada.store.act({type: "set-task", projectId: id, id: step.id, done: true});
+  ada.store.act({
+    type: "save-plan",
+    id: plan.id,
+    title: "Checkpoint",
+    date: null,
+    time: null,
+    minutes: 45,
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  const now = kept("project", id).body;
+  t.assert.deepStrictEqual(
+    [
+      now.laterField,
+      now.tasks.map((task) => [task.text, task.done, task.laterInStep]),
+    ],
+    [
+      "of a later version",
+      [
+        ["Rerun the sweep", true, 1],
+        ["Write it up", false, undefined],
+      ],
+    ],
+  );
+  const then = kept("plan", plan.id).body;
+  t.assert.deepStrictEqual(
+    [then.minutes, then.laterField, then.parts.map((part) => part.laterInPart)],
+    [45, {deep: ["a", "b"]}, meeting.body.parts.map(() => true)],
+  );
+
+  // A to-do the person takes away is gone, with whatever it held.
+  ada.store.act({type: "delete-task", projectId: id, id: step.id});
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(
+    kept("project", id).body.tasks.map((task) => task.text),
+    ["Write it up"],
+  );
+
+  // And then nothing more is written: the two versions do not go on
+  // writing over each other.
+  const settled = [kept("project", id).version, kept("plan", plan.id).version];
+  sync(service, ada, id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(
+    [kept("project", id).version, kept("plan", plan.id).version],
+    settled,
+  );
+});
+
+test("a document of a later version that this one cannot read is left as it is on the service: neither put back as it was here nor taken away", async (t) => {
+  const {service, ada, id, plan, kept, later} = await withLater(t);
+  // A meeting this app has, given a type only the later version knows, and
+  // another name; a meeting of that type that this app never had; a
+  // document of a kind only the later version has; and the project, with
+  // other notes and its to-do in a state only the later version knows.
+  const meeting = later("plan", plan.id, (body) => ({
+    ...body,
+    type: "retro",
+    title: "Retro",
+  }));
+  const other = crypto.randomUUID();
+  later("plan", other, () => ({...meeting.body, title: "Another retro"}));
+  later("memo", other, () => ({text: "Of a kind only the later version has"}));
+  const project = later("project", id, (body) => ({
+    ...body,
+    notes: "Written by the later version.",
+    tasks: body.tasks.map((task) => ({...task, status: "blocked"})),
+  }));
+  const onService = () =>
+    [
+      kept("plan", plan.id),
+      kept("plan", other),
+      kept("memo", other),
+      kept("project", id),
+    ].map((doc) => [doc.version, doc.body?.title ?? doc.body?.text ?? null]);
+  const written = onService();
+  const here = () => {
+    const library = ada.store.read();
+    return [
+      library.plans.map((one) => [one.title, one.type]),
+      library.projects[0].notes,
+      library.projects[0].tasks[0].status,
+    ];
+  };
+
+  // This app shows what it had, says how many documents it could not read,
+  // and writes nothing: not its own older meeting and project over the
+  // later ones, and no deletion of what it has no place for.
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(onService(), written);
+  t.assert.deepStrictEqual(here(), [
+    [["Checkpoint", "checkpoint"]],
+    "",
+    "open",
+  ]);
+  t.assert.strictEqual(ada.share.unread(), 4);
+
+  // What the person changes here of a document that could not be read is
+  // not sent either: it would be a change to something they did not see.
+  ada.store.act({
+    type: "save-plan",
+    id: plan.id,
+    title: "Renamed here",
+    date: null,
+    time: null,
+    minutes: 45,
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(onService(), written);
+
+  // Once it can be read (here: the later version gives the meeting a type
+  // this one knows; the same holds after this app is updated), it is taken
+  // as it is there, whole, and nothing that was here is put over it.
+  later("plan", plan.id, (body) => ({...body, type: "checkpoint"}));
+  later("project", id, (body) => ({
+    ...body,
+    tasks: body.tasks.map((task) => ({...task, status: "risk"})),
+  }));
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(here(), [
+    [["Retro", "checkpoint"]],
+    "Written by the later version.",
+    "risk",
+  ]);
+  t.assert.deepStrictEqual(
+    [kept("plan", plan.id).body.title, kept("plan", plan.id).body.minutes],
+    ["Retro", 60],
+  );
+  t.assert.strictEqual(kept("project", id).version, project.version + 1);
+  t.assert.strictEqual(ada.share.unread(), 2);
+  // From then on it is changed here like any other.
+  ada.store.act({
+    type: "save-plan",
+    id: plan.id,
+    title: "Retro",
+    date: null,
+    time: null,
+    minutes: 30,
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(kept("plan", plan.id).body.minutes, 30);
+});
+
+test("an answer to a topic that could not be read is kept back with it, and taken in once the topic can be read", async (t) => {
+  const {service, ada, id, kept, later} = await withLater(t);
+  // A topic this app never had, sent somewhere only the later version
+  // knows of, and an answer to it that reads like any answer.
+  const topic = crypto.randomUUID();
+  const reply = crypto.randomUUID();
+  later("question", topic, () => ({
+    text: "Does width matter?",
+    detail: "",
+    createdAt: "2027-01-04T09:00:00.000Z",
+    askedBy: "",
+    threads: [],
+    sentTo: "elsewhere",
+    sentAt: null,
+    askedOn: null,
+    people: [],
+    sample: false,
+  }));
+  later("answer", reply, () => ({
+    questionId: topic,
+    text: "It does.",
+    createdAt: "2027-01-04T10:00:00.000Z",
+    title: "",
+    from: "self",
+    verdict: null,
+    summary: "",
+    answeredOn: null,
+  }));
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(
+    [
+      ada.store.read().questions.length,
+      ada.store.read().answers.length,
+      ada.share.unread(),
+      kept("question", topic).version,
+      kept("answer", reply).body?.text,
+    ],
+    [0, 0, 2, 1, "It does."],
+  );
+
+  // The topic arrives in a form this app reads; the answer has not
+  // changed, so the service does not send it again. It is taken in from
+  // what was kept of it.
+  later("question", topic, (body) => ({...body, sentTo: null}));
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(
+    [
+      ada.store.read().questions.map((one) => one.text),
+      ada.store.read().answers.map((one) => one.text),
+      ada.share.unread(),
+      kept("question", topic).version,
+      kept("answer", reply).version,
+    ],
+    [["Does width matter?"], ["It does."], 0, 2, 1],
+  );
+});
+
+test("a card of a later kind stays in a meeting's draft on the service when this app changes the meeting", async (t) => {
+  const {service, ada, id, plan, kept, later} = await withLater(t);
+  ada.store.act({type: "plan-held", id: plan.id, held: true});
+  const card = (kind, more = {}) => ({id: crypto.randomUUID(), kind, ...more});
+  const mine = card("todo", {text: "Write it up"});
+  ada.store.act({
+    type: "plan-follow",
+    id: plan.id,
+    follow: {by: "Ada Park", from: "notes typed in by hand", cards: [mine]},
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  const poem = card("poem", {text: "Roses are red", metre: "iambic"});
+  const decision = card("decision", {text: "Drop width 16."});
+  later("plan", plan.id, (body) => ({
+    ...body,
+    follow: {...body.follow, cards: [...body.follow.cards, poem, decision]},
+  }));
+  const cards = () => kept("plan", plan.id).body.follow.cards;
+  const shown = () =>
+    ada.store
+      .read()
+      .plans.find((one) => one.id === plan.id)
+      .follow.cards.map((one) => one.kind);
+
+  // This app shows the two cards it reads. The third is not its to show,
+  // and not its to take out of the draft.
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(shown(), ["todo", "decision"]);
+  t.assert.deepStrictEqual(
+    cards().map((one) => one.kind),
+    ["todo", "poem", "decision"],
+  );
+  t.assert.deepStrictEqual(cards()[1], poem);
+
+  // The person says yes to a card: that arrives, and the later card is
+  // still where it was.
+  ada.store.act({
+    type: "follow-accept",
+    id: plan.id,
+    cardId: decision.id,
+    by: "Ada Park",
+  });
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(
+    cards().map((one) => [one.kind, one.state]),
+    [
+      ["todo", "proposed"],
+      ["poem", undefined],
+      ["decision", "accepted"],
+    ],
+  );
+  t.assert.deepStrictEqual(cards()[1], poem);
+});

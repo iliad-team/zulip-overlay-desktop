@@ -32,6 +32,7 @@ import {
   agentRequestSchema,
   applyDocs,
   applySpaceDocs,
+  keepUnread,
   merge3,
   same,
   shareKey,
@@ -56,6 +57,10 @@ const stateSchema = z.object({
           body: z.record(z.string(), z.unknown()).nullable(),
           // The agent that wrote it, where one did.
           via: z.string().optional(),
+          // It could not be read here (a form or a kind of a later version
+          // of the app): the library does not hold it as it is there, and
+          // nothing is sent in its place until it can be read.
+          unread: z.boolean().optional(),
         }),
       ),
     }),
@@ -221,14 +226,35 @@ export class SriShare {
           ? [{...splitKey(key), body: null, base: base.version}]
           : [];
       }
-      if (same(local, base?.body ?? undefined)) {
+      // What could not be read here is left as it is there: neither what
+      // the library still holds in its place nor its absence is the
+      // person's change to it.
+      if (base?.unread) {
         return [];
       }
 
-      return [
-        {...splitKey(key), body: local ?? null, base: base?.version ?? 0},
-      ];
+      // And of what could be read, what this version has no form for stays
+      // (`keepUnread`).
+      const mine =
+        local && base?.body
+          ? keepUnread(splitKey(key).kind, base.body, local)
+          : local;
+      if (same(mine, base?.body ?? undefined)) {
+        return [];
+      }
+
+      return [{...splitKey(key), body: mine ?? null, base: base?.version ?? 0}];
     });
+  }
+
+  // How many documents of shared projects this version of the app could
+  // not read, and so neither shows as they are nor changes.
+  unread(): number {
+    const {space} = this.store.read().agents;
+    return Object.entries(this.read().projects)
+      .filter(([id]) => id !== space)
+      .flatMap(([, seen]) => Object.values(seen.docs))
+      .filter((doc) => doc.unread).length;
   }
 
   // Documents as the service now has them are brought together with the
@@ -257,11 +283,16 @@ export class SriShare {
           continue;
         }
 
-        const merged = merge3(
-          before?.body ?? undefined,
-          here.get(doc.key),
-          doc.body ?? undefined,
-        );
+        // What could not be read before was never brought together with
+        // what is here, so nothing here counts as a change to it: it is
+        // taken as it now is there.
+        const merged = before?.unread
+          ? (doc.body ?? undefined)
+          : merge3(
+              before?.body ?? undefined,
+              here.get(doc.key),
+              doc.body ?? undefined,
+            );
         apply.set(
           doc.key,
           merged === undefined ? undefined : (merged as ShareBody),
@@ -270,13 +301,37 @@ export class SriShare {
           version: doc.version,
           body: doc.body,
           ...(doc.via && {via: doc.via}),
+          ...(before?.unread && {unread: true}),
         };
       }
 
       if (draft.agents.space === projectId) {
         applySpaceDocs(draft, apply);
-      } else if (apply.size > 0 || members) {
-        applyDocs(draft, projectId, apply, members);
+        return;
+      }
+
+      // What could not be read is tried again each time: the app may have
+      // been updated since.
+      const unread = new Set<string>();
+      for (const [key, doc] of Object.entries(seen.docs)) {
+        if (doc.unread) {
+          unread.add(key);
+          if (!apply.has(key) && doc.body !== null) {
+            apply.set(key, doc.body);
+          }
+        }
+      }
+
+      if (apply.size > 0 || members) {
+        applyDocs(draft, projectId, apply, members, unread);
+      }
+
+      for (const [key, doc] of Object.entries(seen.docs)) {
+        if (unread.has(key)) {
+          doc.unread = true;
+        } else {
+          delete doc.unread;
+        }
       }
     });
   }

@@ -367,6 +367,90 @@ export function mergeText(base: string, local: string, server: string): string {
   return merged.join("\n");
 }
 
+// A document as it is sent by the tool for agents, which may have been
+// built from an older state of this code than the app that wrote the
+// document: whatever the document had (`base`) that the tool's forms do not
+// keep (`local` is without it) stays as it was. Every field these forms
+// know is always written, so one that is missing is one they do not know.
+// Things of a list are matched as everywhere here; one that is gone from
+// the list is gone.
+export function withUnknown(base: unknown, local: unknown): unknown {
+  if (plain(base) && plain(local)) {
+    const whole: Record<string, unknown> = {...local};
+    for (const [key, value] of Object.entries(base)) {
+      whole[key] = key in local ? withUnknown(value, local[key]) : value;
+    }
+
+    return whole;
+  }
+
+  if (Array.isArray(base) && Array.isArray(local)) {
+    const was = new Map<string, unknown>();
+    for (const item of base) {
+      const id = identity(item);
+      if (id !== undefined) {
+        was.set(id, item);
+      }
+    }
+
+    return local.map((item: unknown) => {
+      const id = identity(item);
+      return id !== undefined && was.has(id)
+        ? withUnknown(was.get(id), item)
+        : item;
+    });
+  }
+
+  return local;
+}
+
+// A document as this app sends it, given what the service was last seen to
+// have (`base`). The people in a project do not all run the same version
+// of the app, and a later one writes what this one has no form for. None
+// of that is this app's to take away: a field it does not know stays as it
+// was (`withUnknown`), and so does a card of a meeting's draft that it
+// could not read and so never had (`applyDocs` leaves those out of the
+// library, which is not the person taking them away).
+export function keepUnread(
+  kind: string,
+  base: ShareBody,
+  local: ShareBody,
+): ShareBody {
+  const whole = withUnknown(base, local) as ShareBody;
+  const was = plain(base.follow) ? base.follow.cards : undefined;
+  if (
+    kind !== "plan" ||
+    !plain(whole.follow) ||
+    !Array.isArray(was) ||
+    !Array.isArray(whole.follow.cards)
+  ) {
+    return whole;
+  }
+
+  const mine: unknown[] = whole.follow.cards;
+  const known = new Set<string>();
+  const cards: unknown[] = [];
+  for (const card of was) {
+    const read = sriFollowCardSchema.safeParse(card);
+    if (!read.success) {
+      cards.push(card);
+      continue;
+    }
+
+    // One that was read is here unless the person took it away.
+    known.add(read.data.id);
+    cards.push(...mine.filter((one) => identity(one) === read.data.id));
+  }
+
+  cards.push(
+    ...mine.filter((one) => {
+      const id = identity(one);
+      return id === undefined || !known.has(id);
+    }),
+  );
+  return {...whole, follow: {...whole.follow, cards}};
+}
+
 // What was changed here (`local`) and what was changed there (`server`),
 // both from the same earlier state (`base`), as one. `undefined` is "not
 // there". Whatever only one side changed is taken from that side. Objects
@@ -494,12 +578,17 @@ function put<Item extends {id: string}>(items: Item[], item: Item): void {
 // that is gone. A document that does not have the form of its kind is left
 // out, so that a library is never made invalid by what the service sends.
 // `members`, when given, is who is in the project according to the service,
-// which alone says so for a shared project.
+// which alone says so for a shared project. `unread` is kept up to date
+// with which of the documents could not be taken in (a form or a kind of a
+// later version of the app): whoever keeps it must not send anything in
+// their place, since what the library holds instead is not what the person
+// made of them.
 export function applyDocs(
   library: SriLibrary,
   projectId: string,
   docs: Map<string, ShareBody | undefined>,
   members?: Array<{user_id: number; role: "owner" | "member"}>,
+  unread = new Set<string>(),
 ): void {
   const ordered = [...docs].toSorted(([a], [b]) => {
     // The project before what is in it, people before what names them,
@@ -509,6 +598,14 @@ export function applyDocs(
   });
   for (const [key, body] of ordered) {
     const {kind, id} = splitKey(key);
+    // Read, unless it turns out otherwise below; one that is gone is gone.
+    unread.delete(key);
+    const notRead = (): void => {
+      if (body !== undefined) {
+        unread.add(key);
+      }
+    };
+
     switch (kind) {
       case "project": {
         const known = library.projects.find((one) => one.id === projectId);
@@ -543,6 +640,8 @@ export function applyDocs(
             return first;
           });
           put(library.projects, read.data);
+        } else if (id === projectId) {
+          notRead();
         }
 
         break;
@@ -574,6 +673,8 @@ export function applyDocs(
         const read = sriQuestionSchema.safeParse({...body, id, projectId});
         if (read.success) {
           put(library.questions, read.data);
+        } else {
+          notRead();
         }
 
         break;
@@ -599,6 +700,12 @@ export function applyDocs(
           )
         ) {
           put(library.answers, read.data);
+        } else if (
+          !read.success ||
+          unread.has(shareKey("question", read.data.questionId))
+        ) {
+          // Not read itself, or an answer to a question that was not.
+          notRead();
         }
 
         break;
@@ -689,13 +796,17 @@ export function applyDocs(
         });
         if (read.success) {
           put(library.plans, read.data);
+        } else {
+          notRead();
         }
 
         break;
       }
 
       default: {
-        // A kind a later version of the app shares: not this one's to keep.
+        // A kind a later version of the app shares: not this one's to keep,
+        // and not this one's to take away.
+        notRead();
         break;
       }
     }
