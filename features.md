@@ -1093,7 +1093,10 @@ meets. None of them has a switch.
   what a later version wrote into a document that this one has no form for
   stays there as it is, and a document this one cannot read at all is left
   alone on the server and shown here as it was before, with a line on the
-  project's page that says how many there are and to update the app. A
+  project's page that says how many there are and to update the app. What
+  the person changes in such a document meanwhile is kept on their
+  computer and brought together with it, as any two people's changes are,
+  once it can be read. A
   member's seat of a kind this version does not know stays on the server,
   and the other seats stand; so does what a later version wrote of a
   person named on a card.

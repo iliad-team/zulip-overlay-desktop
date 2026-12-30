@@ -7300,7 +7300,7 @@ test("a project is saved on Iliad's server by itself, for the people in it, and 
   await sync();
   t.assert.match(
     text(".sri-share-line"),
-    /Up to date at \d.*\. 1 document of your shared projects was written by a later version of the app\. This version cannot read it: it shows what it had before and sends no changes to it\. Update the app\. Bring up to date $/v,
+    /Up to date at \d.*\. 1 document of your shared projects was written by a later version of the app\. This version cannot read it: it shows what it had before, and keeps what you change in it here until it can\. Update the app\. Bring up to date $/v,
   );
   t.assert.deepStrictEqual(
     [...service.projects.get(fresh.id).docs]

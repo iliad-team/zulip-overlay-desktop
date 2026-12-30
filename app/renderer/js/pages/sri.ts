@@ -1524,9 +1524,9 @@ export class SriWorkspace {
             unread === 1 ? "was" : "were"
           } written by a later version of the app. This version cannot read ${
             unread === 1 ? "it" : "them"
-          }: it shows what it had before and sends no changes to ${
+          }: it shows what it had before, and keeps what you change in ${
             unread === 1 ? "it" : "them"
-          }. Update the app.`;
+          } here until it can. Update the app.`;
     return problem === ""
       ? `Up to date at ${new Date().toLocaleTimeString(undefined, {
           hour: "2-digit",

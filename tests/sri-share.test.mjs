@@ -3324,7 +3324,8 @@ test("a document of a later version that this one cannot read is left as it is o
   t.assert.strictEqual(ada.share.unread(), 4);
 
   // What the person changes here of a document that could not be read is
-  // not sent either: it would be a change to something they did not see.
+  // not sent either, as long as it cannot be read: it would be a change to
+  // something they did not see.
   ada.store.act({
     type: "save-plan",
     id: plan.id,
@@ -3337,8 +3338,11 @@ test("a document of a later version that this one cannot read is left as it is o
   t.assert.deepStrictEqual(onService(), written);
 
   // Once it can be read (here: the later version gives the meeting a type
-  // this one knows; the same holds after this app is updated), it is taken
-  // as it is there, whole, and nothing that was here is put over it.
+  // this one knows; the same holds after this app is updated), it is
+  // brought together with what the person changed here meanwhile, as two
+  // people's changes are: the name both changed is the later version's,
+  // which was there first, and the length only this person changed is
+  // theirs (the next test says the same of notes).
   later("plan", plan.id, (body) => ({...body, type: "checkpoint"}));
   later("project", id, (body) => ({
     ...body,
@@ -3352,7 +3356,7 @@ test("a document of a later version that this one cannot read is left as it is o
   ]);
   t.assert.deepStrictEqual(
     [kept("plan", plan.id).body.title, kept("plan", plan.id).body.minutes],
-    ["Retro", 60],
+    ["Retro", 45],
   );
   t.assert.strictEqual(kept("project", id).version, project.version + 1);
   t.assert.strictEqual(ada.share.unread(), 2);
@@ -3367,6 +3371,62 @@ test("a document of a later version that this one cannot read is left as it is o
   });
   t.assert.strictEqual(sync(service, ada, id), 0);
   t.assert.strictEqual(kept("plan", plan.id).body.minutes, 30);
+});
+
+test("what the person typed into a document their version could not read is not lost when it can be read", async (t) => {
+  const {service, ada, id, kept, later} = await withLater(t);
+  const note = (notes) => {
+    const {title, description, tasks} = ada.store.read().projects[0];
+    ada.store.act({type: "save-project", id, title, description, notes, tasks});
+  };
+
+  note("Widths so far\n");
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  // The later version puts the to-do in a state this one does not know and
+  // adds to the notes: this app cannot read the project's document.
+  later("project", id, (body) => ({
+    ...body,
+    notes: `${body.notes}16 is done (the later version)\n`,
+    tasks: body.tasks.map((task) => ({...task, status: "blocked"})),
+  }));
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(ada.share.unread(), 1);
+  // The person goes on typing into the notes they see. Nothing of it is
+  // sent, and it is still there after two more rounds.
+  note("Widths so far\n32 fails (typed here)\n");
+  const written = kept("project", id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(kept("project", id), written);
+  t.assert.strictEqual(
+    ada.store.read().projects[0].notes,
+    "Widths so far\n32 fails (typed here)\n",
+  );
+  t.assert.strictEqual(ada.share.unread(), 1);
+
+  // The document can be read again. What both wrote is in the notes, here
+  // and on the service, and the document is read like any other.
+  later("project", id, (body) => ({
+    ...body,
+    tasks: body.tasks.map((task) => ({...task, status: "risk"})),
+  }));
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(ada.share.unread(), 0);
+  for (const notes of [
+    ada.store.read().projects[0].notes,
+    kept("project", id).body.notes,
+  ]) {
+    t.assert.match(notes, /^Widths so far\n/v);
+    t.assert.match(notes, /16 is done \(the later version\)\n/v);
+    t.assert.match(notes, /32 fails \(typed here\)\n/v);
+  }
+
+  t.assert.strictEqual(ada.store.read().projects[0].tasks[0].status, "risk");
+  t.assert.strictEqual(kept("project", id).body.tasks[0].status, "risk");
+  // And then nothing more is written.
+  const settled = kept("project", id).version;
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.strictEqual(kept("project", id).version, settled);
 });
 
 test("a member's seat of a kind only a later version knows stays on the service, and the other seats stand", async (t) => {

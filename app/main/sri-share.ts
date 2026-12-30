@@ -61,6 +61,10 @@ const stateSchema = z.object({
           // of the app): the library does not hold it as it is there, and
           // nothing is sent in its place until it can be read.
           unread: z.boolean().optional(),
+          // With `unread`: the document as it was when it was last read
+          // here (null: it was not there), which is what the person's
+          // changes since are changes to.
+          was: z.record(z.string(), z.unknown()).nullable().optional(),
         }),
       ),
     }),
@@ -228,7 +232,8 @@ export class SriShare {
       }
       // What could not be read here is left as it is there: neither what
       // the library still holds in its place nor its absence is the
-      // person's change to it.
+      // person's change to it. What the person did change of it waits
+      // here until it can be read (`merge`).
       if (base?.unread) {
         return [];
       }
@@ -275,6 +280,25 @@ export class SriShare {
     return this.store.change((draft) => {
       const here = this.docs(draft, projectId);
       const apply = new Map<string, ShareBody | undefined>();
+      // A document that cannot be read (a form or a kind of a later
+      // version of the app) is brought together with what is here all the
+      // same, from the state in which it was last read (`was`): what the
+      // person changed here since is neither sent nor shown as long as the
+      // result cannot be read either, and is not lost when it can. Before,
+      // it was taken as it was on the service, and the person's changes
+      // went without a word. One that was never read here (`never`) has
+      // nothing here that is a change to it, and is taken as it is there.
+      const whole = (
+        was: ShareBody | null | undefined,
+        key: string,
+        now: ShareBody | null,
+        never = false,
+      ): ShareBody | undefined =>
+        (never
+          ? (now ?? undefined)
+          : merge3(was ?? undefined, here.get(key), now ?? undefined)) as
+          ShareBody | undefined;
+      const lastRead = new Map<string, ShareBody | null | undefined>();
       for (const doc of arrived) {
         const before = seen.docs[doc.key];
         // Known already: this computer's own change, come back. A change
@@ -283,19 +307,11 @@ export class SriShare {
           continue;
         }
 
-        // What could not be read before was never brought together with
-        // what is here, so nothing here counts as a change to it: it is
-        // taken as it now is there.
-        const merged = before?.unread
-          ? (doc.body ?? undefined)
-          : merge3(
-              before?.body ?? undefined,
-              here.get(doc.key),
-              doc.body ?? undefined,
-            );
+        const was = before?.unread ? before.was : before?.body;
+        lastRead.set(doc.key, was);
         apply.set(
           doc.key,
-          merged === undefined ? undefined : (merged as ShareBody),
+          whole(was, doc.key, doc.body, before?.unread && was === undefined),
         );
         seen.docs[doc.key] = {
           version: doc.version,
@@ -317,7 +333,11 @@ export class SriShare {
         if (doc.unread) {
           unread.add(key);
           if (!apply.has(key) && doc.body !== null) {
-            apply.set(key, doc.body);
+            lastRead.set(key, doc.was);
+            apply.set(
+              key,
+              whole(doc.was, key, doc.body, doc.was === undefined),
+            );
           }
         }
       }
@@ -329,8 +349,15 @@ export class SriShare {
       for (const [key, doc] of Object.entries(seen.docs)) {
         if (unread.has(key)) {
           doc.unread = true;
+          const was = lastRead.get(key);
+          if (was === undefined) {
+            delete doc.was;
+          } else {
+            doc.was = was;
+          }
         } else {
           delete doc.unread;
+          delete doc.was;
         }
       }
     });
