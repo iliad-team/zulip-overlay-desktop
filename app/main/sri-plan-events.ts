@@ -18,15 +18,24 @@ import type {Google} from "./sri-meetings-google.ts";
 import {MeetingError} from "./sri-meetings-text.ts";
 import type {SriStore} from "./sri-store.ts";
 
+// What is said when an event that was only linked to would be rewritten
+// without the person having been asked.
+const linkedUnasked =
+  "This event was in Google Calendar before it was linked here, so it is not rewritten without asking: press “Update the invitation” or “Update the whole series” on the meeting's page, which says first what changes and how many guests Google emails.";
+
 // Puts a planned meeting in the calendar, or brings its event up to date:
 // its name and time, what it is about as its description, and everyone in
 // it who has a Google account linked as those invited. `zone` is the time
-// zone the meeting's time is in.
+// zone the meeting's time is in. An event that was only linked to is
+// rewritten only if `sure`: the person was asked first, by the event's name
+// and the number of guests Google emails. So no caller that did not ask,
+// an agent's request among them, changes an event the app did not make.
 export async function sendPlanEvent(
   store: SriStore,
   google: Google,
   id: string,
   zone: string,
+  sure = false,
 ): Promise<SriLibrary> {
   // The person's own account is linked by their being signed in to it.
   const own = await google.account().catch(() => "");
@@ -45,6 +54,10 @@ export async function sendPlanEvent(
     throw new MeetingError(
       "This event is in the calendar of whoever put it there. Only they can change it.",
     );
+  }
+
+  if (eventLinked(plan.event) && !sure) {
+    throw new MeetingError(linkedUnasked);
   }
 
   const times = planTimes(plan);
@@ -129,6 +142,7 @@ export async function sendSeriesEvent(
   google: Google,
   id: string,
   zone: string,
+  sure = false,
 ): Promise<SriLibrary> {
   const own = await google.account().catch(() => "");
   store.linkOwnGoogle(own);
@@ -139,7 +153,7 @@ export async function sendSeriesEvent(
   }
 
   if (plan.series === null) {
-    return sendPlanEvent(store, google, id, zone);
+    return sendPlanEvent(store, google, id, zone, sure);
   }
 
   // The meetings still to come are what is put there; those held are the
@@ -164,9 +178,18 @@ export async function sendSeriesEvent(
   // date, and those invited are told of each that changed.
   const masters = new Set(all.map((one) => one.event?.master ?? ""));
   if (all.every((one) => one.event !== null)) {
+    // Refused before the first of them is sent, not part of the way through.
+    // (Someone else's is refused below, as theirs alone to change.)
+    if (
+      all.some((one) => eventLinked(one.event) && !one.event?.foreign) &&
+      !sure
+    ) {
+      throw new MeetingError(linkedUnasked);
+    }
+
     for (const one of all) {
       // eslint-disable-next-line no-await-in-loop
-      library = await sendPlanEvent(store, google, one.id, zone);
+      library = await sendPlanEvent(store, google, one.id, zone, sure);
     }
 
     return library;

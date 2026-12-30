@@ -850,8 +850,9 @@ export function registerSri(window: BrowserWindow): void {
     authorize(event);
     return google.upcoming(70);
   });
-  ipcMain.handle("sri-plan-event", async (event, id, what) => {
+  ipcMain.handle("sri-plan-event", async (event, id, what, sure) => {
     authorize(event);
+    const asked = z.boolean().optional().parse(sure) ?? false;
     const planId = z.uuid().parse(id);
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     switch (
@@ -875,11 +876,11 @@ export function registerSri(window: BrowserWindow): void {
       }
 
       case "send": {
-        return sendPlanEvent(store, google, planId, zone);
+        return sendPlanEvent(store, google, planId, zone, asked);
       }
 
       case "send-series": {
-        return sendSeriesEvent(store, google, planId, zone);
+        return sendSeriesEvent(store, google, planId, zone, asked);
       }
 
       case "cancel-series": {

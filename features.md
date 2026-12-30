@@ -968,7 +968,12 @@ meets. None of them has a switch.
   nothing, and cancelling it or deleting its meeting does the same. Only
   an event the app made is cancelled from here, and the button says
   first which event goes and how many guests Google tells; such an event
-  can be unlinked too, which leaves it in the calendar.
+  can be unlinked too, which leaves it in the calendar. A linked event
+  of the person's own is brought up to date from here ("Update the
+  invitation", "Update the whole series") only once the button said
+  which event is rewritten, how many, and how many guests Google emails;
+  unasked, an agent's request among them, the main process sends Google
+  nothing for it.
 - **Where:** Desktop app, SRI side: a page of its own for each meeting, and
   lists on the Meetings page, a project's page and a topic's page.
 - **Switch:** None. A meeting is posted, and put in the calendar, only

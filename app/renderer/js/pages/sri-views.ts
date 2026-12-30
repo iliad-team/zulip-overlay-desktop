@@ -29,6 +29,7 @@ import {
   daysBetween,
   eventCancelAsk,
   eventLinked,
+  eventUpdateAsk,
   eventWhen,
   planInvited,
   localZone,
@@ -38,6 +39,7 @@ import {
   planSteps,
   seriesNeighbours,
   seriesOf,
+  seriesToUpdate,
   sprintCharter,
   sriCharterParts,
   sriMemoParts,
@@ -3616,6 +3618,13 @@ function planCalendar(view: View, plan: SriPlan): Html {
   }
 
   const {addresses} = planInvited(view.library, plan);
+  // An event that was only linked to is other people's too: what is
+  // rewritten in it, and how many guests Google emails, is asked first.
+  const updateAsk = eventUpdateAsk(view.library, [plan]);
+  const updateSeriesAsk = eventUpdateAsk(
+    view.library,
+    seriesToUpdate(view.library, plan),
+  );
   const changed =
     event !== null &&
     (event.invited.length !== addresses.length ||
@@ -3713,6 +3722,7 @@ function planCalendar(view: View, plan: SriPlan): Html {
                 class="sri-button"
                 data-act="plan-event"
                 data-id="${plan.id}"
+                ${updateAsk === "" ? none : html`data-confirm="${updateAsk}"`}
                 ${view.planBusy ? html`disabled` : none}
               >
                 ${view.planBusy ? "Asking Google…" : "Update the invitation"}
@@ -3763,6 +3773,11 @@ function planCalendar(view: View, plan: SriPlan): Html {
                         class="sri-button"
                         data-act="plan-event-series"
                         data-id="${plan.id}"
+                        ${
+                          updateSeriesAsk === ""
+                            ? none
+                            : html`data-confirm="${updateSeriesAsk}"`
+                        }
                         ${view.planBusy ? html`disabled` : none}
                       >
                         Update the whole series

@@ -11,7 +11,12 @@ import path from "node:path";
 import process from "node:process";
 import test from "node:test";
 
-import {seriesOf} from "../app/common/sri.ts";
+import {
+  eventUpdateAsk,
+  planName,
+  seriesOf,
+  seriesToUpdate,
+} from "../app/common/sri.ts";
 import {Google, googleEndpoints} from "../app/main/sri-meetings-google.ts";
 import {
   codexModel,
@@ -3513,7 +3518,27 @@ test("an event that was linked to is brought up to date if it is the person's ow
   // The person's own event is brought up to date like one the app made:
   // the same event, no second one, with the meeting's name and people. It
   // stays whose it was in the calendar, and is still not someone else's.
-  await sendPlanEvent(store, google, own, zone);
+  // But only once the person was asked: it was in the calendar before the
+  // app knew of it, and Google emails its guests. What is asked names the
+  // event, says that it is one, and counts the guests but for the person
+  // themselves. Unasked, as an agent's request is, nothing is sent.
+  t.assert.strictEqual(
+    eventUpdateAsk(store.read(), [plan(own)]),
+    "Really rewrite “Probe study: Widths” in Google Calendar? It was there before it was linked here. The title, description, time and guests of this 1 event become this meeting's. Google emails the 1 guest.",
+  );
+  for (const send of [sendPlanEvent, sendSeriesEvent]) {
+    for (const sure of [undefined, false]) {
+      // eslint-disable-next-line no-await-in-loop
+      await t.assert.rejects(
+        send(store, google, own, zone, sure),
+        /was in Google Calendar before it was linked here, so it is not rewritten without asking/v,
+      );
+    }
+  }
+
+  t.assert.deepStrictEqual(askedSince(), []);
+  t.assert.strictEqual(cloud.events.own1.summary, "As it was in the calendar");
+  await sendPlanEvent(store, google, own, zone, true);
   t.assert.deepStrictEqual(askedSince(), [
     ["GET", "own1"],
     ["PATCH", "own1"],
@@ -3738,7 +3763,37 @@ test("a series linked to the person's own repeating event is let go of, one meet
   // Brought up to date from here in between, it is still not the app's
   // to delete.
   ids = linkAll();
-  await sendPlanEvent(store, google, ids[1], zone);
+  // The whole series brought up to date is one change to Google for each
+  // meeting, and Google emails the guests for each: so it is asked first,
+  // by the event's name, the number of events and the number of guests.
+  // Unasked, not one of them is sent.
+  t.assert.strictEqual(
+    eventUpdateAsk(store.read(), seriesToUpdate(store.read(), plan(ids[1]))),
+    `Really rewrite “${planName(store.read(), plan(ids[0]))}” and 2 more of its series in Google Calendar? They were there before they were linked here. The title, description, time and guests of each of the 3 events become its meeting's. Google emails the 1 guest, once for each of the 3.`,
+  );
+  const unasked = cloud.calendar.length;
+  await t.assert.rejects(
+    sendSeriesEvent(store, google, ids[1], zone),
+    /so it is not rewritten without asking/v,
+  );
+  await t.assert.rejects(
+    sendPlanEvent(store, google, ids[1], zone),
+    /so it is not rewritten without asking/v,
+  );
+  t.assert.deepStrictEqual(cloud.calendar.slice(unasked), []);
+  await sendSeriesEvent(store, google, ids[1], zone, true);
+  t.assert.deepStrictEqual(
+    cloud.calendar
+      .slice(unasked)
+      .filter(([how]) => how === "PATCH")
+      .map(([how, which, parameters]) => [how, which, parameters.sendUpdates]),
+    [
+      ["PATCH", "rec7_0", "all"],
+      ["PATCH", "rec7_1", "all"],
+      ["PATCH", "rec7_2", "all"],
+    ],
+  );
+  await sendPlanEvent(store, google, ids[1], zone, true);
   t.assert.deepStrictEqual(
     [plan(ids[1]).event.organiser, plan(ids[1]).event.master],
     ["ada@iliad.test", "rec7"],
@@ -3795,8 +3850,13 @@ test("bringing a linked event of the person's own up to date uninvites nobody wh
   t.assert.deepStrictEqual(plan(own).event.invited, invited);
   // Brought up to date, the event still has everyone it had: Google is
   // not told to take anyone off it, and so tells nobody that they are no
-  // longer invited.
-  await sendPlanEvent(store, google, own, zone);
+  // longer invited. What is asked first counts both guests, the one the
+  // library does not know too.
+  t.assert.match(
+    eventUpdateAsk(store.read(), [plan(own)]),
+    /The title, description, time and guests of this 1 event become this meeting's\. Google emails the 2 guests\.$/v,
+  );
+  await sendPlanEvent(store, google, own, zone, true);
   const [method, event, parameters, body] = cloud.calendar.at(-1);
   t.assert.deepStrictEqual(
     [method, event, parameters.sendUpdates],

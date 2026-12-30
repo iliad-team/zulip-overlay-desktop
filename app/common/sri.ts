@@ -1374,6 +1374,55 @@ export function eventCancelAsk(
   }`;
 }
 
+// The meetings whose events "Update the whole series" would bring up to
+// date one by one: those of the series still to come, when every one of
+// them is in the calendar already. None where the series would be put in
+// the calendar as a new event instead.
+export function seriesToUpdate(library: SriLibrary, plan: SriPlan): SriPlan[] {
+  const all = seriesOf(library, plan).filter((one) => !one.held);
+  return all.every((one) => one.event !== null) ? all : [];
+}
+
+// What is asked before events that were only linked to are rewritten in
+// Google Calendar with what the app has for their meetings: it names the
+// event, says how many events are rewritten, and how many guests Google
+// emails (everyone on the event before or after, but for the person
+// themselves: that Google does not email an organiser about their own
+// change is general knowledge of Google Calendar, not tried). "" where
+// none of these meetings has an event that was linked to: bringing an
+// event the app made up to date is what the button says, and asks nothing.
+export function eventUpdateAsk(library: SriLibrary, plans: SriPlan[]): string {
+  const there = plans.filter((one) => one.event !== null);
+  const first = there.find((one) => eventLinked(one.event));
+  if (!first) {
+    return "";
+  }
+
+  const own = library.people.find((one) => one.id === library.me)?.google ?? "";
+  const guests = new Set(
+    there.flatMap((one) => [
+      ...one.event!.invited,
+      ...planInvited(library, one).addresses,
+    ]),
+  );
+  guests.delete(own);
+  // Their own event is organised by them, under whichever address Google
+  // gave for it.
+  for (const one of there) {
+    if (!one.event!.foreign) {
+      guests.delete(one.event!.organiser);
+    }
+  }
+
+  const told =
+    guests.size === 0
+      ? "Nobody else is invited"
+      : `Google emails the ${guests.size === 1 ? "1 guest" : `${guests.size} guests`}`;
+  return there.length === 1
+    ? `Really rewrite “${planName(library, first)}” in Google Calendar? It was there before it was linked here. The title, description, time and guests of this 1 event become this meeting's. ${told}.`
+    : `Really rewrite “${planName(library, first)}” and ${there.length - 1} more of its series in Google Calendar? They were there before they were linked here. The title, description, time and guests of each of the ${there.length} events become its meeting's. ${told}${guests.size === 0 ? "" : `, once for each of the ${there.length}`}.`;
+}
+
 // Who is invited when a planned meeting is put in the calendar: everyone
 // in it who has a Google account linked. The others in it are `unlinked`.
 export function planInvited(

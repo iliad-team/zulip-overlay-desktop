@@ -119,6 +119,10 @@ export type MainCall = {
       | "cancel-series"
       | "unlink"
       | "unlink-series",
+    // For "send" and "send-series": the person was asked before an event
+    // that was only linked to is rewritten. Without it the main process
+    // refuses to change such an event.
+    sure?: boolean,
   ) => SriLibrary;
   "sri-google-sign-in": (what: "again" | "copy" | "cancel") => boolean;
   "sri-share": (step: ShareStepAsked) => ShareStepDone;

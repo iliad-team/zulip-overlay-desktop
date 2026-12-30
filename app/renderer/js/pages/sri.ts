@@ -886,14 +886,16 @@ export class SriWorkspace {
         void this.deletePlan(id);
       }
     },
+    // These two are pressed by the person, and for an event that was only
+    // linked to the button asked first (`eventUpdateAsk`): so `sure`.
     "plan-event": (id) => {
-      void this.planEvent(id, "send");
+      void this.planEvent(id, "send", true);
     },
     "plan-event-cancel": (id) => {
       void this.planEvent(id, "cancel");
     },
     "plan-event-series": (id) => {
-      void this.planEvent(id, "send-series");
+      void this.planEvent(id, "send-series", true);
     },
     "plan-event-cancel-series": (id) => {
       void this.planEvent(id, "cancel-series");
@@ -5167,6 +5169,10 @@ export class SriWorkspace {
       | "cancel-series"
       | "unlink"
       | "unlink-series",
+    // The person was asked before an event that was only linked to is
+    // rewritten. An agent's request never is, so the main process refuses
+    // it for such an event.
+    sure = false,
   ): Promise<boolean> {
     if (this.planBusy) {
       return false;
@@ -5193,7 +5199,7 @@ export class SriWorkspace {
     this.planBusy = true;
     this.render();
     const done = await this.run(async () => {
-      this.library = await ipcRenderer.invoke("sri-plan-event", id, what);
+      this.library = await ipcRenderer.invoke("sri-plan-event", id, what, sure);
     });
     this.planBusy = false;
     this.changed();

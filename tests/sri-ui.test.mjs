@@ -15,6 +15,7 @@ import {
   addDays,
   emptyLibrary,
   localZone,
+  eventUpdateAsk,
   planName,
   planTemplate,
   seriesOf,
@@ -749,15 +750,15 @@ Object.defineProperties(globalThis, {
         // One meeting's event, or for a meeting of a series the one event
         // that repeats, as the main process sends and cancels them.
         case "sri-plan-event": {
-          const [what] = rest;
+          const [what, sure] = rest;
           const zone = "Europe/Amsterdam";
           switch (what) {
             case "send": {
-              return sendPlanEvent(store, calendar, argument, zone);
+              return sendPlanEvent(store, calendar, argument, zone, sure);
             }
 
             case "send-series": {
-              return sendSeriesEvent(store, calendar, argument, zone);
+              return sendSeriesEvent(store, calendar, argument, zone, sure);
             }
 
             case "cancel-series": {
@@ -8435,6 +8436,21 @@ test("agents: who is signed in as you, what they see, and what the app does for 
     "Approved; the review is recorded as by Ada Park, through their agent Claude Code on a laptop.",
   );
   t.assert.match(answered("r-drive").result, /^Saved to Drive: https:/v);
+  // An event that was only linked to is not the agent's to rewrite: the
+  // person is asked before that, and an agent's request asks nobody. So it
+  // fails in words, and Google is asked nothing.
+  const made = library().plans.find((one) => one.id === plan.id).event;
+  store.setPlanEvent(plan.id, {...made, organiser: "ada@iliad.ac"});
+  const beforeLinked = calendarAsked.length;
+  ask("r-linked", "calendar", {meeting: plan.id, what: "send"});
+  await tick("agents-act", true);
+  t.assert.strictEqual(answered("r-linked").state, "failed");
+  t.assert.match(
+    answered("r-linked").result,
+    /was in Google Calendar before it was linked here, so it is not rewritten without asking/v,
+  );
+  t.assert.strictEqual(calendarAsked.length, beforeLinked);
+  store.setPlanEvent(plan.id, made);
   // The calendar is undone, for the tests after this one.
   ask("r-cancel", "calendar", {meeting: plan.id, what: "cancel"});
   await tick("agents-act", true);
@@ -11983,7 +11999,15 @@ test("a series is put in Google Calendar as one event that repeats, and its meet
     ],
   );
 
-  // This meeting's invitation alone is updated: the same occurrence.
+  // This meeting's invitation alone is updated: the same occurrence. The
+  // app made these events, so neither update asks anything first.
+  t.assert.deepStrictEqual(
+    [
+      button("plan-event").dataset.confirm,
+      button("plan-event-series").dataset.confirm,
+    ],
+    [undefined, undefined],
+  );
   from = calendarAsked.length;
   await click(button("plan-event"));
   t.assert.deepStrictEqual(calendarAsked.slice(from), [
@@ -14506,6 +14530,106 @@ test("an event of the person's own that was linked to is never deleted from the 
   await flush();
   t.assert.deepStrictEqual(calendarAsked.at(-1), ["cancel", "event1"]);
   t.assert.strictEqual(plan(id), undefined);
+});
+
+test("an event of the person's own that was linked to is rewritten in Google Calendar only once the button said which event, how many, and how many guests Google emails", async (t) => {
+  // A repeating event that Ada organises, made in Google Calendar itself,
+  // with two guests; two of its occurrences are linked.
+  const guests = ["ada@iliad.ac", "noor@iliad.ac", "guest@example.org"];
+  const ids = store
+    .act({
+      type: "plan-link",
+      projectId: memoProject().id,
+      title: "Reading group",
+      mine: true,
+      organiser: "ada@iliad.ac",
+      master: "minerec",
+      people: guests,
+      occurrences: [
+        {id: "minerec_1", ...hoursFromNow(100), minutes: 60, url: "", meet: ""},
+        {id: "minerec_2", ...hoursFromNow(268), minutes: 60, url: "", meet: ""},
+      ],
+    })
+    .plans.slice(-2)
+    .map((one) => one.id);
+  const plan = (id) => store.read().plans.find((one) => one.id === id);
+  const button = (act) => $(`.sri-plan-calendar [data-act="${act}"]`);
+  t.after(async () => {
+    for (const id of ids) {
+      store.setPlanEvent(id, null);
+      store.act({type: "delete-plan", id});
+    }
+
+    await lookAgain();
+  });
+  await lookAgain();
+  await openPlan(ids[0]);
+  const name = planName(store.read(), plan(ids[0]));
+  const one = `Really rewrite “${name}” in Google Calendar? It was there before it was linked here. The title, description, time and guests of this 1 event become this meeting's. Google emails the 2 guests.`;
+  const all = `Really rewrite “${name}” and 1 more of its series in Google Calendar? They were there before they were linked here. The title, description, time and guests of each of the 2 events become its meeting's. Google emails the 2 guests, once for each of the 2.`;
+  t.assert.deepStrictEqual(
+    [
+      squashed(button("plan-event")),
+      button("plan-event").dataset.confirm,
+      squashed(button("plan-event-series")),
+      button("plan-event-series").dataset.confirm,
+    ],
+    ["Update the invitation", one, "Update the whole series", all],
+  );
+  t.assert.strictEqual(eventUpdateAsk(store.read(), [plan(ids[0])]), one);
+
+  // The first press of either asks, and sends Google nothing.
+  const asked = calendarAsked.length;
+  await click(button("plan-event"));
+  t.assert.strictEqual(button("plan-event").textContent.trim(), one);
+  button("plan-event").dispatchEvent(new dom.window.Event("blur"));
+  await click(button("plan-event-series"));
+  t.assert.strictEqual(button("plan-event-series").textContent.trim(), all);
+  button("plan-event-series").dispatchEvent(new dom.window.Event("blur"));
+  await flush();
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+
+  // Whatever a page offers, the main process sends nothing for such an
+  // event unless it is told that the person was asked.
+  for (const what of ["send", "send-series"]) {
+    // eslint-disable-next-line no-await-in-loop
+    await t.assert.rejects(
+      globalThis.sriTestInvoke("sri-plan-event", ids[0], what),
+      /so it is not rewritten without asking/v,
+      what,
+    );
+  }
+
+  t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
+
+  // The second press goes ahead: this event alone, then both of the
+  // series; and they stay events that were linked to.
+  await click(button("plan-event"));
+  await click(button("plan-event"));
+  await flush();
+  t.assert.deepStrictEqual(
+    calendarAsked.slice(asked).map(([what, id]) => [what, id]),
+    [["save", "minerec_1"]],
+  );
+  await click(button("plan-event-series"));
+  await click(button("plan-event-series"));
+  await flush();
+  await flush();
+  t.assert.deepStrictEqual(
+    calendarAsked.slice(asked + 1).map(([what, id]) => [what, id]),
+    [
+      ["save", "minerec_1"],
+      ["save", "minerec_2"],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    ids.map((id) => [plan(id).event.organiser, plan(id).event.master]),
+    [
+      ["ada@iliad.ac", "minerec"],
+      ["ada@iliad.ac", "minerec"],
+    ],
+  );
+  t.assert.strictEqual(button("plan-event").dataset.confirm, one);
 });
 
 test("a project that is not deleted, because a meeting of it is in Google Calendar, is not taken off Iliad's server either", async (t) => {
