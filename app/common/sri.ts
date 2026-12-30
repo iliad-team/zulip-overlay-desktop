@@ -2117,7 +2117,7 @@ export const sriActionSchema = z.discriminatedUnion("type", [
         .describe("The agent through which the change was made, if one."),
     })
     .describe(
-      "Records on a project that something the app does outside the library is still owed for a change that was made: a post in Zulip, a reminder, or the calendar event. It posts nothing and makes no event. The record is for the person whose library this is; their app does what is owed when it is next open, and the record goes by itself once the thing is done (the project has its meetings conversation, the topic its thread, the meeting was reminded or announced or has its event) or is no longer wanted. Owed twice, it is kept once, with the newer reason. Refuses what is not due as things stand.",
+      "Records on a project that something the app does outside the library is still owed for a change that was made: a post in Zulip, a reminder, or the calendar event. It posts nothing and makes no event. The record is for the person whose library this is; their app does what is owed when it is next open (a calendar event only where they let the app act for their agents), and the record goes by itself once the thing is done (the project has its meetings conversation, the topic its thread, the meeting was reminded or announced or has its event) or is no longer wanted. Owed twice, it is kept once, with the newer reason. Refuses what is not due as things stand.",
     ),
   z
     .object({

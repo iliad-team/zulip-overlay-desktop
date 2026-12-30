@@ -961,6 +961,15 @@ test("what a change brings with it outside the library is posted by the bot, or 
     {what: "meetings-thread", about: id, done: true, owed: false, reason: ""},
   ]);
   assert.equal(a.service.posts.length, 1);
+  // The agent is told what was posted and where, and its log has it.
+  assert.match(
+    await a.ok("log"),
+    /plan-meeting\n(?:.*\n)*.*Posted in Zulip by the overlay's bot.*the thread for the project's meetings, at https:\/\/chat\.invalid\/#narrow\/channel\/5-probe\/topic\/Meetings\/near\/9000\.\n.*It says:\n.*\*\*The meetings of Probe the basis\*\*/,
+  );
+  assert.match(
+    await a.ok("actions", "plan-meeting"),
+    /After it, as in the app: the thread for the project's meetings is opened in Zulip/,
+  );
   const [post] = a.service.posts;
   assert.equal(post.for, 11);
   assert.equal(post.via, agentName);
@@ -1115,7 +1124,7 @@ test("what a change brings with it outside the library is posted by the bot, or 
   );
   assert.match(
     await a.ok("due"),
-    /the meeting's event in Google Calendar.*owed since.*Make this event/s,
+    /the meeting's event in Google Calendar.*owed since.*Make it in the person's own Google Calendar.*as things stand nobody else makes it/s,
   );
   await a.ok(
     "act",

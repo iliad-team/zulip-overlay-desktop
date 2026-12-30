@@ -47,14 +47,22 @@ export const meetingsTopic = "Meetings";
 // What a change that was just made brings with it: a project's first
 // meeting gives the project its meetings conversation, and a topic that
 // was opened in a project gets a conversation of its own. `library` is the
-// library after the change.
+// library after the change. `effectAfter` says of which actions that is
+// so, for whoever lists the actions.
+export const effectAfter: Partial<Record<SriAction["type"], SriEffect>> = {
+  "plan-meeting": "meetings-thread",
+  "plan-link": "meetings-thread",
+  "plan-sprint": "meetings-thread",
+  ask: "topic-thread",
+};
+
 export function effectsOf(action: SriAction, library: SriLibrary): Effect[] {
   if (
     action.type === "plan-meeting" ||
     action.type === "plan-link" ||
     action.type === "plan-sprint"
   ) {
-    return [{what: "meetings-thread", about: action.projectId}];
+    return [{what: effectAfter[action.type]!, about: action.projectId}];
   }
 
   if (action.type === "ask" && action.projectId !== null) {

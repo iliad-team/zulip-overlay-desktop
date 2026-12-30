@@ -6780,7 +6780,7 @@ var sriActionSchema = discriminatedUnion("type", [
 		about: uuid$1().describe("The id of what it is about: the project for `meetings-thread`, the topic (question) for `topic-thread`, the planned meeting for the other three."),
 		reason: string().max(500).default("").describe("What was in the way of doing it now, in words."),
 		via: string().max(80).default("").describe("The agent through which the change was made, if one.")
-	}).describe("Records on a project that something the app does outside the library is still owed for a change that was made: a post in Zulip, a reminder, or the calendar event. It posts nothing and makes no event. The record is for the person whose library this is; their app does what is owed when it is next open, and the record goes by itself once the thing is done (the project has its meetings conversation, the topic its thread, the meeting was reminded or announced or has its event) or is no longer wanted. Owed twice, it is kept once, with the newer reason. Refuses what is not due as things stand."),
+	}).describe("Records on a project that something the app does outside the library is still owed for a change that was made: a post in Zulip, a reminder, or the calendar event. It posts nothing and makes no event. The record is for the person whose library this is; their app does what is owed when it is next open (a calendar event only where they let the app act for their agents), and the record goes by itself once the thing is done (the project has its meetings conversation, the topic its thread, the meeting was reminded or announced or has its event) or is no longer wanted. Owed twice, it is kept once, with the newer reason. Refuses what is not due as things stand."),
 	object({
 		type: literal("owed-drop"),
 		projectId: uuid$1(),
@@ -7393,9 +7393,15 @@ function followCards(library, plan, proposals, newId) {
 }
 // app/common/sri-due.ts
 var meetingsTopic = "Meetings";
+var effectAfter = {
+	"plan-meeting": "meetings-thread",
+	"plan-link": "meetings-thread",
+	"plan-sprint": "meetings-thread",
+	ask: "topic-thread"
+};
 function effectsOf(action, library) {
 	if (action.type === "plan-meeting" || action.type === "plan-link" || action.type === "plan-sprint") return [{
-		what: "meetings-thread",
+		what: effectAfter[action.type],
 		about: action.projectId
 	}];
 	if (action.type === "ask" && action.projectId !== null) {
@@ -10619,7 +10625,10 @@ description, start, end, who is invited) and notes it as owed. If you can
 reach the person's Google Calendar yourself (a connector), make the event
 there and link it with the "sri act plan-attach" line it prints; then it
 is owed no more. If you cannot, leave it: the person's app makes it when
-it is next open, where they let it act for agents.`,
+it is next open, where they let it act for agents (sri whoami says
+whether they do; the tool says so each time). "sri app calendar" asks the
+app for the same outright and is refused where it does not act for agents;
+it is also how an event that exists is cancelled.`,
 	votes: `sri vote topic|message MESSAGE up|down|none
 sri scores [--topics MESSAGE,...] [--messages MESSAGE,...]
 sri top [--kind topic|message] [--stream CHANNEL-NUMBER] [--days N] [--limit N]
@@ -11034,6 +11043,7 @@ async function run(argv, world = {}) {
 			around
 		}].slice(-300);
 		keep("log.json", entries);
+		logged = true;
 		if (removed.length > 0) say(`To put it back: sri restore ${entries.length}`);
 		const noted = kept("noted.json");
 		if (noted) keep("noted.json", merge3(view(before), noted, view(acted)));
@@ -11062,6 +11072,21 @@ async function run(argv, world = {}) {
 		"memo-reminder": "the reminder that the checkpoint's memo is due",
 		"proposals-ready": "the note in the meeting's thread that proposals are ready",
 		calendar: "the meeting's event in Google Calendar"
+	};
+	let logged = false;
+	const noteInLog = (said) => {
+		const entries = log();
+		const last = entries.at(-1);
+		if (logged && last) last.said.push(...said);
+		else entries.push({
+			at: now().toISOString(),
+			type: "due",
+			action: null,
+			said,
+			removed: []
+		});
+		logged = true;
+		keep("log.json", entries.slice(-300));
 	};
 	async function settle(effect) {
 		const library = store.read();
@@ -11105,7 +11130,13 @@ async function run(argv, world = {}) {
 			const done = effectDone(library, effect, post, posted.data.message_id);
 			if (done) store.act(done);
 			const refused = posted.data.refused ?? [];
-			say(`Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}.${refused.length === 0 ? "" : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`}`);
+			const told = [
+				`Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}, ${post.to === "channel" ? `at ${zulipTopicLink(post.channel, post.topic, posted.data.message_id)}` : `as a direct message to ${post.people.filter((one) => (posted.data.sent ?? []).some((sent) => sent.user_id === one.zulipId)).map((one) => one.name).join(", ")}`}.${refused.length === 0 ? "" : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`}`,
+				"  It says:",
+				...post.content.split("\n").map((line) => `    ${line}`)
+			];
+			for (const line of told) say(line);
+			noteInLog(told);
 			outcome.done = true;
 		} else {
 			const why = answer.status === 404 || answer.status === 405 ? object({ detail: literal("Not Found") }).safeParse(answer.body).success || answer.status === 405 ? `the overlay service at ${serviceAddress()} does not post for agents yet` : refusal(answer) : answer.status === 200 ? `nobody could be sent it: ${(posted.data?.refused ?? []).map((one) => one.detail).join("; ")}` : refusal(answer);
@@ -11121,13 +11152,16 @@ async function run(argv, world = {}) {
 			} catch (error) {
 				throw new Fail(`Not posted (${what}): ${why}. And it could not be noted as owed: ${error instanceof Error ? error.message : ""}`);
 			}
-			say(`Not posted: ${what}, because ${why}. It is noted on the project as owed: the person's app does it when it is next open, and sri due tries it again.`);
+			const told = `Not posted: ${what}, because ${why}. It is noted on the project as owed: the person's app does it when it is next open, and sri due tries it again.`;
+			say(told);
+			noteInLog([told]);
 			outcome.owed = true;
 			outcome.reason = why;
 		}
 		await sync(touched(library, store.read()));
 		return outcome;
 	}
+	const appMakes = (library) => place(library)?.act ? "the person's app makes it when it is next open" : "as things stand nobody else makes it: the person's app does not act for agents (\"Let them act through this app\", under Agents), so it stays owed until they switch that on, make and link the event themselves, or you take it off with sri act owed-drop";
 	const eventFor = (library, plan) => {
 		const times = planTimes(plan);
 		if (!times) throw new Fail(`${quote(plan.title)} has no day and time yet: an event needs both.`, "sri act save-plan --id MEETING --date DAY --time HH:MM gives them.");
@@ -11142,13 +11176,13 @@ async function run(argv, world = {}) {
 			attendees: event.attendees,
 			conference: "a Google Meet link, made with the event",
 			then: `sri act plan-attach --id ${short(plan.id)} --mine true --occurrence '${JSON.stringify({
-				id: "THE EVENT'S ID",
+				id: "EVENT_ID",
 				date: plan.date,
 				time: plan.time,
 				zone: plan.zone,
 				minutes: plan.minutes,
-				url: "THE EVENT'S ADDRESS",
-				meet: "ITS MEET LINK"
+				url: "EVENT_ADDRESS",
+				meet: "MEET_LINK"
 			})}'`
 		};
 	};
@@ -11578,6 +11612,11 @@ async function run(argv, world = {}) {
 					throw new Fail(`There is no action ${quote(args[0])}.${near ? ` Did you mean ${near}?` : ""}`, "sri actions lists them.");
 				}
 				for (const line of actionWords(info)) say(line);
+				const follows = effectAfter[info.type];
+				if (follows) {
+					say("");
+					say(`After it, as in the app: ${effectWords[follows]} is opened in Zulip where there is none yet and the project has a channel. With the app closed the overlay's bot posts it, or it is noted as owed (sri help due).`);
+				}
 				const reason = notForAgents[info.type];
 				say("");
 				say(reason === void 0 ? info.type in appDoes ? "Only the person's app can do this: sri act leaves it as a request for the app (sri help app)." : `Run it with: sri act ${info.type}${info.fields.filter((field) => field.required).map((field) => ` --${field.name} ...`).join("")}` : `Not an agent's to run. ${reason}`);
@@ -11917,7 +11956,7 @@ async function run(argv, world = {}) {
 					say("The event to make of it, in the person's own Google Calendar (so that its Meet transcript lands in their Drive):");
 					for (const line of lines(event, namer(indexOf(library)))) say(line);
 					say("");
-					say("Until it is linked it is noted on the project as owed: sri due lists it, and the person's app makes it when it is next open, where they let it act for agents.");
+					say(`Until it is linked it is noted on the project as owed, and sri due lists it. If you cannot make it: ${appMakes(library)}.`);
 					await perform({
 						type: "owe",
 						projectId: plan.projectId,
@@ -12076,9 +12115,9 @@ async function run(argv, world = {}) {
 				if (one.what === "calendar") {
 					const plan = library.plans.find((each) => each.id === one.about);
 					event = eventFor(library, plan);
-					say("  Make this event in the person's own Google Calendar, if you can reach it, and then link it:");
-					for (const line of lines(event, namer(things), false, "    ")) say(line);
-					say("  Otherwise leave it: the person's app makes it when it is next open, where they let it act for agents.");
+					say(`  ${event.summary}, ${event.start} to ${event.end}, for ${event.attendees.join(", ") || "nobody else"}.`);
+					say(`  Make it in the person's own Google Calendar if you can reach it, and link it: sri meeting event ${short(plan.id)} gives the event whole and the line to link it with.`);
+					say(`  Otherwise leave it: ${appMakes(library)}.`);
 				} else if (!opts.list) {
 					outcome = await settle(one);
 					library = store.read();

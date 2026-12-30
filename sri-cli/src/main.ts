@@ -37,6 +37,7 @@ import {
 import {
   type Effect,
   dueNow,
+  effectAfter,
   effectDone,
   effectPost,
   effectProject,
@@ -70,6 +71,7 @@ import {
   toDay,
   upcomingEvents,
   workspaceName,
+  zulipTopicLink,
 } from "../../app/common/sri.ts";
 import {SriShare} from "../../app/main/sri-share.ts";
 import {SriStore} from "../../app/main/sri-store.ts";
@@ -279,7 +281,10 @@ description, start, end, who is invited) and notes it as owed. If you can
 reach the person's Google Calendar yourself (a connector), make the event
 there and link it with the "sri act plan-attach" line it prints; then it
 is owed no more. If you cannot, leave it: the person's app makes it when
-it is next open, where they let it act for agents.`,
+it is next open, where they let it act for agents (sri whoami says
+whether they do; the tool says so each time). "sri app calendar" asks the
+app for the same outright and is refused where it does not act for agents;
+it is also how an event that exists is cancelled.`,
   votes: `sri vote topic|message MESSAGE up|down|none
 sri scores [--topics MESSAGE,...] [--messages MESSAGE,...]
 sri top [--kind topic|message] [--stream CHANNEL-NUMBER] [--days N] [--limit N]
@@ -1029,6 +1034,7 @@ export async function run(
       },
     ].slice(-300);
     keep("log.json", entries);
+    logged = true;
     if (removed.length > 0) {
       say(`To put it back: sri restore ${entries.length}`);
     }
@@ -1070,6 +1076,28 @@ export async function run(
     done: boolean;
     owed: boolean;
     reason: string;
+  };
+
+  // What was posted, or not, is in the log with the change that brought
+  // it; one that sri due made has an entry of its own.
+  let logged = false;
+  const noteInLog = (said: string[]): void => {
+    const entries = log();
+    const last = entries.at(-1);
+    if (logged && last) {
+      last.said.push(...said);
+    } else {
+      entries.push({
+        at: now().toISOString(),
+        type: "due",
+        action: null,
+        said,
+        removed: [],
+      });
+    }
+
+    logged = true;
+    keep("log.json", entries.slice(-300));
   };
 
   // Does one thing a change brings with it outside the library, with the
@@ -1135,13 +1163,33 @@ export async function run(
       }
 
       const refused = posted.data.refused ?? [];
-      say(
-        `Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}.${
+      // Said whole, since the agent has to be able to tell the person
+      // what was posted for them and where.
+      const where =
+        post.to === "channel"
+          ? `at ${zulipTopicLink(post.channel, post.topic, posted.data.message_id)}`
+          : `as a direct message to ${post.people
+              .filter((one) =>
+                (posted.data.sent ?? []).some(
+                  (sent) => sent.user_id === one.zulipId,
+                ),
+              )
+              .map((one) => one.name)
+              .join(", ")}`;
+      const told = [
+        `Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}, ${where}.${
           refused.length === 0
             ? ""
             : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`
         }`,
-      );
+        "  It says:",
+        ...post.content.split("\n").map((line) => `    ${line}`),
+      ];
+      for (const line of told) {
+        say(line);
+      }
+
+      noteInLog(told);
       outcome.done = true;
     } else {
       const why =
@@ -1168,9 +1216,9 @@ export async function run(
         );
       }
 
-      say(
-        `Not posted: ${what}, because ${why}. It is noted on the project as owed: the person's app does it when it is next open, and sri due tries it again.`,
-      );
+      const told = `Not posted: ${what}, because ${why}. It is noted on the project as owed: the person's app does it when it is next open, and sri due tries it again.`;
+      say(told);
+      noteInLog([told]);
       outcome.owed = true;
       outcome.reason = why;
     }
@@ -1178,6 +1226,13 @@ export async function run(
     await sync(touched(library, store.read()));
     return outcome;
   }
+
+  // Who makes an owed calendar event if the agent does not, as things
+  // stand with the person's switches.
+  const appMakes = (library: SriLibrary): string =>
+    place(library)?.act
+      ? "the person's app makes it when it is next open"
+      : 'as things stand nobody else makes it: the person\'s app does not act for agents ("Let them act through this app", under Agents), so it stays owed until they switch that on, make and link the event themselves, or you take it off with sri act owed-drop';
 
   // A planned meeting as the event to make of it in a calendar, with what
   // to run once it is made.
@@ -1202,13 +1257,13 @@ export async function run(
       conference: "a Google Meet link, made with the event",
       then: `sri act plan-attach --id ${short(plan.id)} --mine true --occurrence '${JSON.stringify(
         {
-          id: "THE EVENT'S ID",
+          id: "EVENT_ID",
           date: plan.date,
           time: plan.time,
           zone: plan.zone,
           minutes: plan.minutes,
-          url: "THE EVENT'S ADDRESS",
-          meet: "ITS MEET LINK",
+          url: "EVENT_ADDRESS",
+          meet: "MEET_LINK",
         },
       )}'`,
     };
@@ -2001,6 +2056,14 @@ export async function run(
           say(line);
         }
 
+        const follows = effectAfter[info.type as keyof typeof effectAfter];
+        if (follows) {
+          say("");
+          say(
+            `After it, as in the app: ${effectWords[follows]} is opened in Zulip where there is none yet and the project has a channel. With the app closed the overlay's bot posts it, or it is noted as owed (sri help due).`,
+          );
+        }
+
         const reason = notForAgents[info.type];
         say("");
         say(
@@ -2634,7 +2697,7 @@ export async function run(
 
           say("");
           say(
-            "Until it is linked it is noted on the project as owed: sri due lists it, and the person's app makes it when it is next open, where they let it act for agents.",
+            `Until it is linked it is noted on the project as owed, and sri due lists it. If you cannot make it: ${appMakes(library)}.`,
           );
           await perform({
             type: "owe",
@@ -2918,15 +2981,12 @@ export async function run(
           const plan = library.plans.find((each) => each.id === one.about)!;
           event = eventFor(library, plan);
           say(
-            "  Make this event in the person's own Google Calendar, if you can reach it, and then link it:",
+            `  ${event.summary}, ${event.start} to ${event.end}, for ${event.attendees.join(", ") || "nobody else"}.`,
           );
-          for (const line of lines(event, namer(things), false, "    ")) {
-            say(line);
-          }
-
           say(
-            "  Otherwise leave it: the person's app makes it when it is next open, where they let it act for agents.",
+            `  Make it in the person's own Google Calendar if you can reach it, and link it: sri meeting event ${short(plan.id)} gives the event whole and the line to link it with.`,
           );
+          say(`  Otherwise leave it: ${appMakes(library)}.`);
         } else if (!opts.list) {
           // eslint-disable-next-line no-await-in-loop
           outcome = await settle(one);

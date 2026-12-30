@@ -126,8 +126,17 @@ Rules, all of them:
 `plan-charter`, `answer`): the cards are all you write. A person decides
 each card in the app, and saying yes does what it says.
 
-**6. Do not post in Zulip, and do not write to anyone.** The app of the
-meeting's owner says in the meeting's thread that proposals are ready.
+**6. Do not post in Zulip, and do not write to anyone.** That proposals are
+ready is said in the meeting's thread for the meeting's owner: by their app
+when it is open, and otherwise by the tool.
+
+**7. Last, run `node sri.mjs due`.** It does what is due for the person
+outside their SRI with their app closed: the note in a meeting's thread
+that proposals are ready, and the reminder that a checkpoint's memo is due,
+are posted by the overlay's bot, marked as for the person and through you.
+That is the tool's doing and worded by the app, not a message of yours.
+What it could not do it lists as owed, with why: put that in your report,
+and leave it. A calendar event it lists is not yours to make here.
 
 ## Your report
 
