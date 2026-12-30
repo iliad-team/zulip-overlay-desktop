@@ -1377,8 +1377,13 @@ export function eventCancelAsk(
 // The meetings whose events "Update the whole series" would bring up to
 // date one by one: those of the series still to come, when every one of
 // them is in the calendar already. None where the series would be put in
-// the calendar as a new event instead.
+// the calendar as a new event instead. A meeting of no series is itself
+// what is brought up to date, as `sendSeriesEvent` does.
 export function seriesToUpdate(library: SriLibrary, plan: SriPlan): SriPlan[] {
+  if (plan.series === null) {
+    return [plan];
+  }
+
   const all = seriesOf(library, plan).filter((one) => !one.held);
   return all.every((one) => one.event !== null) ? all : [];
 }

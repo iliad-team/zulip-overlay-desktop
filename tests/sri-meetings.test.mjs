@@ -3538,6 +3538,14 @@ test("an event that was linked to is brought up to date if it is the person's ow
 
   t.assert.deepStrictEqual(askedSince(), []);
   t.assert.strictEqual(cloud.events.own1.summary, "As it was in the calendar");
+  // A meeting of no series is itself what "Update the whole series" would
+  // send, held or not: that is asked about too.
+  t.assert.deepStrictEqual(
+    seriesToUpdate(store.read(), {...plan(own), held: true}).map(
+      (one) => one.id,
+    ),
+    [own],
+  );
   await sendPlanEvent(store, google, own, zone, true);
   t.assert.deepStrictEqual(askedSince(), [
     ["GET", "own1"],
