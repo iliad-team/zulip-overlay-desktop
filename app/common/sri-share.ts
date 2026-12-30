@@ -1258,4 +1258,7 @@ export type ShareStepDone = {
   library: SriLibrary;
   changes: ShareChange[];
   revs: Record<string, number>;
+  // With the revs: how many documents of shared projects this version of
+  // the app could not read (see `applyDocs`).
+  unread?: number;
 };

@@ -1514,12 +1514,25 @@ export class SriWorkspace {
 
     await this.sendFiles();
     await this.answerAgents();
+    // Someone in a project runs a later version of the app and wrote what
+    // this one cannot read: said here, since nothing else shows it.
+    const {unread = 0} = await this.shareStep({step: "revs"});
+    const later =
+      unread === 0
+        ? ""
+        : ` ${plural(unread, "document")} of your shared projects ${
+            unread === 1 ? "was" : "were"
+          } written by a later version of the app. This version cannot read ${
+            unread === 1 ? "it" : "them"
+          }: it shows what it had before and sends no changes to ${
+            unread === 1 ? "it" : "them"
+          }. Update the app.`;
     return problem === ""
       ? `Up to date at ${new Date().toLocaleTimeString(undefined, {
           hour: "2-digit",
           minute: "2-digit",
-        })}.`
-      : `Not up to date: ${problem}.`;
+        })}.${later}`
+      : `Not up to date: ${problem}.${later}`;
   }
 
   // ------------------------------------------------------------- agents

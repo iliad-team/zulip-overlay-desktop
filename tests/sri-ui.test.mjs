@@ -683,7 +683,7 @@ Object.defineProperties(globalThis, {
 
         case "sri-share": {
           const done = {
-            revs: () => ({revs: share.revs()}),
+            revs: () => ({revs: share.revs(), unread: share.unread()}),
             begin: () => share.begin(argument.id),
             end: () => ({library: share.end(argument.id), changes: []}),
             pulled: () => share.pulled(argument.id, argument.answer),
@@ -7288,6 +7288,29 @@ test("a project is saved on Iliad's server by itself, for the people in it, and 
     text(".sri-local"),
     "Kept on this computer; projects also on Iliad's server",
   );
+
+  // Someone in it runs a later version of the app, which keeps a kind of
+  // document this one has no form for. This app leaves it where it is and
+  // says so, with what to do; once nothing is unread, it says so no more.
+  const memo = (body, base) =>
+    service.request(11, "POST", `/projects/${fresh.id}/docs`, {
+      changes: [{kind: "memo", id: "week-1", body, base}],
+    }).body.results[0];
+  t.assert.strictEqual(memo({text: "Of a later version"}, 0).accepted, true);
+  await sync();
+  t.assert.match(
+    text(".sri-share-line"),
+    /Up to date at \d.*\. 1 document of your shared projects was written by a later version of the app\. This version cannot read it: it shows what it had before and sends no changes to it\. Update the app\. Bring up to date $/v,
+  );
+  t.assert.deepStrictEqual(
+    [...service.projects.get(fresh.id).docs]
+      .filter(([key]) => key.startsWith("memo/"))
+      .map(([, doc]) => [doc.version, doc.body]),
+    [[1, {text: "Of a later version"}]],
+  );
+  t.assert.strictEqual(memo(null, 1).accepted, true);
+  await sync();
+  t.assert.doesNotMatch(text(".sri-share-line"), /later version/v);
   await click('.sri-nav-item[data-go="projects"]');
   t.assert.deepStrictEqual(
     marks(),

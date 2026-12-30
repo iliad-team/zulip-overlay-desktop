@@ -103,7 +103,12 @@ export function registerSri(window: BrowserWindow): void {
     const asked = shareStepSchema.parse(step);
     switch (asked.step) {
       case "revs": {
-        return {library: store.read(), changes: [], revs: share.revs()};
+        return {
+          library: store.read(),
+          changes: [],
+          revs: share.revs(),
+          unread: share.unread(),
+        };
       }
 
       case "begin": {
