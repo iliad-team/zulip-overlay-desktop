@@ -982,12 +982,42 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     for deleting a project the request of that name, since the app first
     takes the person out of it on the service). The calendar, a post in
     Zulip, files and held meetings are requests too (`sri app`).
-  - **Not built: what the window does after an action.** The Meetings
-    thread of a project, a topic's own thread, the memo reminder, the
-    note that proposals are ready and the calendar event are done by the
-    window (`apply`, `remindMemos`, `announceDrafts`, `planEvent` in
-    `sri.ts`), so they do not happen for a change an agent makes with
-    the app closed.
+  - **What the app does outside the library** (`app/common/sri-due.ts`).
+    A change can bring a post with it (`effectsOf`: a project's first
+    meeting, its meetings thread; a topic opened in a project, its own
+    thread), and the clock makes two things due for the meetings a person
+    owns (the memo reminder, the note that proposals are ready). When
+    each is due (`effectOpen`, `effectPost`), its words and where they go,
+    and the action that notes it done (`effectDone`) are in that file and
+    nowhere else. The window calls it from `apply`, `makeMeetingsThread`,
+    `topicThread`, `remindMemo` and `announceDrafts` and posts as the
+    person from their Zulip session. The tool calls it after every change
+    (`settle` in `sri-cli/src/main.ts`) and from `sri due`, and asks the
+    service's bot to post (`POST /projects/{id}/posts`, which marks the
+    post as for the person and through the agent; the service's
+    `SPEC.md`).
+  - **Owed.** What could not be done where the change was made is noted
+    on the project (`owed` in `sriProjectSchema`: what, about what, for
+    whom by Zulip number, since when, why, through which agent) with the
+    action `owe`. It travels in the project's document. The store takes a
+    record off by itself once the thing is done or no longer wanted
+    (`tidyOwed`, after every action and in `setPlanEvent`), and
+    `owed-drop` takes one off unasked for. The window does what is owed
+    for its person after each round (`doOwed`, once for each record while
+    the app runs); `sri due` does the same from the tool. **Add a new
+    side effect there**: a value in `sriEffects`, its cases in
+    `sri-due.ts`, and the window's and the tool's doing of it follow.
+  - **The calendar** has no bot: `sri meeting event` hands the agent the
+    event the app would make (`planEventOf`, which
+    `app/main/sri-plan-events.ts` uses too) and notes it as owed; an agent
+    with the person's calendar makes it and links it with `plan-attach`,
+    and otherwise the window makes it (`doEffect`, where
+    `agents.act` is on).
+  - **Who did it.** Where an action takes `by`, the tool writes
+    `throughAgent(name, agent)` and refuses a `by` of the agent's own, so
+    a to-do's history, a decision, an approval and a yes to a proposal
+    made by an agent say so. Votes are the service's (`sri vote`,
+    `scores`, `top`), not actions of the store.
   - **Signing in** is the service's code-by-direct-message, with the
     person sending the code, which for an agent is a sentence of consent
     (the service's `SPEC.md`, "Agents"). The token is kept in

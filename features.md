@@ -144,7 +144,9 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   hidden. Its request for scores goes out together with F5's for inline
   reactions. A topic that is renamed, moved or resolved keeps its votes,
   because they belong to its first message. Turns itself off if the topic
-  header changes.
+  header changes. S13: an agent the person let in may cast, change and
+  withdraw the person's vote with `sri vote`; it is the same one vote, and
+  the service records through which agent it was cast.
 - **Code:** `app/overlay/overlay.js`: `buildVotes`, `castVote`, `markTop`,
   `attachHeader`, `sortControl`, `sortValue`, `loadSortData`, `flush`.
 - **Checked by:** `extension/test-votes.mjs`, what is drawn on a message.
@@ -1403,11 +1405,24 @@ actions` prints that list, each action with its fields and what it is
   their files, held meetings with what was said), and asks the app to do
   what only the app can, which then needs the app open: a meeting into
   Google Calendar, a post in Zulip, deleting a project, adding or
-  removing an artifact's file, the review of a held meeting. **What the
-  app does by itself after a change made in it is not done for a change
-  an agent makes with the app closed:** the project's Meetings thread,
-  a topic's own thread, the memo reminder, the note that proposals are
-  ready.
+  removing an artifact's file, the review of a held meeting.
+  What the app does by itself after a change happens for an agent's
+  change too, with the app closed: the project's Meetings thread and a
+  topic's own thread are posted by the overlay's bot at once, and the memo
+  reminder and the note that proposals are ready when `sri due` is run,
+  each with a first line that says for whom and through which agent. What
+  cannot be posted (the bot is not in a private channel) is noted on the
+  project as owed, with why and since when, said in the tool's answer,
+  and done by the person's app as the person when it is next open; `sri
+due` lists what is owed and tries it again. A meeting's calendar event
+  is handed to the agent as the exact event to make in the person's own
+  calendar (`sri meeting event`) and owed until it is linked or the app
+  makes it.
+  What an agent does is marked as done through it: where the app notes who
+  did something (a to-do's history, a decision, a yes to a proposal) it
+  reads the person's name "through their agent" and the agent's.
+  The agent casts, changes and withdraws the person's own vote on a topic
+  or a message (`sri vote`), and reads scores and the top list.
   `sri changes` tells the agent what the others changed since it last
   asked; `sri log` what it changed itself; `sri restore` puts back what it
   removed. `sri agents` lists the agents signed in as the person and ends
@@ -1438,7 +1453,11 @@ restore`) and the library as it was when it last asked what changed.
   the library. The service records which agent made a document's last
   change (`updated_via`) and when each agent last asked anything. The
   sentence the person sent stays in their Zulip direct messages with the
-  bot. Nothing is sent anywhere else.
+  bot. A post the bot makes for the person is a message in Zulip from the
+  bot; the service keeps that it was made, for whom, through which agent
+  and where, not its text. A vote cast through an agent is the person's
+  one vote with the agent's name beside it, shown to the person alone.
+  Nothing is sent anywhere else.
 - **Meets:** S11: it runs the app's own round with the service
   (`shareRound`), so what it and an app at work in the same project
   change is brought together as between two apps. It is on the agent's
@@ -1450,7 +1469,10 @@ restore`) and the library as it was when it last asked what changed.
   there, and one that is there is not changed or removed by the tool.
   S14: without its switches, what is in no project is out of its reach,
   and nothing is asked of the app. S16, S17: proposals, memos and
-  charters are the app's actions and forms. Every action of
+  charters are the app's actions and forms; the reminder and the
+  announcement are worded and timed by the same code as in the window
+  (`sri-due.ts`), so the two never say different things. F1: an agent's
+  vote is the person's one vote on the service. Every action of
   `sriActionSchema` has to say what it does and be shown to be reached
   by the tool, or the pull-request checks fail. It needs a version of the
   overlay service with projects and agents (its `/health` says so);
@@ -1462,7 +1484,9 @@ restore`) and the library as it was when it last asked what changed.
   `memberOnService`, run by the window too); `app/main/sri-share.ts` (the
   agent's side: `step`, `seen`, `forget`); `app/common/sri-share.ts`
   (`spaceBothWays`, `withUnknown`, `applySpaceDocs` for an agent);
-  `app/common/sri.ts` (each action's description). The service's side
+  `app/common/sri.ts` (each action's description, `owed`, `owe`,
+  `owed-drop`, `throughAgent`); `app/common/sri-due.ts` (what is due
+  outside the library and its words, run by the window too). The service's side
   (the sign-in, the mark, what an agent's token may do) is in the
   service's own repository.
 - **Checked by:** `tests/sri-cli-actions.test.mjs` (every action
@@ -1471,11 +1495,14 @@ restore`) and the library as it was when it last asked what changed.
   `tests/sri-cli.test.mjs` (signing in, reading, an agent and a person's
   own computer changing the same project, what is in no project, requests
   to the app, the follow-up of a meeting, reading writes nothing, an
-  older tool loses nothing), run by the pull-request checks. Tried by
+  older tool loses nothing, a post made by the bot or left owed and done
+  later, the mark of an agent, votes) and `tests/sri-ui.test.mjs` (the
+  window doing what an agent left owed), run by the pull-request checks. Tried by
   hand against the service's test copy with a real sign-in: a project
   made, changed and read with no app open.
 - **Since:** Not released. Needs a version of the overlay service that
-  lets agents sign in.
+  lets agents sign in; the bot's posts and an agent's votes need the
+  version after that (the service's `/health` says `"posts": true`).
 
 ### S14 · Agents: the whole library, and the app acting for them
 

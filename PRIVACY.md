@@ -24,7 +24,9 @@ Only what votes and inline reactions need:
   site and sent with later requests. The token lasts 90 days.
 - **Your votes.** For each vote: your Zulip user id, the id of the topic or message, and whether it
   is up or down. Other users see only the total score. The service has to record who cast each
-  vote to stop double voting, so its administrator is technically able to look.
+  vote to stop double voting, so its administrator is technically able to look. If an agent you
+  let in casts your vote for you (below), it is still your one vote, and the service also
+  records through which agent it was cast, which it shows to you and to nobody else.
 - **Your inline reactions.** Your Zulip user id, the message id, the position of the passage in the
   message, a hash of the passage, and the emoji. Other users of the overlay see your name on an
   inline reaction, as with ordinary Zulip reactions.
@@ -165,8 +167,15 @@ computer. These things reach beyond your computer:
   organization's members; what it
   does with that is up to the agent and whoever runs it. The tool keeps a copy of your
   projects on the machine the agent runs on, to tell what others changed and to undo what it
-  removed. It can do nothing else of yours on
-  the service. Its sign-in ends after 90 days or when you revoke it.
+  removed. The sentence you send says what else it lets the agent do, and an agent you let in
+  under an earlier sentence that did not say these cannot do them: it casts, changes and
+  withdraws your vote on a topic or a message, and so sees how you voted; and where a change
+  it makes to a project comes with a post in Zulip that the app would have made as you (the
+  thread a project's meetings are posted in, a topic's thread, the reminder of a checkpoint's
+  memo, the note that proposals are ready), the overlay's bot posts it instead, with a first
+  line that says it is for you and through which agent. For each such post the service keeps
+  that it was made, for whom, through which agent and where, not its text. Your inline
+  reactions it cannot give. Its sign-in ends after 90 days or when you revoke it.
 - **What is in no project, if you say so.** The Agents page has a box "Everything in my
   Central Command, not only my projects", unticked until you tick it. Ticked, what is in no
   project is kept on the service too, for you and your agents and for nobody else: topics,
