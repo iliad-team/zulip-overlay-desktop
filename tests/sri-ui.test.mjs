@@ -7160,6 +7160,54 @@ test("a project's page says where the project is kept, whichever way that is", (
       ["Only on this computer", "sri-share-mark sri-share-not"],
     ]);
   }
+
+  // What Delete and the cross beside each person ask before they act says
+  // what they then do, which depends on where the project is kept and on
+  // who else is in it: [Delete, the person's own cross, another's cross].
+  const other = library.people.find((one) => one.id !== library.me);
+  const mine = {personId: library.me, role: "owner", as: ""};
+  const theirs = {personId: other.id, role: "member", as: ""};
+  const sure = (changes) => {
+    const page = drawn("project", changes, true);
+    const cross = (id) =>
+      page.querySelector(`[data-act="drop-member"][data-id="${id}"]`)?.dataset
+        .confirm;
+    return [
+      page.querySelector('[data-act="delete-project"]').dataset.confirm,
+      cross(library.me),
+      cross(other.id),
+    ];
+  };
+
+  const channel =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study";
+  // On this computer only, nothing is lost elsewhere: as before.
+  t.assert.deepStrictEqual(
+    sure({...waiting, channel: "", members: [mine, theirs]}),
+    ["Really delete?", undefined, undefined],
+  );
+  // On the service with others in it: the person leaves, the others keep
+  // it; whoever is taken out loses it there.
+  t.assert.deepStrictEqual(
+    sure({...there, channel: "", members: [mine, theirs]}),
+    [
+      "Leave it? The others keep it.",
+      "Leave this project?",
+      "Take out of the project?",
+    ],
+  );
+  // With a Zulip channel, they are taken out of that too.
+  t.assert.deepStrictEqual(sure({...there, channel, members: [mine, theirs]}), [
+    "Leave it? The others keep it.",
+    "Leave this project?",
+    "Take out, and out of its Zulip channel?",
+  ]);
+  // On the service with nobody else in it: it is deleted there.
+  t.assert.deepStrictEqual(sure({...there, channel, members: [mine]}), [
+    "Delete for good, on Iliad's server too?",
+    "Leave? It is then deleted on Iliad's server.",
+    undefined,
+  ]);
 });
 
 // The overlay service, one and the same from here on, with this computer's
@@ -7614,8 +7662,13 @@ test("a project is saved on Iliad's server by itself, for the people in it, and 
     /only an owner of the project says who is in it/v,
   );
 
-  // Deleted here, a shared project is left, not deleted: Noor keeps it.
+  // Deleted here, a shared project is left, not deleted: Noor keeps it,
+  // and the button says so before the second click.
   await click('[data-act="delete-project"]');
+  t.assert.strictEqual(
+    text('[data-act="delete-project"]'),
+    "Leave it? The others keep it.",
+  );
   await click('[data-act="delete-project"]');
   await flush();
   await flush();
@@ -7952,10 +8005,21 @@ test("who is in a project and who is in its Zulip channel are kept the same, bot
   t.assert.strictEqual(text(".sri-status"), "Lena Brandt put in probe study.");
   t.assert.deepStrictEqual(project().channelPeople, [11, 12, 13]);
 
-  // Taken out of the project here, she is taken out of the channel.
-  await compared(async () =>
-    click(`.sri-member [data-act="drop-member"][data-id="${lena.id}"]`),
+  // Taken out of the project here, she is taken out of the channel: asked
+  // once more first, in words that say so. Her own row asks whether she
+  // leaves; nothing is done by the first click.
+  const out = (person) =>
+    $(`.sri-member [data-act="drop-member"][data-id="${person.id}"]`);
+  await click(out(lena));
+  t.assert.deepStrictEqual(
+    [out(lena).textContent, inProject(), changes().length],
+    ["Take out, and out of its Zulip channel?", [11, 12, 13], 1],
   );
+  t.assert.strictEqual(
+    out(named("Ada Park")).dataset.confirm,
+    "Leave this project?",
+  );
+  await compared(async () => click(out(lena)));
   await until(() => project().channelPeople.length === 2);
   t.assert.deepStrictEqual(inProject(), [11, 12]);
   t.assert.deepStrictEqual(changes().at(-1)[1], {
@@ -8083,6 +8147,74 @@ test("who is in a project and who is in its Zulip channel are kept the same, bot
   t.assert.deepStrictEqual(project().channelPeople, [11, 12, 13]);
   t.assert.deepStrictEqual(inProject(), [11, 12, 13]);
 
+  // The project is given another channel, one that only this person is in.
+  // Who was in the project and in the channel it had before says nothing
+  // of this one: it is the first comparison again, so nobody is taken out
+  // of the project for not being in the new channel. They are put in it.
+  const firstChannel = project().channel;
+  const elsewhere = new Set([11]);
+  const zulipBefore = zulipSays;
+  zulipSays = (script) => {
+    const {name, argument} = ran(script);
+    if (name === "zulipChannelMembers" && argument === 78) {
+      return {members: [...elsewhere]};
+    }
+
+    if (name === "zulipChannelPeople" && argument.channel === 78) {
+      for (const one of argument.people) {
+        if (argument.in) {
+          elsewhere.add(one);
+        } else {
+          elsewhere.delete(one);
+        }
+      }
+
+      return {ok: true};
+    }
+
+    return zulipBefore(script);
+  };
+
+  const moved = (channel) => {
+    const now = project();
+    store.act({
+      type: "save-project",
+      id,
+      title: now.title,
+      description: now.description,
+      notes: now.notes,
+      tasks: now.tasks,
+      channel,
+    });
+  };
+
+  moved(
+    "https://alignment-theory.zulipchat.com/#narrow/channel/78-probe-study-two",
+  );
+  t.assert.deepStrictEqual(project().channelPeople, []);
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  await again();
+  t.assert.deepStrictEqual(inProject(), [11, 12, 13]);
+  // (Lena is not asked for again: Zulip refused to put her in a channel
+  // of this project above, which is remembered while the app is open.)
+  t.assert.deepStrictEqual(changes().at(-1)[1], {
+    channel: 78,
+    people: [12],
+    in: true,
+  });
+  t.assert.deepStrictEqual([...elsewhere], [11, 12]);
+  t.assert.deepStrictEqual(project().channelPeople, [11, 12]);
+  // (As it was, for what follows: the first channel again, compared once.)
+  moved(firstChannel);
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  zulipSays = zulipBefore;
+  await again();
+  t.assert.deepStrictEqual(project().channelPeople, [11, 12, 13]);
+  t.assert.deepStrictEqual(inProject(), [11, 12, 13]);
   // Only an owner's computer does any of this: as a member, nothing.
   service.projects.get(id).members.set(11, "member");
   service.projects.get(id).members.set(12, "owner");

@@ -1786,6 +1786,15 @@ function membersSection(view: View, project: SriProject): Html {
                       class="sri-link sri-danger"
                       data-act="drop-member"
                       data-id="${person.id}"
+                      ${
+                        project.shared
+                          ? html`data-confirm="${dropMemberSure(
+                              project,
+                              person.id === me,
+                              members.length,
+                            )}"`
+                          : none
+                      }
                       aria-label="Take ${person.name} out of this project"
                       title="Take out of this project"
                     >
@@ -1877,6 +1886,39 @@ function shareLine(view: View, project: SriProject): Html {
   </p>`;
 }
 
+// What the second click on a project's Delete does, said on the button
+// before it: on Iliad's server the person only takes themselves out, and
+// where they are the last one in it the project is deleted there too,
+// which nobody can take back.
+function deleteProjectSure(view: View, project: SriProject): string {
+  if (!project.shared) {
+    return "Really delete?";
+  }
+
+  return project.members.some((one) => one.personId !== view.library.me)
+    ? "Leave it? The others keep it."
+    : "Delete for good, on Iliad's server too?";
+}
+
+// The same for taking someone out of a project that is on Iliad's server,
+// which was one click: they lose the project there, and within a minute
+// the project's Zulip channel where it has one.
+function dropMemberSure(
+  project: SriProject,
+  self: boolean,
+  members: number,
+): string {
+  if (self) {
+    return members === 1
+      ? "Leave? It is then deleted on Iliad's server."
+      : "Leave this project?";
+  }
+
+  return project.channel === ""
+    ? "Take out of the project?"
+    : "Take out, and out of its Zulip channel?";
+}
+
 function projectPanel(view: View): Html {
   const project = view.library.projects.find(
     (item) => item.id === view.projectId,
@@ -1942,7 +1984,7 @@ function projectPanel(view: View): Html {
           class="sri-button sri-danger"
           data-act="delete-project"
           data-id="${project.id}"
-          data-confirm="Really delete?"
+          data-confirm="${deleteProjectSure(view, project)}"
         >
           Delete
         </button>

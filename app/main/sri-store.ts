@@ -1250,12 +1250,20 @@ export class SriStore {
       }
 
       case "save-project": {
-        Object.assign(find(library.projects, action.id, "Project"), {
+        const project = find(library.projects, action.id, "Project");
+        // Who was in the project and in its channel when the two were last
+        // compared is of the channel it had then. Kept for another channel,
+        // it would have everyone who is not in the new one taken out of
+        // the project (see `syncChannelOf` in the window).
+        const moved =
+          action.channel !== undefined && action.channel !== project.channel;
+        Object.assign(project, {
           title: action.title,
           description: action.description,
           notes: action.notes,
           tasks: action.tasks,
           ...(action.channel !== undefined && {channel: action.channel}),
+          ...(moved && {channelPeople: []}),
         });
         break;
       }

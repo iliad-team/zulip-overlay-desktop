@@ -1092,7 +1092,12 @@ meets. None of them has a switch.
   Only a manager (an owner, to the service) puts people in or takes them
   out;
   anyone takes themselves out, and deleting a shared project here does
-  that, leaving it to the others. A project the person was taken out of,
+  that, leaving it to the others. Before the second click, Delete and the
+  cross beside a person say what they then do: "Leave it? The others keep
+  it." with others in the project, "Delete for good, on Iliad's server
+  too?" for its last person (the service then deletes it), and for the
+  cross that the person leaves, or that someone is taken out of the
+  project and of its Zulip channel. A project the person was taken out of,
   or that is gone from the service, stays on their computer and is not put
   back unasked: its page offers "Save it there again".
 - **Where:** Desktop app, SRI side: a line under a project's name, and in
@@ -1166,7 +1171,9 @@ meets. None of them has a switch.
   channel, someone put in the channel is put in the project, and someone
   taken out of one is taken out of the other. A notice says what was
   done, and what Zulip refused. Nobody is taken out of either the first
-  time the two are compared. More than forty people of a channel who are
+  time the two are compared, and a project that is given another channel
+  is compared with that one as for the first time, on every manager's
+  computer. More than forty people of a channel who are
   not in the project are not put in it unasked; the notice says so.
 - **Where:** Desktop app, SRI side, while it is looked at: once a minute.
 - **Switch:** None. It applies to projects kept on the service (S11) that

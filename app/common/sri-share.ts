@@ -531,7 +531,13 @@ export function applyDocs(
           members: known?.members ?? [],
           shared: true,
           left: false,
-          channelPeople: known?.channelPeople ?? [],
+          // Of the channel the project had when they were noted: another
+          // owner gave it another channel, and the comparison starts again.
+          channelPeople:
+            known &&
+            (body?.channel === undefined || body.channel === known.channel)
+              ? known.channelPeople
+              : [],
           ...(known && {openedAt: known.openedAt}),
         });
         if (body !== undefined && id === projectId && read.success) {

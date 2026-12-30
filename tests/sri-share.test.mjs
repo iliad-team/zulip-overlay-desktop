@@ -2089,6 +2089,49 @@ test("the same link added on two computers at once is one link of the project", 
   }
 });
 
+test("who was in a project's channel is forgotten on every computer when the project is given another channel", async (t) => {
+  const {ada, noor, id, projectOf, everyone, share} = await projectOfThree(t);
+  share();
+  const channel = (number, name) =>
+    `https://alignment-theory.zulipchat.com/#narrow/channel/${number}-${name}`;
+  const save = (one, link) => {
+    const now = projectOf(one);
+    one.store.act({
+      type: "save-project",
+      id,
+      title: now.title,
+      description: now.description,
+      notes: now.notes,
+      tasks: now.tasks,
+      ...(link !== undefined && {channel: link}),
+    });
+  };
+
+  save(ada, channel(77, "probe-study"));
+  everyone();
+  // Both are managers' computers that compared the project with that
+  // channel: each noted who was in both.
+  for (const one of [ada, noor]) {
+    one.store.act({type: "channel-people", id, people: [11, 12, 13]});
+  }
+
+  // Saved with the same channel, or with none said, what was noted stays.
+  save(ada, channel(77, "probe-study"));
+  save(ada);
+  everyone();
+  t.assert.deepStrictEqual(projectOf(ada).channelPeople, [11, 12, 13]);
+  t.assert.deepStrictEqual(projectOf(noor).channelPeople, [11, 12, 13]);
+
+  // Given another channel, it is forgotten here and, once the change has
+  // arrived, there: kept, it would have everyone who is not in the new
+  // channel taken out of the project at the next comparison.
+  save(ada, channel(78, "probe-study-two"));
+  t.assert.deepStrictEqual(projectOf(ada).channelPeople, []);
+  everyone();
+  t.assert.strictEqual(projectOf(noor).channel, channel(78, "probe-study-two"));
+  t.assert.deepStrictEqual(projectOf(noor).channelPeople, []);
+});
+
 test("a project's document written by an app from before, which knows no meetings thread, links or seats, takes none of them away", async (t) => {
   const {service, ada, all, id, projectOf, seats, kept, everyone, share, as} =
     await projectOfThree(t);
