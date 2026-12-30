@@ -2203,6 +2203,63 @@ test("a meeting's document written by an app from before, which knows no reminde
   t.assert.strictEqual(planOf(ada).reminded, reminded);
 });
 
+test("a service put back to how it was before a meeting's people were reminded does not make them be reminded again", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const [project] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const {id} = project;
+  const [, second] = ada.store.act({
+    type: "plan-sprint",
+    projectId: id,
+    title: "Sprint sync",
+    zone: "Europe/Amsterdam",
+    meetings: [
+      {time: "15:30", minutes: 45, date: "2027-01-05", planType: "kickoff"},
+      {time: "15:30", minutes: 45, date: "2027-01-12", planType: "checkpoint"},
+      {time: "15:30", minutes: 45, date: "2027-01-19", planType: "roundoff"},
+    ],
+  }).plans;
+  const checkpoint = second.id;
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  const planOf = ({store}) =>
+    store.read().plans.find((one) => one.id === checkpoint);
+  const kept = () => service.projects.get(id).docs.get(`plan/${checkpoint}`);
+
+  // The service's database is copied here, before anyone was reminded.
+  const kept0 = service.projects.get(id);
+  const backup = {rev: kept0.rev, docs: structuredClone(kept0.docs)};
+  t.assert.strictEqual(kept().body.reminded, "");
+  ada.store.act({type: "plan-reminded", id: checkpoint});
+  const {reminded} = planOf(ada);
+  t.assert.ok(Date.parse(reminded) > 0);
+  sync(service, ada, id);
+  t.assert.strictEqual(kept().body.reminded, reminded);
+
+  // The service is put back to the copy (a deploy rolled back with its
+  // database): its meeting says again that nobody was reminded.
+  kept0.rev = backup.rev;
+  kept0.docs = backup.docs;
+  t.assert.strictEqual(kept().body.reminded, "");
+  // Ada changes the meeting. The service refuses the change, as made from
+  // a version it does not have, and what it has is brought together with
+  // what is here.
+  ada.store.act({type: "plan-decided", id: checkpoint, text: "x", by: "Ada"});
+  sync(service, ada, id);
+  // That the people were reminded is still known here: or Ada's app would
+  // write to every one of them again a minute later. And the service is
+  // told again.
+  t.assert.strictEqual(planOf(ada).reminded, reminded);
+  sync(service, ada, id);
+  t.assert.strictEqual(kept().body.reminded, reminded);
+});
+
 test("what a meeting is to bring and where it is held reach the others, as does a meeting that repeats as the same meeting again", async (t) => {
   const service = new FakeShareService();
   const ada = await computer(t, 11);
