@@ -27,6 +27,12 @@ import {
   sriScheduleSchema,
 } from "./sri.ts";
 
+// How many changed documents go to the service in one request: what it
+// takes at most (`CHANGES_PER_REQUEST` in the service's
+// `overlay_service.py`), beyond which it refuses the whole request. What is
+// left goes in the next one.
+export const shareChangesAtOnce = 500;
+
 export type ShareBody = Record<string, unknown>;
 // What a project is made of to the service: bodies by "kind/id".
 export type ShareDocs = Map<string, ShareBody>;

@@ -79,6 +79,7 @@ import {
   type ShareStepDone,
   shareListSchema,
   mergeText,
+  shareChangesAtOnce,
   sharePulledSchema,
   sharePushedSchema,
 } from "../../../common/sri-share.ts";
@@ -1491,9 +1492,13 @@ export class SriWorkspace {
 
       step = await this.shareStep({step: "pulled", id, answer: answer.data});
       // What the service refuses because someone else was first comes back
-      // brought together, and is sent again: a few rounds settle it.
+      // brought together, and is sent again: a few rounds settle it. No
+      // more goes at once than the service takes in one request; a project
+      // with more to send than that (one made before projects were kept
+      // there, with hundreds of topics) is sent over several rounds, and
+      // what is still left after these at the next bringing up to date.
       for (let round = 0; round < 4 && step.changes.length > 0; round++) {
-        const sent = step.changes;
+        const sent = step.changes.slice(0, shareChangesAtOnce);
         const pushed = await this.service("POST", `/projects/${id}/docs`, {
           changes: sent,
         });

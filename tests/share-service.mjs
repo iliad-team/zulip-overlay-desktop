@@ -111,6 +111,11 @@ export class FakeShareService {
     }
 
     if (parts[2] === "docs" && method === "POST") {
+      // As the service: CHANGES_PER_REQUEST.
+      if (body.changes.length > 500) {
+        return answer(400, {detail: "at most 500 changes per request"});
+      }
+
       const results = body.changes.map((change) => {
         const key = `${change.kind}/${change.id}`;
         const doc = project.docs.get(key);
