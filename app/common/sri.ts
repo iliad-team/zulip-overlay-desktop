@@ -150,6 +150,36 @@ const channelLink = z.union([
   z.url({protocol: /^https$/v}).max(2000),
 ]);
 
+// What the app does besides changing the library, after some changes: a
+// post in Zulip, a reminder, an event in the calendar (sri-due.ts says when
+// each is due and what it says). `about` is the project, topic or meeting
+// it is about.
+export const sriEffects = [
+  "meetings-thread", // The conversation a project's meetings are posted in
+  "topic-thread", // A topic's own conversation
+  "memo-reminder", // The reminder of a checkpoint's memo
+  "proposals-ready", // That proposals are ready, in the meeting's thread
+  "calendar", // The meeting's event in Google Calendar
+] as const;
+export type SriEffect = (typeof sriEffects)[number];
+
+// One of those that could not be done when the change was made, because it
+// was made where nothing can post as the person or reach their calendar (by
+// their agent, with their app closed). It is kept with the project until it
+// is done: by the app of the person it is for when that is next open, or by
+// their agent. `for` is that person's Zulip number; `reason` says what was
+// in the way, and `via` through which agent the change was made.
+const owed = z.object({
+  id: z.uuid(),
+  what: z.enum(sriEffects),
+  about: z.uuid(),
+  for: z.number().int().positive(),
+  since: z.string().max(40),
+  reason: z.string().max(500).default(""),
+  via: z.string().max(80).default(""),
+});
+export type SriOwed = z.infer<typeof owed>;
+
 export const sriProjectSchema = z.object({
   id: z.uuid(),
   title,
@@ -186,6 +216,9 @@ export const sriProjectSchema = z.object({
     )
     .max(200)
     .default([]),
+  // What is still to be done outside the library for a change made in it
+  // (see `owed` above); empty where everything was done.
+  owed: z.array(owed).max(50).default([]),
 });
 
 const questionText = z.string().trim().min(1).max(500);
@@ -2054,6 +2087,49 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     .describe(
       "Marks the notice of an event in the bar across the top of the app as closed. The event itself stays, and saving it again shows the notice again.",
     ),
+  // Something the app does outside the library after a change (a post in
+  // Zulip, a reminder, the calendar event) could not be done where the
+  // change was made: it is noted on the project as owed, for the person
+  // whose library this is.
+  z
+    .object({
+      type: z.literal("owe"),
+      projectId: z.uuid(),
+      what: z
+        .enum(sriEffects)
+        .describe(
+          "Which thing is owed: `meetings-thread` (the conversation in the project's Zulip channel that its meetings are posted in), `topic-thread` (a topic's own conversation there), `memo-reminder` (the reminder to the project's people that a checkpoint's memo is due), `proposals-ready` (the note in a meeting's thread that proposals are there to decide) or `calendar` (the meeting's event in Google Calendar).",
+        ),
+      about: z
+        .uuid()
+        .describe(
+          "The id of what it is about: the project for `meetings-thread`, the topic (question) for `topic-thread`, the planned meeting for the other three.",
+        ),
+      reason: z
+        .string()
+        .max(500)
+        .default("")
+        .describe("What was in the way of doing it now, in words."),
+      via: z
+        .string()
+        .max(80)
+        .default("")
+        .describe("The agent through which the change was made, if one."),
+    })
+    .describe(
+      "Records on a project that something the app does outside the library is still owed for a change that was made: a post in Zulip, a reminder, or the calendar event. It posts nothing and makes no event. The record is for the person whose library this is; their app does what is owed when it is next open, and the record goes by itself once the thing is done (the project has its meetings conversation, the topic its thread, the meeting was reminded or announced or has its event) or is no longer wanted. Owed twice, it is kept once, with the newer reason. Refuses what is not due as things stand.",
+    ),
+  z
+    .object({
+      type: z.literal("owed-drop"),
+      projectId: z.uuid(),
+      owedId: z
+        .uuid()
+        .describe("The id of the record, as the project's `owed` list has it."),
+    })
+    .describe(
+      "Takes a record of something owed off a project without doing it: for a post or an event that is not wanted after all. What was owed is then not done by anyone.",
+    ),
 ]);
 
 // A question in the making, from a Zulip message. It arrives first in the
@@ -2163,6 +2239,13 @@ export function knownPeople(library: SriLibrary): string[] {
       ]),
     ]),
   ].toSorted((a, b) => a.localeCompare(b));
+}
+
+// Who did something, where an agent did it for a person: the person's
+// name, and through which agent. At most as long as a name may be.
+export function throughAgent(name: string, agent: string): string {
+  const through = `, through their agent ${agent === "" ? "(unnamed)" : agent}`;
+  return `${(name === "" ? "The person" : name).slice(0, 120 - through.length)}${through}`;
 }
 
 // The person the library knows under a name, whatever its case.

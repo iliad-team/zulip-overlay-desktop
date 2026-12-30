@@ -32,6 +32,8 @@ import {SriAccounts} from "../app/main/sri-accounts.ts";
 import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 
+import {run as runSri} from "../sri-cli/src/main.ts";
+
 import {FakeShareService} from "./share-service.mjs";
 
 registerHooks({
@@ -17304,6 +17306,109 @@ test("a project's meetings are posted in one conversation of its channel: it is 
   }
 
   await lookAgain();
+});
+
+test("what a person's agent left owed while no app of theirs was open, the app does at its next bringing up to date", async (t) => {
+  const service = serviceSays;
+  serviceSays = asAda;
+  zulipSays = zulipTakesAll;
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "sri-ui-agent-"));
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    overlay.refusePosts = undefined;
+    await fs.rm(home, {recursive: true, force: true});
+  });
+  // The round is asked for from the project's own page.
+  const sync = async () => {
+    await openProject("Coordination study");
+    await click('[data-act="sync-shared"]');
+    await flush();
+    await flush();
+  };
+
+  const project = () => projectNamed("Coordination study");
+  const posts = () => zulipRan("zulipPost").length;
+  // The project is on the service, where Ada's agent works in it with the
+  // tool, signed in as her, from somewhere else.
+  await sync();
+  await until(() => project().shared);
+  const agent = "Claude in a test";
+  await fs.writeFile(
+    path.join(home, "session.json"),
+    JSON.stringify({
+      service: "https://service.invalid",
+      token: "t",
+      user_id: 11,
+      agent,
+    }),
+  );
+  const sri = async (...words) =>
+    runSri(words, {
+      home,
+      environ: {},
+      async sleep() {},
+      async request(method, address, body) {
+        if (address === "/people") {
+          return {
+            status: 200,
+            body: {
+              people: store
+                .read()
+                .people.filter((one) => one.zulipId !== null)
+                .map((one) => ({user_id: one.zulipId, name: one.name})),
+            },
+          };
+        }
+
+        return address === "/auth/me"
+          ? {status: 200, body: {user_id: 11, agent}}
+          : overlay.request(11, method, address, body, agent);
+      },
+    });
+
+  // It opens a topic in the project. The app would give the topic its
+  // thread; the overlay's bot, asked to in its place, is not in the
+  // channel. So the tool says that, and the thread is owed.
+  overlay.refusePosts = "the bot is not in that channel";
+  const before = posts();
+  const asked = await sri(
+    "act",
+    "ask",
+    "--projectId",
+    project().id,
+    "--text",
+    "Left by an agent overnight",
+  );
+  t.assert.strictEqual(asked.code, 0, asked.stderr);
+  t.assert.match(
+    asked.stdout,
+    /Not posted: the topic's own thread, because the bot is not in that channel\. It is noted on the project as owed/v,
+  );
+  t.assert.strictEqual(posts(), before);
+
+  // The app, at its next bringing up to date, has the topic and what is
+  // owed for it, opens the thread as Ada from her own Zulip, and nothing
+  // is owed any more, here or on the service.
+  await sync();
+  await until(() => topicCalled("Left by an agent overnight")?.threads.length);
+  t.assert.deepStrictEqual(postsSince(before), [
+    [
+      96,
+      "Left by an agent overnight",
+      "**Left by an agent overnight**\nA topic of Coordination study, opened in Central Command by Ada Park.",
+    ],
+  ]);
+  t.assert.deepStrictEqual(project().owed, []);
+  await sync();
+  const kept = overlay
+    .request(11, "GET", `/projects/${project().id}`)
+    .body.docs.find((doc) => doc.kind === "project").body;
+  t.assert.deepStrictEqual(kept.owed, []);
+  // And it is not posted a second time by the tool.
+  const due = await sri("due");
+  t.assert.match(due.stdout, /Nothing is due or owed/v);
+  t.assert.strictEqual(posts(), before + 1);
 });
 
 test("a meeting posted twice in a row, while the project's meetings thread is still being made, goes into that thread and into no thread of its own", async (t) => {

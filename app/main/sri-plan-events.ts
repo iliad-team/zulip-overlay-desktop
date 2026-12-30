@@ -12,6 +12,7 @@ import {
   planTimes,
   seriesOf,
 } from "../common/sri.ts";
+import {planEventOf} from "../common/sri-due.ts";
 
 import type {Google} from "./sri-meetings-google.ts";
 import {MeetingError} from "./sri-meetings-text.ts";
@@ -58,13 +59,8 @@ export async function sendPlanEvent(
     id: plan.event?.id ?? null,
     // Its name in a calendar says what it is about and who leads it, and
     // what it shows there begins with the agenda in a few lines.
-    title: planName(library, plan),
-    description: [
-      planAgenda(library, plan),
-      "",
-      planMarkdown(library, plan).replaceAll("**", ""),
-      ...(plan.thread === "" ? [] : ["", `Thread: ${plan.thread}`]),
-    ].join("\n"),
+    title: eventOf(library, plan).title,
+    description: eventOf(library, plan).description,
     start: times.start,
     end: times.end,
     // The zone its time was said in, so that the calendar shows it so.
@@ -88,23 +84,9 @@ export async function sendPlanEvent(
   });
 }
 
-// What a meeting is in the calendar: its name there, what the calendar
-// shows of it, and who is invited.
-function eventOf(
-  library: SriLibrary,
-  plan: SriPlan,
-): {title: string; description: string; attendees: string[]} {
-  return {
-    title: planName(library, plan),
-    description: [
-      planAgenda(library, plan),
-      "",
-      planMarkdown(library, plan).replaceAll("**", ""),
-      ...(plan.thread === "" ? [] : ["", `Thread: ${plan.thread}`]),
-    ].join("\n"),
-    attendees: planInvited(library, plan).addresses,
-  };
-}
+// What a meeting is in the calendar is said where the tool for agents
+// reads it too (`planEventOf`).
+const eventOf = planEventOf;
 
 // What most of a list is: the value that comes up most often.
 function mostly<Value>(values: Value[]): Value {

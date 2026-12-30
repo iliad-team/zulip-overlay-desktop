@@ -74,6 +74,7 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
     channel: project.channel,
     meetings: project.meetings,
     links: project.links,
+    owed: project.owed,
     // What a member is beside manager or member: the scientific lead, an
     // observer. Who is in the project at all is the service's to say.
     seats: project.members.flatMap((member) => {
@@ -558,7 +559,11 @@ export function applyDocs(
           createdAt: new Date().toISOString(),
           // A document written by an app from before these were kept says
           // nothing of them, which is not to say that they are gone.
-          ...(known && {meetings: known.meetings, links: known.links}),
+          ...(known && {
+            meetings: known.meetings,
+            links: known.links,
+            owed: known.owed,
+          }),
           ...body,
           tasks: tasks.map(({owner, ...task}) => ({
             ...task,

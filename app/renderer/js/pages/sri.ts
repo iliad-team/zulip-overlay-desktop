@@ -55,8 +55,6 @@ import {
   sriDestinations,
   sriActionSchema,
   sriVerdicts,
-  planTimes,
-  memoDue,
   seriesOf,
   sriCharterParts,
   zonePlace,
@@ -66,6 +64,7 @@ import {
   sriPlanTypes,
   sriStepStatuses,
   threadLabel,
+  throughAgent,
   workspaceName,
   toDay,
   upcomingEvents,
@@ -79,6 +78,13 @@ import {
   type ShareStepDone,
   mergeText,
 } from "../../../common/sri-share.ts";
+import {
+  type Effect,
+  effectDone,
+  effectPost,
+  effectsOf,
+  owedFor,
+} from "../../../common/sri-due.ts";
 import {
   memberOnService,
   putOnService,
@@ -417,6 +423,8 @@ const noZulipAccount =
 
 export class SriWorkspace {
   private library: SriLibrary = emptyLibrary();
+  // What was owed and has been tried since the app started (see doOwed).
+  private readonly owedTried = new Set<string>();
   private page: Page = "home";
   private projectId: string | undefined;
   private filter: Filter = "all";
@@ -1294,22 +1302,11 @@ export class SriWorkspace {
 
   private async apply(action: SriAction): Promise<void> {
     this.library = await ipcRenderer.invoke("sri-action", action);
-    // A project's first meeting gives it its meetings thread.
-    if (
-      action.type === "plan-meeting" ||
-      action.type === "plan-link" ||
-      action.type === "plan-sprint"
-    ) {
-      void this.meetingsThread(action.projectId);
-    }
-
-    // A topic is a conversation in Zulip: one that was just opened in a
-    // project gets its thread.
-    if (action.type === "ask" && action.projectId !== null) {
-      const made = this.library.questions.at(-1);
-      if (made && made.threads.length === 0) {
-        void this.topicThread(made.id);
-      }
+    // What the change brings with it outside the library (sri-due.ts): a
+    // project's first meeting gives it its meetings thread, and a topic
+    // that was just opened in a project gets its own.
+    for (const effect of effectsOf(action, this.library)) {
+      void this.doEffect(effect);
     }
     // What was changed in a project is sent on a moment later, and a
     // project that was just made is put on the service.
@@ -1470,6 +1467,7 @@ export class SriWorkspace {
 
     await this.sendFiles();
     await this.answerAgents();
+    void this.doOwed();
     return problem === ""
       ? `Up to date at ${new Date().toLocaleTimeString(undefined, {
           hour: "2-digit",
@@ -1801,11 +1799,7 @@ export class SriWorkspace {
               (one) => one.id === this.library.me,
             );
             const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
-            const reviewer =
-              `${me?.name ?? "The person"}, through their agent ${request.by === "" ? "(unnamed)" : request.by}`.slice(
-                0,
-                120,
-              );
+            const reviewer = throughAgent(me?.name ?? "", request.by);
             const after = await ipcRenderer.invoke(
               "sri-meeting-approve",
               meeting,
@@ -5354,46 +5348,21 @@ export class SriWorkspace {
   }
 
   private async remindMemo(id: string, me: string): Promise<void> {
+    // When it is due, who is told and in what words: sri-due.ts.
     const plan = this.library.plans.find((one) => one.id === id);
-    const due = plan && memoDue(plan);
-    const times = plan && planTimes(plan);
-    const now = Date.now();
-    if (
-      !plan ||
-      !due ||
-      !times ||
-      plan.ownerId !== me ||
-      plan.held ||
-      plan.memo !== null ||
-      plan.reminded !== "" ||
-      now < due.getTime() ||
-      now >= times.start.getTime()
-    ) {
+    const post = effectPost(
+      this.library,
+      {what: "memo-reminder", about: id},
+      new Date(),
+    );
+    if (!plan || plan.ownerId !== me || post?.to !== "people") {
       return;
     }
 
     const project = this.library.projects.find(
       (one) => one.id === plan.projectId,
     );
-    const people = (project?.members ?? []).flatMap((member) => {
-      const person = this.library.people.find(
-        (one) => one.id === member.personId,
-      );
-      // An observer follows the project and writes no memo.
-      return person &&
-        person.id !== me &&
-        person.zulipId !== null &&
-        member.as !== "observer"
-        ? [person]
-        : [];
-    });
-    const content = [
-      `The weekly memo for **${project?.title ?? "the project"}** is due: its checkpoint **${plan.title}** is on ${plan.date ?? ""} at ${plan.time ?? ""}${
-        plan.zone === "" ? "" : ` (${zonePlace(plan.zone)} time)`
-      }, and nobody has written the memo yet.`,
-      "It is three to five lines in all: current state, what changed, blockers, next week's to-dos.",
-      `Write it in ${workspaceName}, on that meeting's page (Meetings, then ${plan.title}). This reminder is sent by the app for ${this.myName()}, whose meeting it is.`,
-    ].join("\n");
+    const {people, content} = post;
     let sent = 0;
     const refused: string[] = [];
     for (const person of people) {
@@ -5462,42 +5431,25 @@ export class SriWorkspace {
     this.announcing = true;
     try {
       for (const plan of this.library.plans) {
-        const open = (plan.follow?.cards ?? []).filter(
-          (card) => card.state === "proposed",
+        // When it is due, where it is said and in what words: sri-due.ts.
+        const post = effectPost(
+          this.library,
+          {what: "proposals-ready", about: plan.id},
+          new Date(),
         );
-        const project = this.library.projects.find(
-          (one) => one.id === plan.projectId,
-        );
-        const channel = zulipChannel(project?.channel ?? "");
-        const topic = zulipTopic(plan.thread);
-        if (
-          plan.ownerId !== me ||
-          !plan.follow ||
-          plan.follow.announced ||
-          open.length === 0 ||
-          !channel ||
-          topic === undefined
-        ) {
+        if (plan.ownerId !== me || post?.to !== "channel") {
           continue;
         }
 
-        const counts = (Object.keys(sriFollowKinds) as SriFollowCard["kind"][])
-          .flatMap((kind) => {
-            const many = open.filter((card) => card.kind === kind).length;
-            return many === 0
-              ? []
-              : [`${many} × ${sriFollowKinds[kind].toLowerCase()}`];
-          })
-          .join(", ");
         let said: unknown;
         try {
           // eslint-disable-next-line no-await-in-loop
           said = await this.hooks.inZulip(
-            channel.origin,
+            post.channel.origin,
             zulipScript(zulipPost, {
-              channel: channel.id,
-              topic,
-              content: `**Proposals for what follows from this meeting are ready** in ${workspaceName}, on the meeting's page (Meetings, then ${plan.title}): ${counts}. They were drafted by a model from ${plan.follow.from}; nothing is done until someone says yes to each.`,
+              channel: post.channel.id,
+              topic: post.topic,
+              content: post.content,
             }),
           );
         } catch {
@@ -7243,6 +7195,55 @@ export class SriWorkspace {
     }
   }
 
+  // Does one thing a change brings with it outside the library, as this
+  // person, from their own Zulip.
+  private async doEffect(effect: Effect): Promise<void> {
+    switch (effect.what) {
+      case "meetings-thread": {
+        await this.meetingsThread(effect.about);
+        break;
+      }
+
+      case "topic-thread": {
+        await this.topicThread(effect.about);
+        break;
+      }
+
+      // A meeting's event is made where the person lets the app act for
+      // their agents, as when an agent asks for it outright.
+      case "calendar": {
+        if (this.library.agents.act) {
+          await this.planEvent(effect.about, "send");
+        }
+
+        break;
+      }
+
+      // The reminder of a memo and the note that proposals are ready are
+      // due by the clock: the minute's tick does them (remindMemos,
+      // announceDrafts).
+      case "memo-reminder":
+      case "proposals-ready": {
+        break;
+      }
+    }
+  }
+
+  // What was left owed for this person, by a change their agent made while
+  // no app of theirs was open, is done now that one is: each once for as
+  // long as the app runs, since what stood in the way an hour ago (no
+  // channel, no sign-in to Google) is tried again at the next start and
+  // not every quarter of a minute.
+  private async doOwed(): Promise<void> {
+    for (const owed of owedFor(this.library, new Date())) {
+      if (!this.owedTried.has(owed.id)) {
+        this.owedTried.add(owed.id);
+        // eslint-disable-next-line no-await-in-loop
+        await this.doEffect(owed);
+      }
+    }
+  }
+
   // The conversation of a project's channel that its meetings are posted
   // in, by its name: the one the project names, or, where it names none,
   // one that is made now ("Meetings") and noted on the project. Undefined
@@ -7279,15 +7280,19 @@ export class SriWorkspace {
     project: SriProject,
     channel: NonNullable<ReturnType<typeof zulipChannel>>,
   ): Promise<string | undefined> {
-    const projectId = project.id;
+    const effect = {what: "meetings-thread" as const, about: project.id};
+    const post = effectPost(this.library, effect, new Date());
+    if (post?.to !== "channel") {
+      return undefined;
+    }
+
     try {
-      const topic = "Meetings";
       const said = await this.hooks.inZulip(
         channel.origin,
         zulipScript(zulipPost, {
           channel: channel.id,
-          topic,
-          content: `**The meetings of ${project.title}** are posted in this thread from ${workspaceName}: each as it is planned, and what it came to once it was held.`,
+          topic: post.topic,
+          content: post.content,
         }),
       );
       const posted = zulipPostedSchema.safeParse(said);
@@ -7295,12 +7300,13 @@ export class SriWorkspace {
         return undefined;
       }
 
-      const thread = zulipTopicLink(channel, topic, posted.data.id);
-      await this.enqueue(async () =>
-        this.apply({type: "project-meetings", id: projectId, thread}),
-      ).catch(() => undefined);
+      const done = effectDone(this.library, effect, post, posted.data.id);
+      if (done) {
+        await this.enqueue(async () => this.apply(done)).catch(() => undefined);
+      }
+
       this.redrawWhenIdle();
-      return topic;
+      return post.topic;
     } catch {
       return undefined;
     }
@@ -7330,21 +7336,20 @@ export class SriWorkspace {
       return;
     }
 
-    const topic = question.text.slice(0, 60).trim();
+    const effect = {what: "topic-thread" as const, about: questionId};
+    const post = effectPost(this.library, effect, new Date());
+    if (post?.to !== "channel") {
+      return;
+    }
+
     let said: unknown;
     try {
       said = await this.hooks.inZulip(
         channel.origin,
         zulipScript(zulipPost, {
           channel: channel.id,
-          topic,
-          content: `**${question.text}**\n${
-            question.detail.trim() === ""
-              ? `A topic of ${project.title}, opened in ${workspaceName}${
-                  this.myName() === "" ? "" : ` by ${this.myName()}`
-                }.`
-              : question.detail.trim()
-          }`,
+          topic: post.topic,
+          content: post.content,
         }),
       );
     } catch {
@@ -7367,17 +7372,8 @@ export class SriWorkspace {
       return;
     }
 
-    const now = this.library.questions.find((one) => one.id === questionId);
-    if (now && now.threads.length === 0) {
-      const save: SriAction = {
-        type: "save-question",
-        id: now.id,
-        text: now.text,
-        detail: now.detail,
-        projectId: now.projectId,
-        askedBy: now.askedBy,
-        threads: [zulipTopicLink(channel, topic, posted.data.id)],
-      };
+    const save = effectDone(this.library, effect, post, posted.data.id);
+    if (save) {
       if (say) {
         await this.send(
           save,
