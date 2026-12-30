@@ -75,7 +75,8 @@ meeting of the series).
      ]}
 
 An id (`step`, `question`) is as `context` gives it; its first eight
-characters are enough.
+characters are enough. `node sri.mjs meeting propose --form` prints the
+exact form of a card, as the app's own code has it.
 
 What to propose:
 
@@ -118,10 +119,10 @@ Rules, all of them:
   has cards nobody has decided yet, a person is at work on them: leave the
   meeting, and do not use `--replace`.
 
-**5. Carry nothing out yourself.** No `step add`, `step set`, `step done`,
-`meeting set`, `meeting question`, `meeting add`, `meeting memo`, `meeting
-charter`, `answer add`: the cards are all you write. A person decides each
-card in the app, and saying yes does what it says.
+**5. Carry nothing out yourself.** No `sri act` of any kind (no `add-task`,
+`set-task`, `save-plan`, `plan-item`, `plan-meeting`, `plan-memo`,
+`plan-charter`, `answer`): the cards are all you write. A person decides
+each card in the app, and saying yes does what it says.
 
 **6. Do not post in Zulip, and do not write to anyone.** The app of the
 meeting's owner says in the meeting's thread that proposals are ready.
