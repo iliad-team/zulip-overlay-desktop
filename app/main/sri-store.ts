@@ -1936,6 +1936,7 @@ export class SriStore {
         library.agents = {
           see: action.see,
           act: action.see && action.act,
+          approve: action.see && action.approve,
           space:
             library.agents.space ?? (action.see ? crypto.randomUUID() : null),
           // Seeing switched off, the window has taken them off the service.

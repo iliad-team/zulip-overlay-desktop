@@ -69,7 +69,16 @@ when you asked an agent of yours to sign in. The sign-in lasts 90 days.
   which agent made a change, and where the app notes who did something (a
   to-do's history, who said yes to a proposal, who approved a charter) it
   reads "your name, through their agent ...".
-- What stays yours whatever you tick: those two switches, signing in to
+- **Saying yes is yours** unless you say otherwise: an agent proposes what
+  follows from a meeting, and saying yes to a proposal or approving a
+  sprint's charter is refused to it until you tick **Let them say yes for
+  me** on the Agents page. That is the rule of the tool and of the app, not
+  of the server, which keeps the documents and does not read them: an agent
+  that did not use this tool could write a yes there, and it would be marked
+  with that agent's name.
+- **Nothing an agent does deletes an event from your calendar** unless the
+  app itself made the event and you let the app act for agents.
+- What stays yours whatever you tick: those switches, signing in to
   Google and Zulip, and your inline reactions.
 - You can work in the app while it works: what you both change is brought
   together as it is between two people's apps. It can tell what you changed

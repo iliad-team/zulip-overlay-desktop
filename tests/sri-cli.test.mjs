@@ -1112,6 +1112,27 @@ test("what a change brings with it outside the library is posted by the bot, or 
   assert.match(await a.ok("due"), /Nothing is due or owed/);
   assert.equal(a.service.posts.length, 3);
 
+  // A mention of many in what is posted: the bot makes it silent, and the
+  // tool says so.
+  const loud = await a.ok(
+    "act",
+    "ask",
+    "--projectId",
+    "probe",
+    "--text",
+    "Shall we tell @**all**?",
+    "--detail",
+    "Asking @**all** and the @*core team*, and @**Noor Haddad**.",
+  );
+  assert.match(
+    loud,
+    /The bot notifies nobody in bulk for an agent: @\*\*all\*\*, @\*core team\* were made silent/,
+  );
+  assert.equal(
+    a.service.posts.at(-1).content,
+    "**Shall we tell @_**all**?**\nAsking @_**all** and the @_*core team*, and @**Noor Haddad**.",
+  );
+
   // The calendar: the event to make is handed over and owed until linked.
   const event = await a.json("meeting", "event", "basis sync");
   assert.equal(event.start, "2026-12-31T08:00:00.000Z");
@@ -1178,20 +1199,77 @@ test("what an agent does is marked as done through it, and it casts the person's
   );
   assert.equal(lied.code, 1);
   assert.match(lied.stderr, /"by" is not yours to say/);
-  // An agent may say yes to a proposal, its own too: the record says it did.
+  // Saying yes is the person's own: an agent proposes, and its yes to a
+  // proposal or to a charter is refused, with what the person can do.
   const cards = await a.file({
     from: "the notes",
     cards: [{kind: "decision", text: "Keep the probe."}],
   });
   const put = await a.json("meeting", "propose", made.meeting, cards);
-  await a.ok(
+  const yes = [
     "act",
     "follow-accept",
     "--id",
     made.meeting,
     "--cardId",
     put.cards[0].id,
+  ];
+  await a.ok(
+    "act",
+    "plan-charter",
+    "--id",
+    made.meeting,
+    "--charter",
+    '{"object": "A probe."}',
   );
+  for (const words of [
+    yes,
+    ["act", "plan-charter-approve", "--id", made.meeting],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const refused = await a.sri(...words);
+    assert.equal(refused.code, 1, words.join(" "));
+    assert.match(
+      refused.stderr,
+      /is the person's own yes, and they have not said that an agent may give it/,
+    );
+    assert.match(refused.stderr, /"Let them say yes for me"/);
+  }
+
+  let stands = await a.json("show", made.meeting);
+  assert.equal(stands.follow.cards[0].state, "proposed");
+  assert.equal(stands.charter.approvedBy ?? "", "");
+  assert.match(await a.ok("whoami"), /Saying yes is theirs alone/);
+  // Nor is a proposal put there as said yes to already.
+  const forged = await a.sri(
+    "act",
+    "plan-follow",
+    "--id",
+    made.meeting,
+    "--follow",
+    JSON.stringify({
+      by: "x",
+      from: "y",
+      cards: [
+        {
+          id: put.cards[0].id,
+          kind: "decision",
+          text: "Done.",
+          state: "accepted",
+          decidedBy: "Ada Park",
+        },
+      ],
+    }),
+  );
+  assert.equal(forged.code, 1);
+  assert.match(forged.stderr, /A proposal is put on a meeting as proposed/);
+  // The person says that their agents may: then it does, and the record
+  // says that it was the agent.
+  const mine = await computer(t, a.service);
+  mine.store.act({type: "agents", see: true, act: false, approve: true});
+  await mine.sync();
+  assert.match(await a.ok("whoami"), /You may say yes for them/);
+  await a.ok(...yes);
   const meeting = await a.json("show", made.meeting);
   assert.equal(meeting.follow.by, agentName);
   assert.equal(
@@ -1231,4 +1309,133 @@ test("what an agent does is marked as done through it, and it casts the person's
   assert.equal(a.service.votes.get("topic/4242").size, 1);
   const bad = await a.sri("vote", "topic", "the basis", "up");
   assert.match(bad.stderr, /Say which message/);
+});
+
+test("nothing an agent asks deletes a calendar event the app did not make", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  const mine = await computer(t, a.service);
+  mine.store.act({type: "agents", see: true, act: true});
+  await mine.sync();
+  await a.ok(
+    "act",
+    "save-plan",
+    "--id",
+    made.meeting,
+    "--date",
+    "2027-01-12",
+    "--time",
+    "15:00",
+    "--zone",
+    "Europe/Amsterdam",
+  );
+  // An event the agent linked to is marked as linked to, whoever's it is.
+  await a.ok(
+    "act",
+    "plan-attach",
+    "--id",
+    made.meeting,
+    "--mine",
+    "true",
+    "--occurrence",
+    JSON.stringify({
+      id: "event-1",
+      date: "2027-01-12",
+      time: "15:00",
+      zone: "Europe/Amsterdam",
+      minutes: 60,
+      url: "https://calendar.invalid/e/1",
+      meet: "",
+    }),
+  );
+  const linked = (await a.json("show", made.meeting)).event;
+  assert.equal(linked.organiser, "Ada Park");
+  assert.equal(linked.foreign, false);
+  // With the app closed there is no way to it at all: no action cancels an
+  // event, and a meeting or a project that has one is not deleted.
+  const types = sriActionSchema.options.map(
+    (option) => option.shape.type.value,
+  );
+  assert.deepEqual(
+    types.filter(
+      (type) =>
+        /cancel|event$/.test(type) &&
+        type !== "save-event" &&
+        type !== "delete-event" &&
+        type !== "dismiss-event",
+    ),
+    [],
+  );
+  for (const words of [
+    ["act", "delete-plan", "--id", made.meeting],
+    ["app", "delete-project", "--project", made.id],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const gone = await a.sri(...words);
+    if (words[0] === "act") {
+      assert.equal(gone.code, 1);
+      assert.match(gone.stderr, /Cancel the meeting's calendar event first/);
+    }
+  }
+
+  // Through the app, cancelling deletes the event in the calendar: the
+  // tool does not ask for that of an event the app did not make.
+  const requests = () =>
+    [
+      ...a.service.projects.get(mine.store.read().agents.space).docs.values(),
+    ].filter((doc) => doc.kind === "request" && doc.body.do === "calendar");
+  const refused = await a.sri(
+    "app",
+    "calendar",
+    "--meeting",
+    "basis sync",
+    "--what",
+    "cancel",
+  );
+  assert.equal(refused.code, 1);
+  assert.match(
+    refused.stderr,
+    /is linked to an event that the app did not make.*would delete that event and tell everyone invited/s,
+  );
+  assert.equal(requests().length, 0);
+  // Of one the app itself made, it asks: that is what cancelling it means.
+  const own = (
+    await a.json(
+      "act",
+      "plan-meeting",
+      "--projectId",
+      "probe",
+      "--questionId",
+      "null",
+      "--title",
+      "Made by the app",
+    )
+  ).made.find((one) => one.kind === "meeting").id;
+  await mine.sync();
+  mine.store.setPlanEvent(own, {
+    id: "event-2",
+    url: "https://calendar.invalid/e/2",
+    meet: "",
+    invited: [],
+    sentAt: "2026-12-30T10:00:00.000Z",
+    by: mine.store.read().me,
+    master: "",
+    organiser: "",
+    foreign: false,
+  });
+  await mine.sync();
+  assert.equal(
+    (
+      await a.json(
+        "app",
+        "calendar",
+        "--meeting",
+        "made by the app",
+        "--what",
+        "cancel",
+      )
+    ).state,
+    "asked",
+  );
+  assert.equal(requests().length, 1);
 });

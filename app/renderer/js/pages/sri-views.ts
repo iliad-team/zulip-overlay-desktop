@@ -1083,7 +1083,7 @@ export type AgentsView = {
 };
 
 function agentsPanel(view: View): Html {
-  const {see, act} = view.library.agents;
+  const {see, act, approve} = view.library.agents;
   const {list, problem, log} = view.agents;
   // A project that is not on the service reaches no agent: its own page
   // says why it is not there.
@@ -1189,6 +1189,21 @@ function agentsPanel(view: View): Html {
         or take out a marked passage, approve them, and save them to Drive or
         the collection. An approval is recorded as yours through that agent. The
         app does each while it is open and lists it below.
+      </p>
+      <label class="sri-check">
+        <input
+          type="checkbox"
+          data-change="agents-approve"
+          ${approve ? html`checked` : none}
+          ${see ? none : html`disabled`}
+        />
+        Let them say yes for me
+      </label>
+      <p class="sri-row-meta sri-agents-about">
+        An agent can then say yes to a proposal of what follows from a meeting,
+        which does what the proposal says, and approve a sprint's charter.
+        Unticked, an agent proposes and you decide: its yes is refused. Either
+        way the record says that it was the agent, through which you did it.
       </p>
     </section>
     <section class="sri-section">

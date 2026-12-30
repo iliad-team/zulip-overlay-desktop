@@ -1423,6 +1423,13 @@ due` lists what is owed and tries it again. A meeting's calendar event
   reads the person's name "through their agent" and the agent's.
   The agent casts, changes and withdraws the person's own vote on a topic
   or a message (`sri vote`), and reads scores and the top list.
+  Saying yes to a proposal and approving a charter are refused to an
+  agent unless the person ticked "Let them say yes for me" (S14). The
+  tool asks the app to cancel a meeting's calendar event only where the
+  app itself made the event; one that was linked to is the person's to
+  cancel, and no action of the tool deletes an event. A mention of many
+  (`@**all**`, a group) in what the bot posts for an agent is made silent
+  by the service, and the tool says which.
   `sri changes` tells the agent what the others changed since it last
   asked; `sri log` what it changed itself; `sri restore` puts back what it
   removed. `sri agents` lists the agents signed in as the person and ends
@@ -1524,6 +1531,11 @@ restore`) and the library as it was when it last asked what changed.
   meeting in Google Calendar, update or cancel its invitation, post a
   meeting as a thread in Zulip, delete a project, take a file the agent put on the service into the library as an artifact or as an answer's file, remove an artifact, mark a held meeting as research or private, done or skipped, prepare it again or change its notes, review a research meeting's shared notes (keep or take out a marked passage, approve them, save them to Drive or to the collection), or any other change to the library. An approval is recorded under the person's name "through their agent" and the agent's. The page lists what was
   asked since the app was opened, by which agent, and how it went.
+  **Let them say yes for me**: saying yes to a proposal of what follows
+  from a meeting and approving a sprint's charter are the person's own;
+  an agent's yes is refused, by the tool and by the app when an agent
+  asks it, until this is ticked. Ticked or not, the record says that it
+  was the agent. It waits for the first switch, as the second does.
   Changing these switches is never done for an agent.
 - **Where:** Desktop app, SRI side: the last item of the left column.
 - **Switch:** The two boxes on the page, each off at first; acting needs

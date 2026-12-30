@@ -6249,14 +6249,17 @@ var sriPlanSchema = object({
 var agents = object({
 	see: boolean().default(false),
 	act: boolean().default(false),
+	approve: boolean().default(false),
 	space: uuid$1().nullable().default(null),
 	kept: array(uuid$1()).max(5e3).default([])
 }).default({
 	see: false,
 	act: false,
+	approve: false,
 	space: null,
 	kept: []
 });
+var sriApprovals = ["follow-accept", "plan-charter-approve"];
 var sriLibrarySchema = object({
 	version: literal(1),
 	papers: array(sriPaperSchema),
@@ -6653,8 +6656,9 @@ var sriActionSchema = discriminatedUnion("type", [
 	object({
 		type: literal("agents"),
 		see: boolean().describe("Whether the whole library is kept on the overlay service for the person's agents to read."),
-		act: boolean().describe("Whether the app does for agents what only it can do: the calendar, a post in Zulip, deleting a project. It is kept as false whenever `see` is false.")
-	}).describe("Sets the person's two switches for what their agents may have beyond the projects shared with them: seeing the whole library, and having the app act for them. Both values are written each time. Switching `see` off also empties the list of projects that were on the service for agents alone; the action itself puts nothing on the service and takes nothing off."),
+		act: boolean().describe("Whether the app does for agents what only it can do: the calendar, a post in Zulip, deleting a project. It is kept as false whenever `see` is false."),
+		approve: boolean().default(false).describe("Whether an agent may say the person's own yes: to a proposal of what follows from a meeting (follow-accept) and to a sprint's charter (plan-charter-approve). It is kept as false whenever `see` is false.")
+	}).describe("Sets the person's three switches for what their agents may have beyond the projects shared with them: seeing the whole library, having the app act for them, and saying the person's yes to proposals and charters. All are written each time. Switching `see` off also empties the list of projects that were on the service for agents alone; the action itself puts nothing on the service and takes nothing off."),
 	object({
 		type: literal("agents-keep"),
 		id: uuid$1().describe("The project's id.")
@@ -7016,6 +7020,7 @@ function emptyLibrary() {
 		agents: {
 			see: false,
 			act: false,
+			approve: false,
 			space: null,
 			kept: []
 		}
@@ -8025,13 +8030,14 @@ var parts = (text) => Array.from({ length: Math.ceil(text.length / partLength) }
 var docId = (id) => id.replaceAll(/[^\w.:\-]/gv, "_").slice(0, 60);
 function spaceDocs(library, held, seenAt) {
 	const docs = /* @__PURE__ */ new Map();
-	const { space, see, act } = library.agents;
+	const { space, see, act, approve } = library.agents;
 	if (space === null || !see) return docs;
 	const me = library.people.find((one) => one.id === library.me);
 	docs.set(shareKey("space", space), {
 		of: me?.zulipId ?? null,
 		name: me?.name ?? "",
 		act,
+		approve,
 		seenAt
 	});
 	for (const { id, ...event } of library.events) docs.set(shareKey("event", id), event);
@@ -8489,6 +8495,7 @@ var SriShare = class {
 			draft.agents = {
 				see: false,
 				act: false,
+				approve: false,
 				space: null,
 				kept: []
 			};
@@ -8569,6 +8576,7 @@ var SriShare = class {
 					else draft.agents = {
 						see: true,
 						act: about.body.act === true,
+						approve: about.body.approve === true,
 						space: projectId,
 						kept: []
 					};
@@ -9805,6 +9813,7 @@ var SriStore = class {
 				library.agents = {
 					see: action.see,
 					act: action.see && action.act,
+					approve: action.see && action.approve,
 					space: library.agents.space ?? (action.see ? crypto$1.randomUUID() : null),
 					kept: action.see ? library.agents.kept : []
 				};
@@ -10685,6 +10694,9 @@ app would keep them. Cards nobody has decided yet are in the way: the tool
 refuses unless you say --replace. The meeting is marked as held unless
 --not-held.
 You do not carry out what you propose, and you do not post in Zulip.
+Saying yes to a card (sri act follow-accept) and approving a charter are the
+person's own: the tool refuses them unless the person has let agents say
+yes for them (sri whoami says). No is said with follow-card.
 
 "missing-memos" lists the checkpoints whose memo is due and not written.`,
 	app: `sri app list | show ID
@@ -10699,7 +10711,10 @@ request and their app carries it out when it is open, with the code of the
 button a person would press, and writes back how it went.
   sri app calendar --meeting MEETING --what send|cancel
       a planned meeting into Google Calendar (or its invitation brought up
-      to date), or its event cancelled
+      to date), or its event cancelled. Cancelling deletes the event in the
+      calendar and tells everyone invited, so the tool asks for it only for
+      an event the app itself made: one that was linked to is the person's
+      to cancel. No action of the tool deletes a calendar event.
   sri app post-meeting --meeting MEETING
       the meeting posted as a thread in its project's Zulip channel
   sri app delete-project --project PROJECT
@@ -10898,6 +10913,7 @@ async function run(argv, world = {}) {
 		return space === null || !about ? void 0 : {
 			id: space,
 			act: about.body.act === true,
+			approve: about.body.approve === true,
 			seenAt: typeof about.body.seenAt === "string" ? about.body.seenAt : ""
 		};
 	};
@@ -10954,6 +10970,8 @@ async function run(argv, world = {}) {
 		const things = indexOf(before);
 		const subject = "id" in action && typeof action.id === "string" ? things.get(action.id) : void 0;
 		const about = `${action.type}${subject ? ` of ${naming(subject)}` : ""}`;
+		if (sriApprovals.includes(action.type) && !place(before)?.approve) throw new Fail(`${action.type} is the person's own yes, and they have not said that an agent may give it.`, ["You propose and they decide: tell them what waits for their yes, and where (the meeting's page in the app).", `If they want you to say yes for them, they tick "Let them say yes for me" in the app, under Agents (it takes "Everything in my ${workspaceName}, not only my projects" too). sri whoami says how it stands.`]);
+		if (action.type === "plan-follow" && action.follow?.cards.some((card) => card.state !== "proposed" || card.decidedBy !== "" || card.decidedAt !== "")) throw new Fail("A proposal is put on a meeting as proposed, with nobody's decision on it.", "Yes is said to one with follow-accept, no with follow-card.");
 		const only = appDoes[action.type];
 		if (only) {
 			await askApp(before, only(action), about, wait);
@@ -11124,7 +11142,8 @@ async function run(argv, world = {}) {
 			refused: array(object({
 				user_id: number(),
 				detail: string()
-			})).optional()
+			})).optional(),
+			silenced: array(string()).optional()
 		}).safeParse(answer.body);
 		if (answer.status === 200 && posted.success && (post.to === "channel" ? posted.data.message_id !== void 0 : (posted.data.sent ?? []).length > 0)) {
 			const done = effectDone(library, effect, post, posted.data.message_id);
@@ -11133,7 +11152,8 @@ async function run(argv, world = {}) {
 			const told = [
 				`Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}, ${post.to === "channel" ? `at ${zulipTopicLink(post.channel, post.topic, posted.data.message_id)}` : `as a direct message to ${post.people.filter((one) => (posted.data.sent ?? []).some((sent) => sent.user_id === one.zulipId)).map((one) => one.name).join(", ")}`}.${refused.length === 0 ? "" : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`}`,
 				"  It says:",
-				...post.content.split("\n").map((line) => `    ${line}`)
+				...post.content.split("\n").map((line) => `    ${line}`),
+				...(posted.data.silenced ?? []).length > 0 ? [`  The bot notifies nobody in bulk for an agent: ${posted.data.silenced.join(", ")} ${posted.data.silenced.length === 1 ? "was" : "were"} made silent in it (the words stand, nobody is notified by them).`] : []
 			];
 			for (const line of told) say(line);
 			noteInLog(told);
@@ -11365,6 +11385,7 @@ async function run(argv, world = {}) {
 			say(`${me?.name ?? "Someone"} (Zulip number ${me?.zulipId ?? "unknown"})${session.agent ? `, as their agent ${quote(session.agent)}` : ""}, at ${serviceAddress()}.`);
 			say(`You see their ${plural(library.projects.length, "project")} and can change them with their app closed.`);
 			say(where ? `You also see what is in no project (events, the sprint, topics outside projects, artifacts, meetings that were held). ${where.act ? "Their app acts for you when asked (sri help app)" : "Their app does not act for you: that is \"Let them act through this app\", under Agents in SRI"}. It last brought things up to date around ${where.seenAt.slice(11, 16)} UTC on ${where.seenAt.slice(0, 10)}.` : `What is in no project you do not see, and their app does nothing for you when asked: that takes "Everything in my ${workspaceName}, not only my projects" and "Let them act through this app", under Agents in the app.`);
+			say(where?.approve ? "You may say yes for them: to a proposal after a meeting (follow-accept) and to a sprint's charter (plan-charter-approve). The record says it was you." : `Saying yes is theirs alone: to a proposal after a meeting and to a sprint's charter. You propose, they decide. ("Let them say yes for me", under Agents in the app, would let you.)`);
 			result = {
 				user_id: me?.zulipId ?? null,
 				name: me?.name ?? "",
@@ -11373,6 +11394,7 @@ async function run(argv, world = {}) {
 				projects: library.projects.length,
 				everything: Boolean(where),
 				act: Boolean(where?.act),
+				approve: Boolean(where?.approve),
 				appSeen: where?.seenAt
 			};
 		},
@@ -11665,7 +11687,8 @@ async function run(argv, world = {}) {
 			const me = library.people.find((each) => each.id === library.me);
 			for (const field of info.fields) {
 				if (field.name in action) continue;
-				if (field.name === "by" && me) action.by = throughAgent(me.name, session.agent ?? "");
+				if (field.name === "organiser" && (info.type === "plan-attach" || info.type === "plan-link")) action.organiser = me === void 0 || action.mine !== true ? "someone else" : me.google === "" ? me.name : me.google;
+				else if (field.name === "by" && me) action.by = throughAgent(me.name, session.agent ?? "");
 				else if (field.required && about && field.name in about.raw) action[field.name] = about.raw[field.name];
 				else if (field.required && field.name === "projectId" && about?.in?.kind === "project") action.projectId = about.in.id;
 				else if (field.required && !info.fields.some((one) => one.name === "id")) {
@@ -12043,6 +12066,10 @@ async function run(argv, world = {}) {
 					}
 					args[key] = read;
 				}
+			}
+			if (verb === "calendar" && args.what === "cancel") {
+				const plan = library.plans.find((each) => each.id === args.meeting);
+				if (plan?.event && plan.event.organiser !== "") throw new Fail(`${quote(plan.title)} is linked to an event that the app did not make (it is ${plan.event.organiser}'s in the calendar). Cancelling it through the app would delete that event and tell everyone invited, so the tool does not ask for it.`, "The person cancels or unlinks it themselves, in the app or in Google Calendar.");
 			}
 			await askApp(library, {
 				do: verb,

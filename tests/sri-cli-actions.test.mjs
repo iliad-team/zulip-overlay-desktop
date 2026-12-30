@@ -301,7 +301,7 @@ test("every action of the app is run by the tool, with the app closed", async (t
   const mine = await computer(t, service);
   // The person lets agents see everything and have the app act, and has
   // an artifact; then the app is closed.
-  mine.store.act({type: "agents", see: true, act: true});
+  mine.store.act({type: "agents", see: true, act: true, approve: true});
   const paper = path.join(
     os.tmpdir(),
     `sri-cli-paper-${crypto.randomUUID()}.md`,

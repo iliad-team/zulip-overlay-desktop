@@ -171,9 +171,14 @@ export class FakeShareService {
       }
 
       const number = 9000 + this.posts.length;
+      // A mention of many is made silent, and the answer says which.
+      const many =
+        /@(\*\*(?:all|everyone|channel|stream|topic)\*\*|\*[^*\n]+\*)/g;
+      const silenced = [...new Set(body.content.match(many) ?? [])].toSorted();
+      body = {...body, content: body.content.replaceAll(many, "@_$1")};
       const said =
         body.user_ids === undefined
-          ? {id: body.id, message_id: number}
+          ? {id: body.id, message_id: number, silenced}
           : {
               id: body.id,
               sent: body.user_ids.map((to, at) => ({
@@ -181,6 +186,7 @@ export class FakeShareService {
                 message_id: number + at,
               })),
               refused: [],
+              silenced,
             };
       this.posts.push({
         project: parts[1],

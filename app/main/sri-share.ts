@@ -257,7 +257,13 @@ export class SriShare {
           .filter((one) => one.projectId === null)
           .map((one) => one.id),
       );
-      draft.agents = {see: false, act: false, space: null, kept: []};
+      draft.agents = {
+        see: false,
+        act: false,
+        approve: false,
+        space: null,
+        kept: [],
+      };
       draft.events = [];
       draft.schedule = null;
       draft.papers = [];
@@ -398,6 +404,7 @@ export class SriShare {
             draft.agents = {
               see: true,
               act: about.body.act === true,
+              approve: about.body.approve === true,
               space: projectId,
               kept: [],
             };

@@ -8194,6 +8194,7 @@ test("agents: who is signed in as you, what they see, and what the app does for 
   t.assert.deepStrictEqual(library().agents, {
     see: false,
     act: false,
+    approve: false,
     space: null,
     kept: [],
   });
@@ -17409,6 +17410,171 @@ test("what a person's agent left owed while no app of theirs was open, the app d
   const due = await sri("due");
   t.assert.match(due.stdout, /Nothing is due or owed/v);
   t.assert.strictEqual(posts(), before + 1);
+});
+
+test("an agent says yes for the person only where the person has ticked that it may", async (t) => {
+  const service = serviceSays;
+  serviceSays = asAda;
+  zulipSays = zulipTakesAll;
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "sri-ui-agent-"));
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    await fs.rm(home, {recursive: true, force: true});
+  });
+  const sync = async () => {
+    await openProject("Coordination study");
+    await click('[data-act="sync-shared"]');
+    await flush();
+    await flush();
+  };
+
+  const tick = async (name, on) => {
+    await click('.sri-nav-item[data-go="agents"]');
+    const box = $(`[data-change="${name}"]`);
+    box.checked = on;
+    box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+    await flush();
+    await flush();
+  };
+
+  const agent = "Claude in a test";
+  await fs.writeFile(
+    path.join(home, "session.json"),
+    JSON.stringify({
+      service: "https://service.invalid",
+      token: "t",
+      user_id: 11,
+      agent,
+    }),
+  );
+  const sri = async (...words) =>
+    runSri(words, {
+      home,
+      environ: {},
+      async sleep() {},
+      async request(method, address, body) {
+        if (address === "/people") {
+          return {
+            status: 200,
+            body: {
+              people: store
+                .read()
+                .people.filter((one) => one.zulipId !== null)
+                .map((one) => ({user_id: one.zulipId, name: one.name})),
+            },
+          };
+        }
+
+        return address === "/auth/me"
+          ? {status: 200, body: {user_id: 11, agent}}
+          : overlay.request(11, method, address, body, agent);
+      },
+    });
+
+  // The Agents page has a third box, unticked, which waits for the first
+  // as the second does.
+  await click('.sri-nav-item[data-go="agents"]');
+  const box = () => $('[data-change="agents-approve"]');
+  t.assert.strictEqual(
+    squashed(box().closest("label")),
+    "Let them say yes for me",
+  );
+  t.assert.deepStrictEqual([box().checked, box().disabled], [false, true]);
+  t.assert.strictEqual(store.read().agents.approve, false);
+
+  // Ada's agent plans a meeting and puts a proposal on it. Its yes to the
+  // proposal is refused: saying yes is hers.
+  await sync();
+  const project = projectNamed("Coordination study");
+  const planned = await sri(
+    "act",
+    "plan-meeting",
+    "--projectId",
+    project.id,
+    "--questionId",
+    "null",
+    "--title",
+    "Approval check",
+    "--json",
+  );
+  t.assert.strictEqual(planned.code, 0, planned.stderr);
+  const meeting = JSON.parse(planned.stdout).made.find(
+    (one) => one.kind === "meeting",
+  ).id;
+  const cards = path.join(home, "cards.json");
+  await fs.writeFile(
+    cards,
+    JSON.stringify({
+      from: "the notes",
+      cards: [{kind: "decision", text: "Keep the probe."}],
+    }),
+  );
+  const put = await sri("meeting", "propose", meeting, cards, "--json");
+  t.assert.strictEqual(put.code, 0, put.stderr);
+  const card = JSON.parse(put.stdout).cards[0].id;
+  const yes = ["act", "follow-accept", "--id", meeting, "--cardId", card];
+  const refused = await sri(...yes);
+  t.assert.strictEqual(refused.code, 1);
+  t.assert.match(
+    refused.stderr,
+    /follow-accept is the person's own yes, and they have not said that an agent may give it/v,
+  );
+
+  // She ticks the first box and then the third: the app says what that
+  // lets her agents do, and its next round tells them.
+  await tick("agents-see", true);
+  t.assert.deepStrictEqual([box().checked, box().disabled], [false, false]);
+  await tick("agents-approve", true);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Your agents can now say yes to proposals and approve charters for you.",
+  );
+  t.assert.deepStrictEqual(
+    [store.read().agents.approve, store.read().agents.act],
+    [true, false],
+  );
+  await sync();
+  await flush();
+  const accepted = await sri(...yes);
+  t.assert.strictEqual(accepted.code, 0, accepted.stderr);
+  await sync();
+  await until(
+    () =>
+      store.read().plans.find((one) => one.id === meeting)?.follow?.cards[0]
+        .state === "accepted",
+  );
+  const plan = store.read().plans.find((one) => one.id === meeting);
+  t.assert.strictEqual(
+    plan.follow.cards[0].decidedBy,
+    `Ada Park, through their agent ${agent}`,
+  );
+  t.assert.strictEqual(plan.decisions[0].text, "Keep the probe.");
+
+  // Unticked again, an agent's yes is refused again; and with the first
+  // box unticked nothing of it is left.
+  await tick("agents-approve", false);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Saying yes to proposals and approving charters is yours alone again.",
+  );
+  await sync();
+  await flush();
+  const again = await sri("act", "plan-charter-approve", "--id", meeting);
+  t.assert.strictEqual(again.code, 1);
+  t.assert.match(again.stderr, /is the person's own yes/v);
+  await tick("agents-approve", true);
+  await tick("agents-see", false);
+  t.assert.deepStrictEqual(
+    [store.read().agents.see, store.read().agents.approve],
+    [false, false],
+  );
+  // As it was for the tests after this one: the meeting gone, and the
+  // project without the meetings thread that came with it.
+  store.act({type: "delete-plan", id: meeting});
+  store.act({type: "project-meetings", id: project.id, thread: ""});
+  await lookAgain();
+  await sync();
 });
 
 test("a meeting posted twice in a row, while the project's meetings thread is still being made, goes into that thread and into no thread of its own", async (t) => {

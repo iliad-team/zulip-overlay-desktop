@@ -1018,6 +1018,22 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     a to-do's history, a decision, an approval and a yes to a proposal
     made by an agent say so. Votes are the service's (`sri vote`,
     `scores`, `top`), not actions of the store.
+  - **A yes is the person's.** `sriApprovals` in `app/common/sri.ts`
+    names the actions that are a person's own yes (`follow-accept`,
+    `plan-charter-approve`). `agents.approve`, the third switch of the
+    Agents page, says whether an agent may make them; it travels in the
+    library's place (`spaceDocs`), so it waits for `see`. The tool
+    refuses them without it (`perform`), and so does the window when an
+    agent asks it to act (`carryOut`). The service cannot: it does not
+    read the documents. The tool also refuses a `plan-follow` whose cards
+    are not plainly proposed. **An action that is a yes of the person's
+    goes in that list.**
+  - **The calendar's deletions** are the window's (`planEvent`, which
+    deletes the event in Google Calendar and tells those invited). The
+    tool has no way to them with the app closed, and asks the app to
+    cancel only an event the app made (`event.organiser === ""`); an
+    event an agent links with `plan-attach` or `plan-link` always gets
+    an organiser written, so that it is never taken for one.
   - **Signing in** is the service's code-by-direct-message, with the
     person sending the code, which for an agent is a sentence of consent
     (the service's `SPEC.md`, "Agents"). The token is kept in

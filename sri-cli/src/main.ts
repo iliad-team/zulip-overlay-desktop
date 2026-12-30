@@ -59,6 +59,7 @@ import {
   type SriAction,
   type SriLibrary,
   type SriPlan,
+  sriApprovals,
   emptyLibrary,
   memoDue,
   personNamed,
@@ -341,6 +342,9 @@ app would keep them. Cards nobody has decided yet are in the way: the tool
 refuses unless you say --replace. The meeting is marked as held unless
 --not-held.
 You do not carry out what you propose, and you do not post in Zulip.
+Saying yes to a card (sri act follow-accept) and approving a charter are the
+person's own: the tool refuses them unless the person has let agents say
+yes for them (sri whoami says). No is said with follow-card.
 
 "missing-memos" lists the checkpoints whose memo is due and not written.`,
   app: `sri app list | show ID
@@ -355,7 +359,10 @@ request and their app carries it out when it is open, with the code of the
 button a person would press, and writes back how it went.
   sri app calendar --meeting MEETING --what send|cancel
       a planned meeting into Google Calendar (or its invitation brought up
-      to date), or its event cancelled
+      to date), or its event cancelled. Cancelling deletes the event in the
+      calendar and tells everyone invited, so the tool asks for it only for
+      an event the app itself made: one that was linked to is the person's
+      to cancel. No action of the tool deletes a calendar event.
   sri app post-meeting --meeting MEETING
       the meeting posted as a thread in its project's Zulip channel
   sri app delete-project --project PROJECT
@@ -756,7 +763,9 @@ export async function run(
   // see everything: what the app last said of itself there.
   const place = (
     library: SriLibrary,
-  ): {id: string; act: boolean; seenAt: string} | undefined => {
+  ):
+    | {id: string; act: boolean; approve: boolean; seenAt: string}
+    | undefined => {
     const {space} = library.agents;
     const about =
       space === null ? undefined : share.seen(space).get(`space/${space}`);
@@ -765,6 +774,7 @@ export async function run(
       : {
           id: space,
           act: about.body.act === true,
+          approve: about.body.approve === true,
           seenAt:
             typeof about.body.seenAt === "string" ? about.body.seenAt : "",
         };
@@ -864,6 +874,34 @@ export async function run(
         ? things.get(action.id)
         : undefined;
     const about = `${action.type}${subject ? ` of ${naming(subject)}` : ""}`;
+    if (sriApprovals.includes(action.type) && !place(before)?.approve) {
+      throw new Fail(
+        `${action.type} is the person's own yes, and they have not said that an agent may give it.`,
+        [
+          "You propose and they decide: tell them what waits for their yes, and where (the meeting's page in the app).",
+          `If they want you to say yes for them, they tick "Let them say yes for me" in the app, under Agents (it takes "Everything in my ${workspaceName}, not only my projects" too). sri whoami says how it stands.`,
+        ],
+      );
+    }
+
+    // A proposal is put on a meeting as a proposal. One that is written as
+    // said yes to already would be a yes that did nothing and that nobody
+    // gave.
+    if (
+      action.type === "plan-follow" &&
+      action.follow?.cards.some(
+        (card) =>
+          card.state !== "proposed" ||
+          card.decidedBy !== "" ||
+          card.decidedAt !== "",
+      )
+    ) {
+      throw new Fail(
+        "A proposal is put on a meeting as proposed, with nobody's decision on it.",
+        "Yes is said to one with follow-accept, no with follow-card.",
+      );
+    }
+
     const only = appDoes[action.type];
     if (only) {
       await askApp(before, only(action), about, wait);
@@ -1148,6 +1186,7 @@ export async function run(
         refused: z
           .array(z.object({user_id: z.number(), detail: z.string()}))
           .optional(),
+        silenced: z.array(z.string()).optional(),
       })
       .safeParse(answer.body);
     const went =
@@ -1184,6 +1223,11 @@ export async function run(
         }`,
         "  It says:",
         ...post.content.split("\n").map((line) => `    ${line}`),
+        ...((posted.data.silenced ?? []).length > 0
+          ? [
+              `  The bot notifies nobody in bulk for an agent: ${posted.data.silenced!.join(", ")} ${posted.data.silenced!.length === 1 ? "was" : "were"} made silent in it (the words stand, nobody is notified by them).`,
+            ]
+          : []),
       ];
       for (const line of told) {
         say(line);
@@ -1583,6 +1627,11 @@ export async function run(
           ? `You also see what is in no project (events, the sprint, topics outside projects, artifacts, meetings that were held). ${where.act ? "Their app acts for you when asked (sri help app)" : 'Their app does not act for you: that is "Let them act through this app", under Agents in SRI'}. It last brought things up to date around ${where.seenAt.slice(11, 16)} UTC on ${where.seenAt.slice(0, 10)}.`
           : `What is in no project you do not see, and their app does nothing for you when asked: that takes "Everything in my ${workspaceName}, not only my projects" and "Let them act through this app", under Agents in the app.`,
       );
+      say(
+        where?.approve
+          ? "You may say yes for them: to a proposal after a meeting (follow-accept) and to a sprint's charter (plan-charter-approve). The record says it was you."
+          : `Saying yes is theirs alone: to a proposal after a meeting and to a sprint's charter. You propose, they decide. ("Let them say yes for me", under Agents in the app, would let you.)`,
+      );
       result = {
         user_id: me?.zulipId ?? null,
         name: me?.name ?? "",
@@ -1591,6 +1640,7 @@ export async function run(
         projects: library.projects.length,
         everything: Boolean(where),
         act: Boolean(where?.act),
+        approve: Boolean(where?.approve),
         appSeen: where?.seenAt,
       };
     },
@@ -2161,7 +2211,20 @@ export async function run(
           continue;
         }
 
-        if (field.name === "by" && me) {
+        if (
+          field.name === "organiser" &&
+          (info.type === "plan-attach" || info.type === "plan-link")
+        ) {
+          // Whose the event is in the calendar. Said always, so that an
+          // event that was linked to is never taken for one the app made
+          // (which the app may delete when asked to cancel it).
+          action.organiser =
+            me === undefined || action.mine !== true
+              ? "someone else"
+              : me.google === ""
+                ? me.name
+                : me.google;
+        } else if (field.name === "by" && me) {
           // Whoever makes a change is the person the agent works for, and
           // it is said that it was made through the agent.
           action.by = throughAgent(me.name, session.agent ?? "");
@@ -2850,6 +2913,20 @@ export async function run(
           }
 
           args[key] = read;
+        }
+      }
+
+      if (verb === "calendar" && args.what === "cancel") {
+        const plan = library.plans.find((each) => each.id === args.meeting);
+        if (plan?.event && plan.event.organiser !== "") {
+          // The app cancels by deleting the event in Google Calendar, which
+          // tells everyone invited. For an event it made that is the
+          // meaning of "cancel"; one that was in the calendar already and
+          // only linked to is not an agent's to delete.
+          throw new Fail(
+            `${quote(plan.title)} is linked to an event that the app did not make (it is ${plan.event.organiser}'s in the calendar). Cancelling it through the app would delete that event and tell everyone invited, so the tool does not ask for it.`,
+            "The person cancels or unlinks it themselves, in the app or in Google Calendar.",
+          );
         }
       }
 

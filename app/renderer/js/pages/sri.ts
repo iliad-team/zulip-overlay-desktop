@@ -63,6 +63,7 @@ import {
   sriFollowKinds,
   sriPlanTypes,
   sriStepStatuses,
+  sriApprovals,
   threadLabel,
   throughAgent,
   workspaceName,
@@ -1869,6 +1870,15 @@ export class SriWorkspace {
           return refused("What agents may do is the person's own to say.");
         }
 
+        if (
+          sriApprovals.includes(action.data.type) &&
+          !this.library.agents.approve
+        ) {
+          return refused(
+            'This is the person\'s own yes, and they have not said that an agent may give it. They say so in SRI, under Agents: "Let them say yes for me".',
+          );
+        }
+
         this.notify("");
         return went(await this.send(action.data));
       }
@@ -1928,12 +1938,13 @@ export class SriWorkspace {
   // deletes it there, and so is every project that was kept there for
   // agents alone; what is here stays.
   private async setAgents(
-    which: "agents-see" | "agents-act",
+    which: "agents-see" | "agents-act" | "agents-approve",
     on: boolean,
   ): Promise<void> {
     const before = this.library.agents;
     const see = which === "agents-see" ? on : before.see;
     const act = see && (which === "agents-act" ? on : before.act);
+    const approve = see && (which === "agents-approve" ? on : before.approve);
     const me = this.library.people.find((one) => one.id === this.library.me);
     if (see && (me?.zulipId === null || me === undefined)) {
       this.notify(
@@ -1960,12 +1971,16 @@ export class SriWorkspace {
     }
 
     await this.send(
-      {type: "agents", see, act},
+      {type: "agents", see, act, approve},
       see
         ? before.see
-          ? act
-            ? "Your agents can now act through this app."
-            : "Your agents can no longer act through this app."
+          ? which === "agents-approve"
+            ? approve
+              ? "Your agents can now say yes to proposals and approve charters for you."
+              : "Saying yes to proposals and approving charters is yours alone again."
+            : act
+              ? "Your agents can now act through this app."
+              : "Your agents can no longer act through this app."
           : `Your agents now see everything in your ${workspaceName}.`
         : "Taken off the server again: your agents see only the projects you are in.",
     );
@@ -2333,7 +2348,9 @@ export class SriWorkspace {
 
       const {change, id} = target.dataset;
       if (
-        (change === "agents-see" || change === "agents-act") &&
+        (change === "agents-see" ||
+          change === "agents-act" ||
+          change === "agents-approve") &&
         target instanceof HTMLInputElement
       ) {
         void this.setAgents(change, target.checked);

@@ -884,7 +884,7 @@ export function spaceDocs(
   seenAt: string,
 ): ShareDocs {
   const docs: ShareDocs = new Map();
-  const {space, see, act} = library.agents;
+  const {space, see, act, approve} = library.agents;
   if (space === null || !see) {
     return docs;
   }
@@ -894,6 +894,8 @@ export function spaceDocs(
     of: me?.zulipId ?? null,
     name: me?.name ?? "",
     act,
+    // Whether an agent may say the person's own yes (`sriApprovals`).
+    approve,
     // When this app last brought it up to date, to the quarter of an hour:
     // an agent tells from it whether the app is there to do what it asks.
     seenAt,

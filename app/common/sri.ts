@@ -693,10 +693,23 @@ const agents = z
   .object({
     see: z.boolean().default(false),
     act: z.boolean().default(false),
+    // Whether an agent may say the person's own yes (see `sriApprovals`).
+    approve: z.boolean().default(false),
     space: z.uuid().nullable().default(null),
     kept: z.array(z.uuid()).max(5000).default([]),
   })
-  .default({see: false, act: false, space: null, kept: []});
+  .default({see: false, act: false, approve: false, space: null, kept: []});
+
+// What is a person's own yes: saying yes to a proposal of what follows from
+// a meeting, and approving a sprint's charter. An agent of theirs makes
+// these only where the person has said it may (`agents.approve`, a switch
+// on the Agents page); the tool for agents and the app, asked by an agent,
+// both refuse otherwise. This is the app's rule and the tool's: the overlay
+// service keeps the documents and does not read them.
+export const sriApprovals: ReadonlyArray<SriAction["type"]> = [
+  "follow-accept",
+  "plan-charter-approve",
+];
 
 // Questions, answers and the schedule were added after the first libraries
 // were written, so a file without them is still a valid library. A null
@@ -1807,9 +1820,15 @@ export const sriActionSchema = z.discriminatedUnion("type", [
         .describe(
           "Whether the app does for agents what only it can do: the calendar, a post in Zulip, deleting a project. It is kept as false whenever `see` is false.",
         ),
+      approve: z
+        .boolean()
+        .default(false)
+        .describe(
+          "Whether an agent may say the person's own yes: to a proposal of what follows from a meeting (follow-accept) and to a sprint's charter (plan-charter-approve). It is kept as false whenever `see` is false.",
+        ),
     })
     .describe(
-      "Sets the person's two switches for what their agents may have beyond the projects shared with them: seeing the whole library, and having the app act for them. Both values are written each time. Switching `see` off also empties the list of projects that were on the service for agents alone; the action itself puts nothing on the service and takes nothing off.",
+      "Sets the person's three switches for what their agents may have beyond the projects shared with them: seeing the whole library, having the app act for them, and saying the person's yes to proposals and charters. All are written each time. Switching `see` off also empties the list of projects that were on the service for agents alone; the action itself puts nothing on the service and takes nothing off.",
     ),
   // A project was put on the service for agents alone.
   z
@@ -2725,7 +2744,7 @@ export function emptyLibrary(): SriLibrary {
     plans: [],
     sampled: false,
     sampleRound: 0,
-    agents: {see: false, act: false, space: null, kept: []},
+    agents: {see: false, act: false, approve: false, space: null, kept: []},
   };
 }
 
