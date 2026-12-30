@@ -964,7 +964,7 @@ test("what a change brings with it outside the library is posted by the bot, or 
   // The agent is told what was posted and where, and its log has it.
   assert.match(
     await a.ok("log"),
-    /plan-meeting\n(?:.*\n)*.*Posted in Zulip by the overlay's bot.*the thread for the project's meetings, at https:\/\/chat\.invalid\/#narrow\/channel\/5-probe\/topic\/Meetings\/near\/9000\.\n.*It says:\n.*\*\*The meetings of Probe the basis\*\*/,
+    /plan-meeting\n(?:.*\n)*.*Posted in Zulip by the overlay's bot.*the thread for the project's meetings, at https:\/\/chat\.invalid\/#narrow\/channel\/5-probe\/topic\/Meetings\/near\/9000\.\n.*it says:\n.*\*\*The meetings of Probe the basis\*\*/,
   );
   assert.match(
     await a.ok("actions", "plan-meeting"),
@@ -1127,6 +1127,10 @@ test("what a change brings with it outside the library is posted by the bot, or 
   assert.match(
     loud,
     /The bot notifies nobody in bulk for an agent: @\*\*all\*\*, @\*core team\* were made silent/,
+  );
+  assert.match(
+    loud,
+    /it says:\n {4}\*\*Shall we tell @_\*\*all\*\*\?\*\*\n {4}Asking @_\*\*all\*\* and the @_\*core team\*, and @\*\*Noor Haddad\*\*\./,
   );
   assert.equal(
     a.service.posts.at(-1).content,

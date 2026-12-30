@@ -202,9 +202,19 @@ export function blankOf(form: Form): {value: null | ""} | undefined {
 }
 
 // An action as lines for a reader: what it is for, then each field.
-export function actionWords(info: ActionInfo): string[] {
+// `written` are the fields the tool writes itself, each with why: they are
+// shown as that, not as something to say.
+export function actionWords(
+  info: ActionInfo,
+  written: Record<string, string> = {},
+): string[] {
   const lines = [info.type, `  ${info.description}`];
   for (const field of info.fields) {
+    if (field.name in written) {
+      lines.push(`  ${field.name}: ${written[field.name]}`);
+      continue;
+    }
+
     const fallback =
       field.form.default === undefined
         ? ""

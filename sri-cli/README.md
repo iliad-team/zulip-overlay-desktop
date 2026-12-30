@@ -60,8 +60,9 @@ when you asked an agent of yours to sign in. The sign-in lasts 90 days.
   is next open. Nothing is skipped without a record.
 - **A meeting's calendar event** is made in your own Google Calendar: by
   your agent, if it can reach your calendar, from the exact event the tool
-  hands it; otherwise by your app when it is next open, where you let it act
-  for agents. Until then it is on the project as owed.
+  hands it; otherwise by your app when it is next open, but only where you let it act
+  for agents: with that unticked nobody makes it, and it stays on the
+  project as owed until you tick it or make the event yourself.
 - **Your votes.** The agent can cast, change and withdraw your vote on a
   topic or a message. It is your one vote, and the service records that it
   was cast through the agent. Your inline reactions it cannot give.

@@ -128,6 +128,11 @@ export const notForAgents: Record<string, string> = {
     "It notes when the person last opened a project on their own computer.",
 };
 
+// Fields of an action that the tool writes itself and takes from nobody.
+const writtenByTool: Record<string, string> = {
+  by: "not yours to say. The tool writes the person's name and that the change was made through you.",
+};
+
 // Actions that only the person's app can carry out, because what they
 // change is kept on the person's computer and not on the service: the tool
 // asks the app (`do` and `args` of the request it leaves). Any other action
@@ -261,7 +266,7 @@ you, and the tool says so. Where the bot cannot (it is not in a private
 channel, say), the tool says that too and notes it on the project as owed
 (sri help due). Nothing is skipped without a word.`,
   due: `sri due [--list]
-sri meeting event MEETING
+sri meeting event MEETING [--look]
 
 Some of what the app does is outside the library: it opens the thread a
 project's meetings are posted in, opens a topic's own thread, reminds a
@@ -278,7 +283,8 @@ and the person's app does it when it is next open. --list only lists.
 "sri act owed-drop" takes off something that is not wanted after all.
 The calendar is different: no bot can make an event in the person's own
 calendar. "sri meeting event MEETING" gives the exact event to make (name,
-description, start, end, who is invited) and notes it as owed. If you can
+description, start, end, who is invited) and notes it as owed (--look only
+shows it). If you can
 reach the person's Google Calendar yourself (a connector), make the event
 there and link it with the "sri act plan-attach" line it prints; then it
 is owed no more. If you cannot, leave it: the person's app makes it when
@@ -878,7 +884,7 @@ export async function run(
       throw new Fail(
         `${action.type} is the person's own yes, and they have not said that an agent may give it.`,
         [
-          "You propose and they decide: tell them what waits for their yes, and where (the meeting's page in the app).",
+          "You propose and they decide: if something waits for their yes, tell them what and where (the meeting's page in the app).",
           `If they want you to say yes for them, they tick "Let them say yes for me" in the app, under Agents (it takes "Everything in my ${workspaceName}, not only my projects" too). sri whoami says how it stands.`,
         ],
       );
@@ -1221,8 +1227,15 @@ export async function run(
             ? ""
             : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`
         }`,
-        "  It says:",
-        ...post.content.split("\n").map((line) => `    ${line}`),
+        "  Under the bot's own first line, which says for whom it is and through which agent, it says:",
+        // As it was posted: with what the bot made silent written so.
+        ...(posted.data.silenced ?? [])
+          .reduce(
+            (text, one) => text.replaceAll(one, `@_${one.slice(1)}`),
+            post.content,
+          )
+          .split("\n")
+          .map((line) => `    ${line}`),
         ...((posted.data.silenced ?? []).length > 0
           ? [
               `  The bot notifies nobody in bulk for an agent: ${posted.data.silenced!.join(", ")} ${posted.data.silenced!.length === 1 ? "was" : "were"} made silent in it (the words stand, nobody is notified by them).`,
@@ -1432,7 +1445,7 @@ export async function run(
       } else if (details[about]) {
         say(details[about]);
       } else if (actionNamed(about)) {
-        for (const line of actionWords(actionNamed(about)!)) {
+        for (const line of actionWords(actionNamed(about)!, writtenByTool)) {
           say(line);
         }
       } else {
@@ -1630,7 +1643,7 @@ export async function run(
       say(
         where?.approve
           ? "You may say yes for them: to a proposal after a meeting (follow-accept) and to a sprint's charter (plan-charter-approve). The record says it was you."
-          : `Saying yes is theirs alone: to a proposal after a meeting and to a sprint's charter. You propose, they decide. ("Let them say yes for me", under Agents in the app, would let you.)`,
+          : `Saying yes is theirs alone: to a proposal after a meeting and to a sprint's charter. You propose, they decide. ("Let them say yes for me", under Agents in the app, would let you; it takes "Everything in my ${workspaceName}, not only my projects" too.)`,
       );
       result = {
         user_id: me?.zulipId ?? null,
@@ -2102,7 +2115,7 @@ export async function run(
           );
         }
 
-        for (const line of actionWords(info)) {
+        for (const line of actionWords(info, writtenByTool)) {
           say(line);
         }
 
@@ -2121,7 +2134,9 @@ export async function run(
             ? info.type in appDoes
               ? "Only the person's app can do this: sri act leaves it as a request for the app (sri help app)."
               : `Run it with: sri act ${info.type}${info.fields
-                  .filter((field) => field.required)
+                  .filter(
+                    (field) => field.required && !(field.name in writtenByTool),
+                  )
                   .map((field) => ` --${field.name} ...`)
                   .join("")}`
             : `Not an agent's to run. ${reason}`,
@@ -2737,11 +2752,9 @@ export async function run(
         }
 
         case "event": {
+          const {args, opts} = parse(rest, {look: "flag"});
           const library = await sync();
-          const plan = planOf(
-            library,
-            rest.filter((word) => !word.startsWith("--")).join(" "),
-          );
+          const plan = planOf(library, args.join(" "));
           if (plan.event !== null) {
             say(
               `${quote(plan.title)} has its event in the calendar: ${plan.event.url}`,
@@ -2756,6 +2769,15 @@ export async function run(
           );
           for (const line of lines(event, namer(indexOf(library)))) {
             say(line);
+          }
+
+          if (opts.look) {
+            say("");
+            say(
+              "(Only shown: nothing is noted as owed. Without --look it is.)",
+            );
+            result = event;
+            return;
           }
 
           say("");
@@ -2833,6 +2855,14 @@ export async function run(
     async app(words) {
       const verb = words[0];
       const library = await sync();
+      if ((verb === undefined || verb === "list") && !place(library)?.act) {
+        say(
+          `Nothing waits with the person's app: it takes no requests from you. (That takes "Everything in my ${workspaceName}, not only my projects" and "Let them act through this app", under Agents in the app.)`,
+        );
+        result = {requests: [], takes: false};
+        return;
+      }
+
       const where = needPlace(library, true);
       const requests = [...share.seen(where.id)].flatMap(([key, doc]) => {
         const read = agentRequestSchema.safeParse(doc.body);
@@ -3052,6 +3082,15 @@ export async function run(
               : "due now"
           }`,
         );
+        if (one.owed) {
+          const project = library.projects.find((each) =>
+            each.owed.some((owed) => owed.id === one.owed?.id),
+          );
+          say(
+            `  (If it is not wanted after all: sri act owed-drop --projectId ${short(project?.id ?? "")} --owedId ${short(one.owed.id)})`,
+          );
+        }
+
         let outcome: Outcome | undefined;
         let event;
         if (one.what === "calendar") {
@@ -3117,8 +3156,20 @@ export async function run(
           my_vote_via: z.string().optional(),
         })
         .parse(answer.body);
-      say(
-        `${value === 0 ? "The person's vote is withdrawn" : `The person's vote is ${value === 1 ? "up" : "down"}, cast through you`}. The ${kind}'s score is now ${now.score}.`,
+      const told = `${value === 0 ? "The person's vote is withdrawn" : `The person's vote is ${value === 1 ? "up" : "down"}, cast through you`}. The ${kind}'s score is now ${now.score}.`;
+      say(told);
+      keep(
+        "log.json",
+        [
+          ...log(),
+          {
+            at: new Date().toISOString(),
+            type: "vote",
+            action: {kind, id, value},
+            said: [`${kind} ${id}: ${told}`],
+            removed: [],
+          },
+        ].slice(-300),
       );
       result = {kind, id, ...now};
     },
