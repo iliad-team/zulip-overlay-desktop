@@ -203,6 +203,36 @@ jobs:
           for needed in latest.yml latest-linux.yml mac-update.json; do
             test -e "installers/$needed"
           done
+          # Never an older test build over a newer one. Installed test builds
+          # take only a higher version (mac-updater.ts, and the stock updater
+          # the same), and the version is package.json's with the run's
+          # number after it: so a build of a branch that has not yet got a
+          # release's new version, or an old run started again, would become
+          # what is offered here and no installed copy would take it.
+          if gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx mac-update.json; then
+            gh release download "$tag" --pattern mac-update.json --dir published
+            node -e '
+              const fs = require("node:fs");
+              const version = (file) => JSON.parse(fs.readFileSync(file, "utf8")).version;
+              const parts = (text) => {
+                const match = /^(\d+)\.(\d+)\.(\d+)-test\.(\d+)$/.exec(text);
+                if (match === null) {
+                  throw new Error(`Not the version of a test build: ${text}`);
+                }
+                return match.slice(1).map(Number);
+              };
+              const published = version("published/mac-update.json");
+              const built = version("installers/mac-update.json");
+              const [was, is] = [parts(published), parts(built)];
+              const differs = was.findIndex((part, index) => part !== is[index]);
+              if (differs !== -1 && is[differs] < was[differs]) {
+                throw new Error(
+                  `This build is ${built} and the newest test build is ${published}: no installed test build would take it. Merge the branch overlay into this one if a release has changed the version, and start a new run rather than an old one again.`,
+                );
+              }
+              console.log(`${built} follows ${published}.`);
+            '
+          fi
           cat >notes.md <<NOTES
           Not a release. These are test builds of the app ("Iliad Overlay Test"): they talk to the test copy of the overlay service, install beside a released copy, and update themselves from here to the newest test build, never to a release. The newest is of the branch \`$REF_NAME\` at $SHA.
 
