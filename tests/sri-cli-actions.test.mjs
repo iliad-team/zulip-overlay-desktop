@@ -207,6 +207,17 @@ const steps = [
     }),
     ["kickoff", "meeting"],
   ],
+  // What is still to be done outside the library is noted, and taken off.
+  [
+    "owe",
+    ({project, kickoff}) => ({
+      projectId: project,
+      what: "calendar",
+      about: kickoff,
+      reason: "no calendar here",
+    }),
+  ],
+  ["owed-drop", ({project, owed}) => ({projectId: project, owedId: owed})],
   [
     "plan-attach",
     ({kickoff}) => ({

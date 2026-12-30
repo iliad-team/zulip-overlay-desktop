@@ -28,9 +28,11 @@ Give your agent this:
 > run `node sri.mjs help`, and sign in for me.
 
 It will come back with one sentence and ask you to send it to the bot
-**Overlay** in Zulip as a direct message. The sentence says that you let an
-agent of that name read and change your SRI. Sending it is your consent and
-the proof of who you are, so the agent cannot do it for you. Send it only
+**Overlay** in Zulip as a direct message. The sentence says what you let an
+agent of that name do: read and change your SRI projects as you, cast your
+votes, and have the overlay's bot post in Zulip for you, marked as through
+that agent. Sending it is your consent and the proof of who you are, so the
+agent cannot do it for you. Send it only
 when you asked an agent of yours to sign in. The sign-in lasts 90 days.
 
 - By itself the agent reaches **your projects**: every project you are in
@@ -48,16 +50,27 @@ when you asked an agent of yours to sign in. The sign-in lasts 90 days.
   was recorded on your computer. Tick **Let them act through this app** and
   the agent leaves a request that your app carries out when it is open, and
   lists on that page.
-- **What the app posts by itself** when you press a button there (the
-  project's Meetings thread when its first meeting is planned, a topic's
-  own thread, the reminder for a checkpoint's memo, the note that proposals
-  are ready) is not posted when an agent makes the same change with your app
-  closed. That part is not built yet.
-- The agent acts as you: in the app its changes look like yours. The service
-  records which agent made a change.
-- What stays yours whatever you tick: those two switches, and signing in to
-  Google and Zulip. The agent has no way to anything else of yours on the
-  service (votes, reactions).
+- **What the app posts by itself** after a change (the project's Meetings
+  thread when its first meeting is planned, a topic's own thread, the
+  reminder for a checkpoint's memo, the note that proposals are ready) is
+  posted by the overlay's bot when your agent makes the change with your app
+  closed, with a first line saying it is for you and through which agent.
+  Where the bot cannot post (it has to be added to a private channel), the
+  post is kept on the project as owed, and your app makes it as you when it
+  is next open. Nothing is skipped without a record.
+- **A meeting's calendar event** is made in your own Google Calendar: by
+  your agent, if it can reach your calendar, from the exact event the tool
+  hands it; otherwise by your app when it is next open, where you let it act
+  for agents. Until then it is on the project as owed.
+- **Your votes.** The agent can cast, change and withdraw your vote on a
+  topic or a message. It is your one vote, and the service records that it
+  was cast through the agent. Your inline reactions it cannot give.
+- The agent acts as you, and what it does says so: the service records
+  which agent made a change, and where the app notes who did something (a
+  to-do's history, who said yes to a proposal, who approved a charter) it
+  reads "your name, through their agent ...".
+- What stays yours whatever you tick: those two switches, signing in to
+  Google and Zulip, and your inline reactions.
 - You can work in the app while it works: what you both change is brought
   together as it is between two people's apps. It can tell what you changed
   meanwhile (`sri changes`), what it changed itself (`sri log`), and put
@@ -94,7 +107,10 @@ is the manual. In short:
     node sri.mjs coming              # meetings, events and to-dos ahead
     node sri.mjs meeting waiting     # the person's meetings that took place
                                      # and wait for what follows from them
+    node sri.mjs due                 # posts, reminders and calendar events
+                                     # that are due or owed; does what it can
     node sri.mjs help follow-up      # proposals after a meeting
+    node sri.mjs help votes          # casting the person's vote
     node sri.mjs help app            # what only the person's app can do
 
 A thing is said by its id, the first characters of its id, its name, or a
@@ -110,10 +126,10 @@ have what the app has gained since.
 
 The sign-in is kept in `~/.config/sri-cli` (`SRI_HOME` names another place).
 `HTTPS_PROXY` is honoured. `sri login` signs in to the overlay service at
-`https://mcp.iliad.ac/overlay`. Until that one keeps projects and lets
-agents in, it says so, and the sign-in is with
-`sri login --service https://mcp.iliad.ac/overlay-test`, the test copy. The
-address is remembered with the sign-in.
+`https://mcp.iliad.ac/overlay`, which keeps projects and lets agents in.
+`sri login --service https://mcp.iliad.ac/overlay-test` signs in to the test
+copy instead, where builds that are not released yet are tried. The address
+is remembered with the sign-in.
 
 ## For whoever changes it
 
@@ -140,7 +156,11 @@ The same test is what keeps the tool level with the app:
 
 Nothing about an action, a field, a limit or a form is written down in
 `src/`: `catalogue.ts` reads the actions out of the schema, `show.ts` prints
-whatever a thing has, and `main.ts` is the commands. The round with the
+whatever a thing has, and `main.ts` is the commands. What the app does
+outside the library after a change (when a post or a reminder is due, its
+words, what is written down once it is done) is `app/common/sri-due.ts`,
+which the window runs too; the tool asks the service's bot to post where
+the window posts as the person. The round with the
 service is `shareRound` in `app/common/sri-round.ts`, which the app's window
 runs too; the tool is on the agent's side of `SriShare` (what it may write
 of the library's own place, and that it keeps what it does not know of a

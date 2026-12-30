@@ -5871,6 +5871,22 @@ var members = array(object({
 	]).default("")
 })).max(500);
 var channelLink = union([literal(""), url({ protocol: /^https$/v }).max(2e3)]);
+var sriEffects = [
+	"meetings-thread",
+	"topic-thread",
+	"memo-reminder",
+	"proposals-ready",
+	"calendar"
+];
+var owed = object({
+	id: uuid$1(),
+	what: _enum(sriEffects),
+	about: uuid$1(),
+	for: number().int().positive(),
+	since: string().max(40),
+	reason: string().max(500).default(""),
+	via: string().max(80).default("")
+});
 var sriProjectSchema = object({
 	id: uuid$1(),
 	title,
@@ -5889,7 +5905,8 @@ var sriProjectSchema = object({
 		id: uuid$1(),
 		url: url({ protocol: /^https$/v }).max(2e3),
 		title: string().trim().max(240).default("")
-	})).max(200).default([])
+	})).max(200).default([]),
+	owed: array(owed).max(50).default([])
 });
 var questionText = string().trim().min(1).max(500);
 var questionDetail = string().max(5e3);
@@ -6084,6 +6101,16 @@ function isZone(zone) {
 	}
 }
 var planZone = string().max(60).refine((zone) => zone === "" || isZone(zone), { message: "That is not a time zone." });
+var sriFollowKinds = {
+	outcome: "Agreed",
+	todo: "To-do",
+	status: "Status of a to-do",
+	decision: "Decision",
+	answer: "Answer",
+	meeting: "Follow-up meeting",
+	charter: "Sprint charter",
+	post: "Summary"
+};
 var charterText = string().max(3e3).default("");
 var charterParts = {
 	object: charterText,
@@ -6745,7 +6772,20 @@ var sriActionSchema = discriminatedUnion("type", [
 	object({
 		type: literal("dismiss-event"),
 		id: uuid$1()
-	}).describe("Marks the notice of an event in the bar across the top of the app as closed. The event itself stays, and saving it again shows the notice again.")
+	}).describe("Marks the notice of an event in the bar across the top of the app as closed. The event itself stays, and saving it again shows the notice again."),
+	object({
+		type: literal("owe"),
+		projectId: uuid$1(),
+		what: _enum(sriEffects).describe("Which thing is owed: `meetings-thread` (the conversation in the project's Zulip channel that its meetings are posted in), `topic-thread` (a topic's own conversation there), `memo-reminder` (the reminder to the project's people that a checkpoint's memo is due), `proposals-ready` (the note in a meeting's thread that proposals are there to decide) or `calendar` (the meeting's event in Google Calendar)."),
+		about: uuid$1().describe("The id of what it is about: the project for `meetings-thread`, the topic (question) for `topic-thread`, the planned meeting for the other three."),
+		reason: string().max(500).default("").describe("What was in the way of doing it now, in words."),
+		via: string().max(80).default("").describe("The agent through which the change was made, if one.")
+	}).describe("Records on a project that something the app does outside the library is still owed for a change that was made: a post in Zulip, a reminder, or the calendar event. It posts nothing and makes no event. The record is for the person whose library this is; their app does what is owed when it is next open, and the record goes by itself once the thing is done (the project has its meetings conversation, the topic its thread, the meeting was reminded or announced or has its event) or is no longer wanted. Owed twice, it is kept once, with the newer reason. Refuses what is not due as things stand."),
+	object({
+		type: literal("owed-drop"),
+		projectId: uuid$1(),
+		owedId: uuid$1().describe("The id of the record, as the project's `owed` list has it.")
+	}).describe("Takes a record of something owed off a project without doing it: for a post or an event that is not wanted after all. What was owed is then not done by anyone.")
 ]);
 object({
 	draft: string().min(1).max(80),
@@ -6767,6 +6807,10 @@ object({
 	channel: url({ protocol: /^https$/v }).max(2e3),
 	members: array(number().int().positive()).max(2e3)
 });
+function throughAgent(name, agent) {
+	const through = `, through their agent ${agent === "" ? "(unnamed)" : agent}`;
+	return `${(name === "" ? "The person" : name).slice(0, 120 - through.length)}${through}`;
+}
 function personNamed(library, name) {
 	const wanted = name.trim().toLowerCase();
 	return library.people.find((one) => one.name.toLowerCase() === wanted);
@@ -6783,6 +6827,15 @@ function planPeople(library, plan) {
 			added: roles.has(person.id)
 		}] : [];
 	});
+}
+function planInvited(library, plan) {
+	const inIt = planPeople(library, plan).map((one) => one.person);
+	const invited = inIt.filter((one) => one.google !== "");
+	return {
+		invited,
+		unlinked: inIt.filter((one) => one.google === ""),
+		addresses: [.../* @__PURE__ */ new Set([...invited.map((one) => one.google), ...plan.guests])]
+	};
 }
 function zonePlace(zone) {
 	return (zone.split("/").at(-1) ?? zone).replaceAll("_", " ");
@@ -6854,6 +6907,42 @@ function planLead(library, plan) {
 	const people = planPeople(library, plan);
 	const as = (role) => people.find((one) => one.role.trim().toLowerCase() === role)?.person;
 	return as("lead") ?? as("moderator");
+}
+function planQuestions(library, plan) {
+	return plan.items.map((item) => library.questions.find((one) => one.id === item.questionId)?.text ?? "A topic since deleted");
+}
+function planNameIsBare(plan, questions) {
+	const name = plan.title.trim();
+	return name === "Meeting" || name.startsWith("Meeting on ") || questions.includes(name);
+}
+function planName(library, plan, limit = 160) {
+	const project = library.projects.find((one) => one.id === plan.projectId)?.title ?? "";
+	const questions = planQuestions(library, plan);
+	const lead = planLead(library, plan);
+	const more = questions.length > 1 ? ` (+${questions.length - 1} more)` : "";
+	const led = lead ? ` · led by ${lead.name}` : "";
+	const start = project === "" || plan.title.trim().toLowerCase().startsWith(`${project.toLowerCase()}:`) ? "" : `${project}: `;
+	const own = planNameIsBare(plan, questions) ? "" : plan.title.trim();
+	const { at, of } = seriesNeighbours(library, plan);
+	const kind = plan.type === "plain" ? "" : `${sriPlanTypes[plan.type].toLowerCase()}${plan.series === null ? "" : ` ${at} of ${of}`}`;
+	const named = [plan.title.trim(), kind].filter(Boolean).join(", ");
+	const about = questions.length === 0 ? named : own === "" ? [questions[0], kind].filter(Boolean).join(", ") : `${named}: ${questions[0]}`;
+	const room = Math.max(20, limit - start.length - more.length - led.length);
+	return `${start}${about.length > room ? `${about.slice(0, room - 1).trimEnd()}…` : about}${more}${led}`;
+}
+function planAgenda(library, plan) {
+	const project = library.projects.find((one) => one.id === plan.projectId)?.title ?? "";
+	const lead = planLead(library, plan);
+	const questions = planQuestions(library, plan);
+	const lines = [...plan.parts.map((part) => `${part.title}${part.minutes === null ? "" : ` (${part.minutes} min)`}`), ...questions.map((text, index) => {
+		const goal = plan.items[index].goal.trim().split("\n")[0] ?? "";
+		return `${text}${goal === "" ? "" : ` (goal: ${goal})`}`;
+	})];
+	return [[
+		project,
+		plan.type === "plain" ? "" : sriPlanTypes[plan.type],
+		lead ? `led by ${lead.name}` : ""
+	].filter(Boolean).join(" · "), ...lines.length === 0 ? ["Agenda: no topic yet."] : ["Agenda:", ...lines.map((line, index) => `${index + 1}. ${line}`)]].filter(Boolean).join("\n");
 }
 function planMarkdown(library, plan) {
 	const people = planPeople(library, plan);
@@ -6931,6 +7020,30 @@ function emptyLibrary() {
 			kept: []
 		}
 	};
+}
+function topicInLink(topic) {
+	return encodeURIComponent(topic).replaceAll(".", "%2E").replaceAll("%", ".");
+}
+function zulipChannel(url) {
+	const match = /#narrow\/(?:channel|stream)\/(?<id>\d+)(?<slug>-[^\/]*)?/v.exec(url);
+	if (!match?.groups || !URL.canParse(url)) return;
+	return {
+		origin: new URL(url).origin,
+		id: Number(match.groups.id),
+		slug: match.groups.slug ?? ""
+	};
+}
+function zulipTopicLink(channel, topic, message) {
+	return `${channel.origin}/#narrow/channel/${channel.id}${channel.slug}/topic/${topicInLink(topic)}${message === void 0 ? "" : `/near/${message}`}`;
+}
+function zulipTopic(url) {
+	const part = /#narrow\/(?:channel|stream)\/[^\/]*\/topic\/(?<topic>[^\/]*)/v.exec(url)?.groups?.topic;
+	if (part === void 0) return;
+	try {
+		return decodeURIComponent(part.replaceAll(/\.(?=[\dA-F]{2})/gv, "%"));
+	} catch {
+		return;
+	}
 }
 function toDay(date) {
 	const pad = (value) => String(value).padStart(2, "0");
@@ -7278,6 +7391,180 @@ function followCards(library, plan, proposals, newId) {
 	}
 	return cards.slice(0, 60);
 }
+// app/common/sri-due.ts
+var meetingsTopic = "Meetings";
+function effectsOf(action, library) {
+	if (action.type === "plan-meeting" || action.type === "plan-link" || action.type === "plan-sprint") return [{
+		what: "meetings-thread",
+		about: action.projectId
+	}];
+	if (action.type === "ask" && action.projectId !== null) {
+		const made = library.questions.at(-1);
+		return made && made.threads.length === 0 ? [{
+			what: "topic-thread",
+			about: made.id
+		}] : [];
+	}
+	return [];
+}
+function effectProject(library, effect) {
+	if (effect.what === "meetings-thread") return library.projects.some((one) => one.id === effect.about) ? effect.about : void 0;
+	if (effect.what === "topic-thread") return library.questions.find((one) => one.id === effect.about)?.projectId ?? void 0;
+	return library.plans.find((one) => one.id === effect.about)?.projectId;
+}
+function effectOpen(library, effect, now) {
+	switch (effect.what) {
+		case "meetings-thread": {
+			const project = library.projects.find((one) => one.id === effect.about);
+			return project !== void 0 && zulipChannel(project.channel) !== void 0 && zulipTopic(project.meetings) === void 0;
+		}
+		case "topic-thread": {
+			const question = library.questions.find((one) => one.id === effect.about);
+			const project = library.projects.find((one) => one.id === question?.projectId);
+			return question !== void 0 && question.threads.length === 0 && zulipChannel(project?.channel ?? "") !== void 0;
+		}
+		case "memo-reminder": {
+			const plan = library.plans.find((one) => one.id === effect.about);
+			const due = plan && memoDue(plan);
+			const times = plan && planTimes(plan);
+			return plan !== void 0 && due !== void 0 && times !== void 0 && !plan.held && plan.memo === null && plan.reminded === "" && now.getTime() < times.start.getTime();
+		}
+		case "proposals-ready": {
+			const plan = library.plans.find((one) => one.id === effect.about);
+			return plan !== void 0 && plan.follow !== null && !plan.follow.announced && plan.follow.cards.some((card) => card.state === "proposed");
+		}
+		case "calendar": {
+			const plan = library.plans.find((one) => one.id === effect.about);
+			return plan !== void 0 && plan.event === null && !plan.held;
+		}
+	}
+}
+function effectPost(library, effect, now) {
+	if (!effectOpen(library, effect, now)) return;
+	const me = library.people.find((one) => one.id === library.me);
+	switch (effect.what) {
+		case "meetings-thread": {
+			const project = library.projects.find((one) => one.id === effect.about);
+			return {
+				to: "channel",
+				channel: zulipChannel(project.channel),
+				topic: meetingsTopic,
+				content: `**The meetings of ${project.title}** are posted in this thread from ${workspaceName}: each as it is planned, and what it came to once it was held.`
+			};
+		}
+		case "topic-thread": {
+			const question = library.questions.find((one) => one.id === effect.about);
+			const project = library.projects.find((one) => one.id === question.projectId);
+			return {
+				to: "channel",
+				channel: zulipChannel(project.channel),
+				topic: question.text.slice(0, 60).trim(),
+				content: `**${question.text}**\n${question.detail.trim() === "" ? `A topic of ${project.title}, opened in ${workspaceName}${me === void 0 ? "" : ` by ${me.name}`}.` : question.detail.trim()}`
+			};
+		}
+		case "memo-reminder": {
+			const plan = library.plans.find((one) => one.id === effect.about);
+			if (me === void 0 || plan.ownerId !== me.id || now.getTime() < memoDue(plan).getTime()) return;
+			const project = library.projects.find((one) => one.id === plan.projectId);
+			return {
+				to: "people",
+				people: (project?.members ?? []).flatMap((member) => {
+					const person = library.people.find((one) => one.id === member.personId);
+					return person && person.id !== me.id && person.zulipId !== null && member.as !== "observer" ? [person] : [];
+				}),
+				content: [
+					`The weekly memo for **${project?.title ?? "the project"}** is due: its checkpoint **${plan.title}** is on ${plan.date ?? ""} at ${plan.time ?? ""}${plan.zone === "" ? "" : ` (${zonePlace(plan.zone)} time)`}, and nobody has written the memo yet.`,
+					"It is three to five lines in all: current state, what changed, blockers, next week's to-dos.",
+					`Write it in ${workspaceName}, on that meeting's page (Meetings, then ${plan.title}). This reminder is sent by the app for ${me.name}, whose meeting it is.`
+				].join("\n")
+			};
+		}
+		case "proposals-ready": {
+			const plan = library.plans.find((one) => one.id === effect.about);
+			const channel = zulipChannel(library.projects.find((one) => one.id === plan.projectId)?.channel ?? "");
+			const topic = zulipTopic(plan.thread);
+			if (me === void 0 || plan.ownerId !== me.id || !plan.follow || !channel || topic === void 0) return;
+			const open = plan.follow.cards.filter((card) => card.state === "proposed");
+			const counts = Object.keys(sriFollowKinds).flatMap((kind) => {
+				const many = open.filter((card) => card.kind === kind).length;
+				return many === 0 ? [] : [`${many} × ${sriFollowKinds[kind].toLowerCase()}`];
+			}).join(", ");
+			return {
+				to: "channel",
+				channel,
+				topic,
+				content: `**Proposals for what follows from this meeting are ready** in ${workspaceName}, on the meeting's page (Meetings, then ${plan.title}): ${counts}. They were drafted by a model from ${plan.follow.from}; nothing is done until someone says yes to each.`
+			};
+		}
+		case "calendar": return;
+	}
+}
+function effectDone(library, effect, post, message) {
+	const link = post.to === "channel" ? zulipTopicLink(post.channel, post.topic, message) : "";
+	switch (effect.what) {
+		case "meetings-thread": return {
+			type: "project-meetings",
+			id: effect.about,
+			thread: link
+		};
+		case "topic-thread": {
+			const question = library.questions.find((one) => one.id === effect.about);
+			return question && question.threads.length === 0 ? {
+				type: "save-question",
+				id: question.id,
+				text: question.text,
+				detail: question.detail,
+				projectId: question.projectId,
+				askedBy: question.askedBy,
+				threads: [link]
+			} : void 0;
+		}
+		case "memo-reminder": return {
+			type: "plan-reminded",
+			id: effect.about
+		};
+		case "proposals-ready": return {
+			type: "follow-announced",
+			id: effect.about
+		};
+		case "calendar": return;
+	}
+}
+function owedFor(library, now) {
+	const me = library.people.find((one) => one.id === library.me);
+	return me?.zulipId === null || me === void 0 ? [] : library.projects.flatMap((project) => project.owed.filter((one) => one.for === me.zulipId && effectOpen(library, one, now)));
+}
+function dueNow(library, now) {
+	const owed = owedFor(library, now);
+	const due = owed.map((one) => ({
+		what: one.what,
+		about: one.about,
+		owed: one
+	}));
+	for (const plan of library.plans) for (const what of ["memo-reminder", "proposals-ready"]) {
+		const effect = {
+			what,
+			about: plan.id
+		};
+		if (effectPost(library, effect, now) !== void 0 && !owed.some((one) => one.what === what && one.about === plan.id)) due.push({
+			...effect,
+			owed: void 0
+		});
+	}
+	return due;
+}
+function planEventOf(library, plan) {
+	return {
+		title: planName(library, plan),
+		description: [
+			planAgenda(library, plan),
+			"",
+			planMarkdown(library, plan).replaceAll("**", ""),
+			...plan.thread === "" ? [] : ["", `Thread: ${plan.thread}`]
+		].join("\n"),
+		attendees: planInvited(library, plan).addresses
+	};
+}
 // app/common/sri-share.ts
 var whoSchema = object({
 	z: number().int().positive().nullable().catch(null),
@@ -7317,6 +7604,7 @@ function sharedDocs(library, projectId) {
 		channel: project.channel,
 		meetings: project.meetings,
 		links: project.links,
+		owed: project.owed,
 		seats: project.members.flatMap((member) => {
 			const person = who(member.personId);
 			return person && member.as !== "" ? [{
@@ -7563,7 +7851,8 @@ function applyDocs(library, projectId, docs, members) {
 					createdAt: (/* @__PURE__ */ new Date()).toISOString(),
 					...known && {
 						meetings: known.meetings,
-						links: known.links
+						links: known.links,
+						owed: known.owed
 					},
 					...body,
 					tasks: tasks.map(({ owner, ...task }) => ({
@@ -8414,6 +8703,10 @@ var sriSamples = [
 		}
 	}
 ];
+// app/main/sri-store.ts
+function tidyOwed(library, now) {
+	for (const project of library.projects) if (project.owed.length > 0) project.owed = project.owed.filter((one) => effectOpen(library, one, now));
+}
 var extensions = /* @__PURE__ */ new Set([
 	".pdf",
 	".md",
@@ -8736,6 +9029,7 @@ var SriStore = class {
 			...plan,
 			event
 		}).event;
+		tidyOwed(library, /* @__PURE__ */ new Date());
 		return this.write(library);
 	}
 	linkOwnGoogle(address) {
@@ -8777,7 +9071,8 @@ var SriStore = class {
 					left: false,
 					channelPeople: [],
 					meetings: "",
-					links: []
+					links: [],
+					owed: []
 				});
 				break;
 			case "add-task": {
@@ -9639,9 +9934,41 @@ var SriStore = class {
 			case "delete-event":
 				remove(library.events, action.id, "Event");
 				break;
-			case "dismiss-event": find(library.events, action.id, "Event").dismissed = true;
+			case "dismiss-event":
+				find(library.events, action.id, "Event").dismissed = true;
+				break;
+			case "owe": {
+				const project = find(library.projects, action.projectId, "Project");
+				const me = library.people.find((one) => one.id === library.me);
+				if (me?.zulipId === null || me === void 0) throw new Error("It is not known whose library this is.");
+				const effect = {
+					what: action.what,
+					about: action.about
+				};
+				if (effectProject(library, effect) !== project.id || !effectOpen(library, effect, new Date(now))) throw new Error("That is not due as things stand.");
+				const known = project.owed.find((one) => one.what === action.what && one.about === action.about && one.for === me.zulipId);
+				if (known) {
+					known.reason = action.reason;
+					known.via = action.via;
+				} else project.owed.push({
+					id: crypto$1.randomUUID(),
+					...effect,
+					for: me.zulipId,
+					since: now,
+					reason: action.reason,
+					via: action.via
+				});
+				break;
+			}
+			case "owed-drop": {
+				const project = find(library.projects, action.projectId, "Project");
+				find(project.owed, action.owedId, "What is owed");
+				project.owed = project.owed.filter((one) => one.id !== action.owedId);
+				break;
+			}
 		}
 		tidyPlans(library);
+		tidyOwed(library, new Date(now));
 		const named = new Set(library.answers.map((answer) => answer.paperId));
 		for (const paper of library.papers) if (named.has(paper.id)) {
 			paper.ofAnswer = true;
@@ -9657,6 +9984,8 @@ var SriStore = class {
 		return written;
 	}
 };
+// sri-cli/src/service.ts
+var defaultService = "https://mcp.iliad.ac/overlay";
 var Fail = class extends Error {
 	hints;
 	constructor(message, hints = []) {
@@ -10202,6 +10531,16 @@ After a meeting (sri help follow-up)
   sri meeting waiting | context MEETING | propose MEETING FILE
   sri meeting missing-memos
 
+Posts, reminders and the calendar (sri help due)
+  sri due                   what is owed or due outside the library, and
+                            does what it can of it
+  sri meeting event MEETING the event to make of a meeting in the calendar
+
+Votes (sri help votes)
+  sri vote topic|message MESSAGE up|down|none
+  sri scores --topics MESSAGE,... --messages MESSAGE,...
+  sri top [--kind topic|message] [--days N]
+
 What only the person's app can do (sri help app)
   sri app ...               the calendar, a post in Zulip, files, meetings
                             that were held
@@ -10209,7 +10548,7 @@ What only the person's app can do (sri help app)
   sri held [MEETING] [--transcript]
 
 Also: sri people [PART OF A NAME], sri agents, sri logout, sri help TOPIC
-(login, act, follow-up, app, everything).`;
+(login, act, follow-up, due, votes, app, everything).`;
 var details = {
 	login: `sri login [--name NAME] [--service URL]
 sri login --finish [--wait SECONDS]
@@ -10243,7 +10582,8 @@ be and the action makes something new ("sri act ask --text T --projectId P"
 needs no --detail), and otherwise is taken from the thing as it
 stands, where the thing has it: "sri act save-plan --id MEETING --title T"
 changes the title and leaves day, time and length as they are. "by", where
-an action has it, is the person's name unless you say otherwise.
+an action has it, is written by the tool: the person's name, and that it
+was done through you.
 The tool brings the library up to date, makes the change with the app's own
 code, and sends it; it then says what changed, with the id of what was
 made. If someone else changed the same thing meanwhile the two are brought
@@ -10251,10 +10591,47 @@ together as the app does it.
 A change to something that is kept only on the person's computer is left
 as a request for their app, which does it when it is open (sri help app);
 --wait SECONDS waits for its answer.
-Nothing is posted in Zulip and nothing is put in a calendar by an action.
 Where the app, after a change a person makes in it, also opens a thread in
-Zulip (for a project's first meeting, for a new topic) or sends a reminder,
-that part does not happen for a change you make here.`,
+Zulip (for a project's first meeting, for a new topic), the same happens
+for yours: the overlay's bot posts it, marked as for the person and through
+you, and the tool says so. Where the bot cannot (it is not in a private
+channel, say), the tool says that too and notes it on the project as owed
+(sri help due). Nothing is skipped without a word.`,
+	due: `sri due [--list]
+sri meeting event MEETING
+
+Some of what the app does is outside the library: it opens the thread a
+project's meetings are posted in, opens a topic's own thread, reminds a
+project's people a day before a checkpoint that its memo is due, says in a
+meeting's thread that proposals are ready, and puts a meeting in Google
+Calendar. With the person's app closed, the first four are posted by the
+overlay's bot, as "For NAME, via their Claude". A post you bring about by a
+change is made at once; what is due by the clock (the reminder, the note
+about proposals, for the meetings the person owns) is made by "sri due",
+which is worth running whenever you work and on a schedule.
+What could not be done is kept on its project as owed, with why and since
+when (sri show PROJECT lists it under "owed"). "sri due" tries each again,
+and the person's app does it when it is next open. --list only lists.
+"sri act owed-drop" takes off something that is not wanted after all.
+The calendar is different: no bot can make an event in the person's own
+calendar. "sri meeting event MEETING" gives the exact event to make (name,
+description, start, end, who is invited) and notes it as owed. If you can
+reach the person's Google Calendar yourself (a connector), make the event
+there and link it with the "sri act plan-attach" line it prints; then it
+is owed no more. If you cannot, leave it: the person's app makes it when
+it is next open, where they let it act for agents.`,
+	votes: `sri vote topic|message MESSAGE up|down|none
+sri scores [--topics MESSAGE,...] [--messages MESSAGE,...]
+sri top [--kind topic|message] [--stream CHANNEL-NUMBER] [--days N] [--limit N]
+
+The overlay lets each person vote a topic or a message in a public channel
+up or down, once. You cast, change and withdraw the person's own vote: it
+is their one vote, never a second, and it is recorded as cast through you.
+A MESSAGE is its number in Zulip or a link to it (ending in /near/NUMBER);
+a topic is voted on by its first message. "scores" gives the sum of votes
+and the person's own vote for each; "top" the highest-scored. A vote on
+the person's own message or topic is not counted, and the service says so.
+Vote as the person told you to, or would: it stands as theirs.`,
 	"follow-up": `sri meeting waiting [PROJECT] [--unowned] [--all]
 sri meeting context MEETING
 sri meeting propose MEETING FILE [--check] [--replace] [--not-held]
@@ -10432,7 +10809,7 @@ async function run(argv, world = {}) {
 		if (!token()) throw new Fail("Not signed in.", ["Sign in with: sri login", "(sri help login says how it goes.)"]);
 		const answer = await ask(method, address, body);
 		if (answer.status === 401) throw new Fail("The sign-in has ended: it lasts 90 days, or until the person ends it.", "Sign in again with: sri login");
-		if (answer.status === 404 && address === "/projects") throw new Fail(`The overlay service at ${serviceAddress()} does not keep projects yet.`, "Projects are on the test copy for now: sign in with --service https://mcp.iliad.ac/overlay-test");
+		if (answer.status === 404 && address === "/projects") throw new Fail(`The overlay service at ${serviceAddress()} does not keep projects yet.`, `The service at ${defaultService} does: sign in there with sri login --service ${defaultService}`);
 		if (method !== "GET" && answer.status === 200) {
 			const taken = object({ results: array(object({ accepted: boolean() })) }).safeParse(answer.body);
 			sent += taken.success ? taken.data.results.filter((one) => one.accepted).length : 1;
@@ -10666,7 +11043,120 @@ async function run(argv, world = {}) {
 			changed,
 			made
 		};
+		const effects = [];
+		for (const effect of effectsOf(action, after)) {
+			const outcome = await settle(effect);
+			if (outcome) effects.push(outcome);
+		}
+		if (effects.length > 0) result = {
+			done: true,
+			type: action.type,
+			changed,
+			made,
+			effects
+		};
 	}
+	const effectWords = {
+		"meetings-thread": "the thread for the project's meetings",
+		"topic-thread": "the topic's own thread",
+		"memo-reminder": "the reminder that the checkpoint's memo is due",
+		"proposals-ready": "the note in the meeting's thread that proposals are ready",
+		calendar: "the meeting's event in Google Calendar"
+	};
+	async function settle(effect) {
+		const library = store.read();
+		const post = effectPost(library, effect, now());
+		const projectId = effectProject(library, effect);
+		if (!post || projectId === void 0) return;
+		const what = effectWords[effect.what];
+		const outcome = {
+			...effect,
+			done: false,
+			owed: false,
+			reason: ""
+		};
+		if (post.to === "people" && post.people.length === 0) {
+			say("Nobody else is in the project to remind of the memo.");
+			return {
+				...outcome,
+				reason: "nobody else is in the project"
+			};
+		}
+		const id = `${effect.what}.${effect.about}`;
+		const answer = await asked("POST", `/projects/${projectId}/posts`, post.to === "channel" ? {
+			id,
+			stream_id: post.channel.id,
+			topic: post.topic,
+			content: post.content
+		} : {
+			id,
+			user_ids: post.people.map((one) => one.zulipId),
+			content: post.content
+		});
+		const posted = object({
+			message_id: number().optional(),
+			sent: array(object({ user_id: number() })).optional(),
+			refused: array(object({
+				user_id: number(),
+				detail: string()
+			})).optional()
+		}).safeParse(answer.body);
+		if (answer.status === 200 && posted.success && (post.to === "channel" ? posted.data.message_id !== void 0 : (posted.data.sent ?? []).length > 0)) {
+			const done = effectDone(library, effect, post, posted.data.message_id);
+			if (done) store.act(done);
+			const refused = posted.data.refused ?? [];
+			say(`Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}.${refused.length === 0 ? "" : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`}`);
+			outcome.done = true;
+		} else {
+			const why = answer.status === 404 || answer.status === 405 ? object({ detail: literal("Not Found") }).safeParse(answer.body).success || answer.status === 405 ? `the overlay service at ${serviceAddress()} does not post for agents yet` : refusal(answer) : answer.status === 200 ? `nobody could be sent it: ${(posted.data?.refused ?? []).map((one) => one.detail).join("; ")}` : refusal(answer);
+			try {
+				store.act({
+					type: "owe",
+					projectId,
+					what: effect.what,
+					about: effect.about,
+					reason: why.slice(0, 500),
+					via: session.agent ?? ""
+				});
+			} catch (error) {
+				throw new Fail(`Not posted (${what}): ${why}. And it could not be noted as owed: ${error instanceof Error ? error.message : ""}`);
+			}
+			say(`Not posted: ${what}, because ${why}. It is noted on the project as owed: the person's app does it when it is next open, and sri due tries it again.`);
+			outcome.owed = true;
+			outcome.reason = why;
+		}
+		await sync(touched(library, store.read()));
+		return outcome;
+	}
+	const eventFor = (library, plan) => {
+		const times = planTimes(plan);
+		if (!times) throw new Fail(`${quote(plan.title)} has no day and time yet: an event needs both.`, "sri act save-plan --id MEETING --date DAY --time HH:MM gives them.");
+		const event = planEventOf(library, plan);
+		return {
+			meeting: plan.id,
+			summary: event.title,
+			description: event.description,
+			start: times.start.toISOString(),
+			end: times.end.toISOString(),
+			zone: plan.zone,
+			attendees: event.attendees,
+			conference: "a Google Meet link, made with the event",
+			then: `sri act plan-attach --id ${short(plan.id)} --mine true --occurrence '${JSON.stringify({
+				id: "THE EVENT'S ID",
+				date: plan.date,
+				time: plan.time,
+				zone: plan.zone,
+				minutes: plan.minutes,
+				url: "THE EVENT'S ADDRESS",
+				meet: "ITS MEET LINK"
+			})}'`
+		};
+	};
+	const messageId = (word) => {
+		const found = /(?:^|\/(?:near|with)\/)(\d+)\/?$/.exec(word ?? "")?.[1];
+		if (found === void 0) throw new Fail("Say which message: its number in Zulip, or a link to it (one that ends in /near/NUMBER or /with/NUMBER).", "A topic is voted on by its first message.");
+		return Number(found);
+	};
 	const meant = (library, things, type) => {
 		let within;
 		const said = (word, field) => {
@@ -10790,7 +11280,7 @@ async function run(argv, world = {}) {
 				agents: boolean().optional()
 			}).safeParse(health.body);
 			if (health.status !== 200 || !able.success) throw new Fail(`There is no overlay service at ${service} (it answered ${health.status}).`);
-			if (able.data.agents !== true) throw new Fail(`The overlay service at ${service} does not let agents sign in yet.`, "Projects and agents are on the test copy for now: sri login --service https://mcp.iliad.ac/overlay-test");
+			if (able.data.agents !== true) throw new Fail(`The overlay service at ${service} does not let agents sign in yet.`, `The service at ${defaultService} does: sri login --service ${defaultService}`);
 			const started = await ask("POST", "/auth/start", { agent: opts.name ?? `Claude on ${(world.hostname ?? os.hostname()).replaceAll(/[^\w.-]/g, "-").slice(0, 40)}` }, {
 				service,
 				token: ""
@@ -11128,6 +11618,7 @@ async function run(argv, world = {}) {
 				rest.splice(at, inline === void 0 ? 2 : 1);
 			}
 			const typed = typedAction(info, rest, readFile);
+			if ("by" in typed) throw new Fail("\"by\" is not yours to say: the tool writes the person's name and that the change was made through you.");
 			const library = await sync();
 			const things = indexOf(library);
 			const action = withIds(typed, info.form, meant(library, things, info.type));
@@ -11135,7 +11626,7 @@ async function run(argv, world = {}) {
 			const me = library.people.find((each) => each.id === library.me);
 			for (const field of info.fields) {
 				if (field.name in action) continue;
-				if (field.name === "by" && me) action.by = me.name;
+				if (field.name === "by" && me) action.by = throughAgent(me.name, session.agent ?? "");
 				else if (field.required && about && field.name in about.raw) action[field.name] = about.raw[field.name];
 				else if (field.required && field.name === "projectId" && about?.in?.kind === "project") action.projectId = about.in.id;
 				else if (field.required && !info.fields.some((one) => one.name === "id")) {
@@ -11411,6 +11902,33 @@ async function run(argv, world = {}) {
 					};
 					return;
 				}
+				case "event": {
+					const library = await sync();
+					const plan = planOf(library, rest.filter((word) => !word.startsWith("--")).join(" "));
+					if (plan.event !== null) {
+						say(`${quote(plan.title)} has its event in the calendar: ${plan.event.url}`);
+						result = {
+							meeting: plan.id,
+							event: plan.event
+						};
+						return;
+					}
+					const event = eventFor(library, plan);
+					say("The event to make of it, in the person's own Google Calendar (so that its Meet transcript lands in their Drive):");
+					for (const line of lines(event, namer(indexOf(library)))) say(line);
+					say("");
+					say("Until it is linked it is noted on the project as owed: sri due lists it, and the person's app makes it when it is next open, where they let it act for agents.");
+					await perform({
+						type: "owe",
+						projectId: plan.projectId,
+						what: "calendar",
+						about: plan.id,
+						reason: "it is to be made in the person's own calendar, by their agent or their app",
+						via: session.agent ?? ""
+					});
+					result = event;
+					return;
+				}
 				case "missing-memos": {
 					const library = await sync();
 					const within = rest[0] === void 0 ? void 0 : one(library, rest[0], "project").id;
@@ -11433,7 +11951,7 @@ async function run(argv, world = {}) {
 					})) };
 					return;
 				}
-				default: throw new Fail(`"sri meeting${verb === void 0 ? "" : ` ${verb}`}" is not a command.`, ["There is: sri meeting waiting | context MEETING | propose MEETING FILE | missing-memos.", "A meeting is read with sri show MEETING and changed with sri act (sri actions lists plan-... for meetings)."]);
+				default: throw new Fail(`"sri meeting${verb === void 0 ? "" : ` ${verb}`}" is not a command.`, ["There is: sri meeting waiting | context MEETING | propose MEETING FILE | missing-memos | event MEETING.", "A meeting is read with sri show MEETING and changed with sri act (sri actions lists plan-... for meetings)."]);
 			}
 		},
 		async app(words) {
@@ -11544,6 +12062,110 @@ async function run(argv, world = {}) {
 				default: throw new Fail(`"sri file ${words[0]}" is not a command.`, "There is: sri file list | get ARTIFACT [--out FILE] | put FILE");
 			}
 		},
+		async due(words) {
+			const { opts } = parse(words, { list: "flag" });
+			let library = await sync();
+			const due = dueNow(library, now());
+			const things = indexOf(library);
+			const rows = [];
+			for (const one of due) {
+				const about = things.get(one.about);
+				say(`${effectWords[one.what]}, of ${about ? naming(about) : short(one.about)}: ${one.owed ? `owed since ${one.owed.since.slice(0, 16).replace("T", " ")} UTC${one.owed.reason === "" ? "" : `, because ${one.owed.reason}`}` : "due now"}`);
+				let outcome;
+				let event;
+				if (one.what === "calendar") {
+					const plan = library.plans.find((each) => each.id === one.about);
+					event = eventFor(library, plan);
+					say("  Make this event in the person's own Google Calendar, if you can reach it, and then link it:");
+					for (const line of lines(event, namer(things), false, "    ")) say(line);
+					say("  Otherwise leave it: the person's app makes it when it is next open, where they let it act for agents.");
+				} else if (!opts.list) {
+					outcome = await settle(one);
+					library = store.read();
+				}
+				rows.push({
+					what: one.what,
+					about: one.about,
+					owed: one.owed ?? null,
+					...outcome && {
+						done: outcome.done,
+						reason: outcome.reason
+					},
+					...event && { event }
+				});
+			}
+			if (due.length === 0) say("Nothing is due or owed.");
+			result = { due: rows };
+		},
+		async vote(words) {
+			const { args } = parse(words, {});
+			const kind = args[0];
+			const value = {
+				up: 1,
+				down: -1,
+				none: 0
+			}[args[2] ?? ""];
+			if (kind !== "topic" && kind !== "message" || value === void 0) throw new Fail("sri vote topic|message MESSAGE up|down|none", "sri help votes says how it goes.");
+			const id = messageId(args[1]);
+			const answer = await asked("PUT", `/votes/${kind}/${id}`, { value });
+			if (answer.status !== 200) throw new Fail(`Not voted: ${refusal(answer)}.`, answer.status === 403 && /agent/.test(refusal(answer)) && /only/.test(refusal(answer)) ? "This overlay service does not let an agent vote yet." : []);
+			const now = object({
+				score: number(),
+				my_vote: number(),
+				my_vote_via: string().optional()
+			}).parse(answer.body);
+			say(`${value === 0 ? "The person's vote is withdrawn" : `The person's vote is ${value === 1 ? "up" : "down"}, cast through you`}. The ${kind}'s score is now ${now.score}.`);
+			result = {
+				kind,
+				id,
+				...now
+			};
+		},
+		async scores(words) {
+			const { opts } = parse(words, {
+				topics: "value",
+				messages: "value"
+			});
+			const ids = (said) => (said ?? "").split(",").filter((one) => one.trim() !== "").map((one) => messageId(one.trim()));
+			const body = {
+				topics: ids(opts.topics),
+				messages: ids(opts.messages)
+			};
+			if (body.topics.length + body.messages.length === 0) throw new Fail("Say of what: sri scores --topics MESSAGE,MESSAGE --messages MESSAGE,MESSAGE");
+			const answer = object({
+				topics: record(string(), record(string(), unknown())),
+				messages: record(string(), record(string(), unknown()))
+			}).parse(await call("POST", "/scores", body));
+			for (const kind of ["topics", "messages"]) for (const [id, one] of Object.entries(answer[kind])) say(`${kind === "topics" ? "topic" : "message"} ${id}: score ${String(one.score)}, the person's vote ${one.my_vote === 1 ? "up" : one.my_vote === -1 ? "down" : "none"}${one.my_vote_via ? ` (cast through ${String(one.my_vote_via)})` : ""}`);
+			result = answer;
+		},
+		async top(words) {
+			const { opts } = parse(words, {
+				kind: "value",
+				stream: "value",
+				days: "value",
+				limit: "value",
+				bots: "flag"
+			});
+			const query = new URLSearchParams({
+				kind: opts.kind ?? "topic",
+				...opts.stream !== void 0 && { stream_id: opts.stream },
+				...opts.days !== void 0 && { since: String(now().getTime() / 1e3 - Number(opts.days) * 86400) },
+				...opts.limit !== void 0 && { limit: opts.limit },
+				...opts.bots !== void 0 && { include_bots: "true" }
+			});
+			const answer = object({
+				kind: string(),
+				targets: array(object({
+					target_id: number(),
+					stream_id: number(),
+					score: number()
+				}))
+			}).parse(await call("GET", `/top?${query.toString()}`));
+			for (const one of answer.targets) say(`${answer.kind} ${one.target_id}  score ${one.score}  (channel ${one.stream_id})`);
+			if (answer.targets.length === 0) say("Nothing has a score above zero there.");
+			result = answer;
+		},
 		async held(words) {
 			const { args, opts } = parse(words, { transcript: "flag" });
 			const library = await sync();
@@ -11586,7 +12208,11 @@ async function run(argv, world = {}) {
 				"file",
 				"held",
 				"app"
-			].includes(name) ? ["app"] : name in details ? [name] : []);
+			].includes(name) ? ["app"] : [
+				"vote",
+				"scores",
+				"top"
+			].includes(name) ? ["votes"] : name in details ? [name] : []);
 			name = "help";
 		}
 		const command = commands[name];

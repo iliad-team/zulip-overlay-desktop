@@ -35,6 +35,15 @@ import {
   followRequest,
 } from "../../app/common/sri-follow.ts";
 import {
+  type Effect,
+  dueNow,
+  effectDone,
+  effectPost,
+  effectProject,
+  effectsOf,
+  planEventOf,
+} from "../../app/common/sri-due.ts";
+import {
   type ServiceAsk,
   memberOnService,
   shareRound,
@@ -57,6 +66,7 @@ import {
   seriesNeighbours,
   sprintCharter,
   sriLibrarySchema,
+  throughAgent,
   toDay,
   upcomingEvents,
   workspaceName,
@@ -180,6 +190,16 @@ After a meeting (sri help follow-up)
   sri meeting waiting | context MEETING | propose MEETING FILE
   sri meeting missing-memos
 
+Posts, reminders and the calendar (sri help due)
+  sri due                   what is owed or due outside the library, and
+                            does what it can of it
+  sri meeting event MEETING the event to make of a meeting in the calendar
+
+Votes (sri help votes)
+  sri vote topic|message MESSAGE up|down|none
+  sri scores --topics MESSAGE,... --messages MESSAGE,...
+  sri top [--kind topic|message] [--days N]
+
 What only the person's app can do (sri help app)
   sri app ...               the calendar, a post in Zulip, files, meetings
                             that were held
@@ -187,7 +207,7 @@ What only the person's app can do (sri help app)
   sri held [MEETING] [--transcript]
 
 Also: sri people [PART OF A NAME], sri agents, sri logout, sri help TOPIC
-(login, act, follow-up, app, everything).`;
+(login, act, follow-up, due, votes, app, everything).`;
 
 const details: Record<string, string> = {
   login: `sri login [--name NAME] [--service URL]
@@ -222,7 +242,8 @@ be and the action makes something new ("sri act ask --text T --projectId P"
 needs no --detail), and otherwise is taken from the thing as it
 stands, where the thing has it: "sri act save-plan --id MEETING --title T"
 changes the title and leaves day, time and length as they are. "by", where
-an action has it, is the person's name unless you say otherwise.
+an action has it, is written by the tool: the person's name, and that it
+was done through you.
 The tool brings the library up to date, makes the change with the app's own
 code, and sends it; it then says what changed, with the id of what was
 made. If someone else changed the same thing meanwhile the two are brought
@@ -230,10 +251,47 @@ together as the app does it.
 A change to something that is kept only on the person's computer is left
 as a request for their app, which does it when it is open (sri help app);
 --wait SECONDS waits for its answer.
-Nothing is posted in Zulip and nothing is put in a calendar by an action.
 Where the app, after a change a person makes in it, also opens a thread in
-Zulip (for a project's first meeting, for a new topic) or sends a reminder,
-that part does not happen for a change you make here.`,
+Zulip (for a project's first meeting, for a new topic), the same happens
+for yours: the overlay's bot posts it, marked as for the person and through
+you, and the tool says so. Where the bot cannot (it is not in a private
+channel, say), the tool says that too and notes it on the project as owed
+(sri help due). Nothing is skipped without a word.`,
+  due: `sri due [--list]
+sri meeting event MEETING
+
+Some of what the app does is outside the library: it opens the thread a
+project's meetings are posted in, opens a topic's own thread, reminds a
+project's people a day before a checkpoint that its memo is due, says in a
+meeting's thread that proposals are ready, and puts a meeting in Google
+Calendar. With the person's app closed, the first four are posted by the
+overlay's bot, as "For NAME, via their Claude". A post you bring about by a
+change is made at once; what is due by the clock (the reminder, the note
+about proposals, for the meetings the person owns) is made by "sri due",
+which is worth running whenever you work and on a schedule.
+What could not be done is kept on its project as owed, with why and since
+when (sri show PROJECT lists it under "owed"). "sri due" tries each again,
+and the person's app does it when it is next open. --list only lists.
+"sri act owed-drop" takes off something that is not wanted after all.
+The calendar is different: no bot can make an event in the person's own
+calendar. "sri meeting event MEETING" gives the exact event to make (name,
+description, start, end, who is invited) and notes it as owed. If you can
+reach the person's Google Calendar yourself (a connector), make the event
+there and link it with the "sri act plan-attach" line it prints; then it
+is owed no more. If you cannot, leave it: the person's app makes it when
+it is next open, where they let it act for agents.`,
+  votes: `sri vote topic|message MESSAGE up|down|none
+sri scores [--topics MESSAGE,...] [--messages MESSAGE,...]
+sri top [--kind topic|message] [--stream CHANNEL-NUMBER] [--days N] [--limit N]
+
+The overlay lets each person vote a topic or a message in a public channel
+up or down, once. You cast, change and withdraw the person's own vote: it
+is their one vote, never a second, and it is recorded as cast through you.
+A MESSAGE is its number in Zulip or a link to it (ending in /near/NUMBER);
+a topic is voted on by its first message. "scores" gives the sum of votes
+and the person's own vote for each; "top" the highest-scored. A vote on
+the person's own message or topic is not counted, and the service says so.
+Vote as the person told you to, or would: it stands as theirs.`,
   "follow-up": `sri meeting waiting [PROJECT] [--unowned] [--all]
 sri meeting context MEETING
 sri meeting propose MEETING FILE [--check] [--replace] [--not-held]
@@ -541,7 +599,7 @@ export async function run(
     if (answer.status === 404 && address === "/projects") {
       throw new Fail(
         `The overlay service at ${serviceAddress()} does not keep projects yet.`,
-        "Projects are on the test copy for now: sign in with --service https://mcp.iliad.ac/overlay-test",
+        `The service at ${defaultService} does: sign in there with sri login --service ${defaultService}`,
       );
     }
 
@@ -981,7 +1039,193 @@ export async function run(
     }
 
     result = {done: true, type: action.type, changed, made};
+    // What the app would do next outside the library is done through the
+    // overlay's bot, or noted as owed.
+    const effects = [];
+    for (const effect of effectsOf(action, after)) {
+      // eslint-disable-next-line no-await-in-loop
+      const outcome = await settle(effect);
+      if (outcome) {
+        effects.push(outcome);
+      }
+    }
+
+    if (effects.length > 0) {
+      result = {done: true, type: action.type, changed, made, effects};
+    }
   }
+
+  const effectWords: Record<Effect["what"], string> = {
+    "meetings-thread": "the thread for the project's meetings",
+    "topic-thread": "the topic's own thread",
+    "memo-reminder": "the reminder that the checkpoint's memo is due",
+    "proposals-ready":
+      "the note in the meeting's thread that proposals are ready",
+    calendar: "the meeting's event in Google Calendar",
+  };
+
+  type Outcome = {
+    what: Effect["what"];
+    about: string;
+    done: boolean;
+    owed: boolean;
+    reason: string;
+  };
+
+  // Does one thing a change brings with it outside the library, with the
+  // person's app closed: the overlay's bot posts it, marked as for the
+  // person and through this agent. Where that cannot be, it is noted on
+  // the project as owed, with why, and said. Undefined where nothing is
+  // due.
+  async function settle(effect: Effect): Promise<Outcome | undefined> {
+    const library = store.read();
+    const post = effectPost(library, effect, now());
+    const projectId = effectProject(library, effect);
+    if (!post || projectId === undefined) {
+      return undefined;
+    }
+
+    const what = effectWords[effect.what];
+    const outcome = {...effect, done: false, owed: false, reason: ""};
+    if (post.to === "people" && post.people.length === 0) {
+      // As in the app: nobody is told, and it is not noted as done, since
+      // whoever joins the project before the meeting still is told.
+      say("Nobody else is in the project to remind of the memo.");
+      return {...outcome, reason: "nobody else is in the project"};
+    }
+
+    // The same name every time it is asked, so that a post that went out
+    // and was not written down here is not made twice.
+    const id = `${effect.what}.${effect.about}`;
+    const answer = await asked(
+      "POST",
+      `/projects/${projectId}/posts`,
+      post.to === "channel"
+        ? {
+            id,
+            stream_id: post.channel.id,
+            topic: post.topic,
+            content: post.content,
+          }
+        : {
+            id,
+            user_ids: post.people.map((one) => one.zulipId),
+            content: post.content,
+          },
+    );
+    const posted = z
+      .object({
+        message_id: z.number().optional(),
+        sent: z.array(z.object({user_id: z.number()})).optional(),
+        refused: z
+          .array(z.object({user_id: z.number(), detail: z.string()}))
+          .optional(),
+      })
+      .safeParse(answer.body);
+    const went =
+      answer.status === 200 &&
+      posted.success &&
+      (post.to === "channel"
+        ? posted.data.message_id !== undefined
+        : (posted.data.sent ?? []).length > 0);
+    if (went) {
+      const done = effectDone(library, effect, post, posted.data.message_id);
+      if (done) {
+        store.act(done);
+      }
+
+      const refused = posted.data.refused ?? [];
+      say(
+        `Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}.${
+          refused.length === 0
+            ? ""
+            : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`
+        }`,
+      );
+      outcome.done = true;
+    } else {
+      const why =
+        answer.status === 404 || answer.status === 405
+          ? z.object({detail: z.literal("Not Found")}).safeParse(answer.body)
+              .success || answer.status === 405
+            ? `the overlay service at ${serviceAddress()} does not post for agents yet`
+            : refusal(answer)
+          : answer.status === 200
+            ? `nobody could be sent it: ${(posted.data?.refused ?? []).map((one) => one.detail).join("; ")}`
+            : refusal(answer);
+      try {
+        store.act({
+          type: "owe",
+          projectId,
+          what: effect.what,
+          about: effect.about,
+          reason: why.slice(0, 500),
+          via: session.agent ?? "",
+        });
+      } catch (error) {
+        throw new Fail(
+          `Not posted (${what}): ${why}. And it could not be noted as owed: ${error instanceof Error ? error.message : ""}`,
+        );
+      }
+
+      say(
+        `Not posted: ${what}, because ${why}. It is noted on the project as owed: the person's app does it when it is next open, and sri due tries it again.`,
+      );
+      outcome.owed = true;
+      outcome.reason = why;
+    }
+
+    await sync(touched(library, store.read()));
+    return outcome;
+  }
+
+  // A planned meeting as the event to make of it in a calendar, with what
+  // to run once it is made.
+  const eventFor = (library: SriLibrary, plan: SriPlan) => {
+    const times = planTimes(plan);
+    if (!times) {
+      throw new Fail(
+        `${quote(plan.title)} has no day and time yet: an event needs both.`,
+        "sri act save-plan --id MEETING --date DAY --time HH:MM gives them.",
+      );
+    }
+
+    const event = planEventOf(library, plan);
+    return {
+      meeting: plan.id,
+      summary: event.title,
+      description: event.description,
+      start: times.start.toISOString(),
+      end: times.end.toISOString(),
+      zone: plan.zone,
+      attendees: event.attendees,
+      conference: "a Google Meet link, made with the event",
+      then: `sri act plan-attach --id ${short(plan.id)} --mine true --occurrence '${JSON.stringify(
+        {
+          id: "THE EVENT'S ID",
+          date: plan.date,
+          time: plan.time,
+          zone: plan.zone,
+          minutes: plan.minutes,
+          url: "THE EVENT'S ADDRESS",
+          meet: "ITS MEET LINK",
+        },
+      )}'`,
+    };
+  };
+
+  // A Zulip message, said by its number or by a link to it.
+  const messageId = (word: string | undefined): number => {
+    const found = /(?:^|\/(?:near|with)\/)(\d+)\/?$/.exec(word ?? "")?.[1];
+    if (found === undefined) {
+      throw new Fail(
+        "Say which message: its number in Zulip, or a link to it (one that ends in /near/NUMBER or /with/NUMBER).",
+        "A topic is voted on by its first message.",
+      );
+    }
+
+    return Number(found);
+  };
 
   // What was said where an id belongs, as the id.
   const meant = (
@@ -1203,7 +1447,7 @@ export async function run(
       if (able.data.agents !== true) {
         throw new Fail(
           `The overlay service at ${service} does not let agents sign in yet.`,
-          "Projects and agents are on the test copy for now: sri login --service https://mcp.iliad.ac/overlay-test",
+          `The service at ${defaultService} does: sri login --service ${defaultService}`,
         );
       }
 
@@ -1832,6 +2076,12 @@ export async function run(
       }
 
       const typed = typedAction(info, rest, readFile);
+      if ("by" in typed) {
+        throw new Fail(
+          '"by" is not yours to say: the tool writes the person\'s name and that the change was made through you.',
+        );
+      }
+
       const library = await sync();
       const things = indexOf(library);
       const action = withIds(
@@ -1849,8 +2099,9 @@ export async function run(
         }
 
         if (field.name === "by" && me) {
-          // Whoever makes a change is the person the agent works for.
-          action.by = me.name;
+          // Whoever makes a change is the person the agent works for, and
+          // it is said that it was made through the agent.
+          action.by = throughAgent(me.name, session.agent ?? "");
         } else if (field.required && about && field.name in about.raw) {
           action[field.name] = about.raw[field.name];
         } else if (
@@ -2359,6 +2610,45 @@ export async function run(
           return;
         }
 
+        case "event": {
+          const library = await sync();
+          const plan = planOf(
+            library,
+            rest.filter((word) => !word.startsWith("--")).join(" "),
+          );
+          if (plan.event !== null) {
+            say(
+              `${quote(plan.title)} has its event in the calendar: ${plan.event.url}`,
+            );
+            result = {meeting: plan.id, event: plan.event};
+            return;
+          }
+
+          const event = eventFor(library, plan);
+          say(
+            "The event to make of it, in the person's own Google Calendar (so that its Meet transcript lands in their Drive):",
+          );
+          for (const line of lines(event, namer(indexOf(library)))) {
+            say(line);
+          }
+
+          say("");
+          say(
+            "Until it is linked it is noted on the project as owed: sri due lists it, and the person's app makes it when it is next open, where they let it act for agents.",
+          );
+          await perform({
+            type: "owe",
+            projectId: plan.projectId,
+            what: "calendar",
+            about: plan.id,
+            reason:
+              "it is to be made in the person's own calendar, by their agent or their app",
+            via: session.agent ?? "",
+          });
+          result = event;
+          return;
+        }
+
         case "missing-memos": {
           const library = await sync();
           const within =
@@ -2406,7 +2696,7 @@ export async function run(
           throw new Fail(
             `"sri meeting${verb === undefined ? "" : ` ${verb}`}" is not a command.`,
             [
-              "There is: sri meeting waiting | context MEETING | propose MEETING FILE | missing-memos.",
+              "There is: sri meeting waiting | context MEETING | propose MEETING FILE | missing-memos | event MEETING.",
               "A meeting is read with sri show MEETING and changed with sri act (sri actions lists plan-... for meetings).",
             ],
           );
@@ -2607,6 +2897,168 @@ export async function run(
       }
     },
 
+    async due(words) {
+      const {opts} = parse(words, {list: "flag"});
+      let library = await sync();
+      const due = dueNow(library, now());
+      const things = indexOf(library);
+      const rows = [];
+      for (const one of due) {
+        const about = things.get(one.about);
+        say(
+          `${effectWords[one.what]}, of ${about ? naming(about) : short(one.about)}: ${
+            one.owed
+              ? `owed since ${one.owed.since.slice(0, 16).replace("T", " ")} UTC${one.owed.reason === "" ? "" : `, because ${one.owed.reason}`}`
+              : "due now"
+          }`,
+        );
+        let outcome: Outcome | undefined;
+        let event;
+        if (one.what === "calendar") {
+          const plan = library.plans.find((each) => each.id === one.about)!;
+          event = eventFor(library, plan);
+          say(
+            "  Make this event in the person's own Google Calendar, if you can reach it, and then link it:",
+          );
+          for (const line of lines(event, namer(things), false, "    ")) {
+            say(line);
+          }
+
+          say(
+            "  Otherwise leave it: the person's app makes it when it is next open, where they let it act for agents.",
+          );
+        } else if (!opts.list) {
+          // eslint-disable-next-line no-await-in-loop
+          outcome = await settle(one);
+          library = store.read();
+        }
+
+        rows.push({
+          what: one.what,
+          about: one.about,
+          owed: one.owed ?? null,
+          ...(outcome && {done: outcome.done, reason: outcome.reason}),
+          ...(event && {event}),
+        });
+      }
+
+      if (due.length === 0) {
+        say("Nothing is due or owed.");
+      }
+
+      result = {due: rows};
+    },
+
+    async vote(words) {
+      const {args} = parse(words, {});
+      const kind = args[0];
+      const value = {up: 1, down: -1, none: 0}[args[2] ?? ""];
+      if ((kind !== "topic" && kind !== "message") || value === undefined) {
+        throw new Fail(
+          "sri vote topic|message MESSAGE up|down|none",
+          "sri help votes says how it goes.",
+        );
+      }
+
+      const id = messageId(args[1]);
+      const answer = await asked("PUT", `/votes/${kind}/${id}`, {value});
+      if (answer.status !== 200) {
+        throw new Fail(
+          `Not voted: ${refusal(answer)}.`,
+          answer.status === 403 &&
+            /agent/.test(refusal(answer)) &&
+            /only/.test(refusal(answer))
+            ? "This overlay service does not let an agent vote yet."
+            : [],
+        );
+      }
+
+      const now = z
+        .object({
+          score: z.number(),
+          my_vote: z.number(),
+          my_vote_via: z.string().optional(),
+        })
+        .parse(answer.body);
+      say(
+        `${value === 0 ? "The person's vote is withdrawn" : `The person's vote is ${value === 1 ? "up" : "down"}, cast through you`}. The ${kind}'s score is now ${now.score}.`,
+      );
+      result = {kind, id, ...now};
+    },
+
+    async scores(words) {
+      const {opts} = parse(words, {topics: "value", messages: "value"});
+      const ids = (said: string | undefined): number[] =>
+        (said ?? "")
+          .split(",")
+          .filter((one) => one.trim() !== "")
+          .map((one) => messageId(one.trim()));
+      const body = {topics: ids(opts.topics), messages: ids(opts.messages)};
+      if (body.topics.length + body.messages.length === 0) {
+        throw new Fail(
+          "Say of what: sri scores --topics MESSAGE,MESSAGE --messages MESSAGE,MESSAGE",
+        );
+      }
+
+      const answer = z
+        .object({
+          topics: z.record(z.string(), z.record(z.string(), z.unknown())),
+          messages: z.record(z.string(), z.record(z.string(), z.unknown())),
+        })
+        .parse(await call("POST", "/scores", body));
+      for (const kind of ["topics", "messages"] as const) {
+        for (const [id, one] of Object.entries(answer[kind])) {
+          say(
+            `${kind === "topics" ? "topic" : "message"} ${id}: score ${String(one.score)}, the person's vote ${one.my_vote === 1 ? "up" : one.my_vote === -1 ? "down" : "none"}${one.my_vote_via ? ` (cast through ${String(one.my_vote_via)})` : ""}`,
+          );
+        }
+      }
+
+      result = answer;
+    },
+
+    async top(words) {
+      const {opts} = parse(words, {
+        kind: "value",
+        stream: "value",
+        days: "value",
+        limit: "value",
+        bots: "flag",
+      });
+      const query = new URLSearchParams({
+        kind: opts.kind ?? "topic",
+        ...(opts.stream !== undefined && {stream_id: opts.stream}),
+        ...(opts.days !== undefined && {
+          since: String(now().getTime() / 1000 - Number(opts.days) * 86_400),
+        }),
+        ...(opts.limit !== undefined && {limit: opts.limit}),
+        ...(opts.bots !== undefined && {include_bots: "true"}),
+      });
+      const answer = z
+        .object({
+          kind: z.string(),
+          targets: z.array(
+            z.object({
+              target_id: z.number(),
+              stream_id: z.number(),
+              score: z.number(),
+            }),
+          ),
+        })
+        .parse(await call("GET", `/top?${query.toString()}`));
+      for (const one of answer.targets) {
+        say(
+          `${answer.kind} ${one.target_id}  score ${one.score}  (channel ${one.stream_id})`,
+        );
+      }
+
+      if (answer.targets.length === 0) {
+        say("Nothing has a score above zero there.");
+      }
+
+      result = answer;
+    },
+
     async held(words) {
       const {args, opts} = parse(words, {transcript: "flag"});
       const library = await sync();
@@ -2699,9 +3151,11 @@ export async function run(
             ? ["follow-up"]
             : ["file", "held", "app"].includes(name)
               ? ["app"]
-              : name in details
-                ? [name]
-                : []),
+              : ["vote", "scores", "top"].includes(name)
+                ? ["votes"]
+                : name in details
+                  ? [name]
+                  : []),
       );
       name = "help";
     }

@@ -6,6 +6,12 @@
 export class FakeShareService {
   projects = new Map(); // Id -> {rev, members: Map(user -> role), docs: Map}
   asked = []; // Every request: [user, method, path]
+  // What the bot was asked to post for a person's agent, and why it would
+  // not, where a test says so (`refusePosts`).
+  posts = [];
+  refusePosts;
+  // The votes: "kind/id" -> Map(user -> {value, via}).
+  votes = new Map();
 
   // `via` is what the agent calls itself, when an agent asks for `user`.
   request(user, method, address, body, via = "") {
@@ -15,6 +21,54 @@ export class FakeShareService {
     const answer = (status, value) => ({status, body: value});
     if (url.pathname === "/health") {
       return answer(200, {ok: true, projects: true});
+    }
+
+    // Votes: a person's one vote on a topic or a message, which their
+    // agent may cast for them, marked as cast through it.
+    const scoreOf = (key) => {
+      const cast = this.votes.get(key) ?? new Map();
+      return {
+        score: [...cast.values()].reduce((sum, one) => sum + one.value, 0),
+        my_vote: cast.get(user)?.value ?? 0,
+        my_vote_via: cast.get(user)?.via ?? "",
+      };
+    };
+
+    if (parts[0] === "votes" && method === "PUT") {
+      const key = `${parts[1]}/${parts[2]}`;
+      const cast = this.votes.get(key) ?? new Map();
+      this.votes.set(key, cast);
+      if (body.value === 0) {
+        cast.delete(user);
+      } else {
+        cast.set(user, {value: body.value, via});
+      }
+
+      return answer(200, scoreOf(key));
+    }
+
+    if (parts[0] === "scores" && method === "POST") {
+      const rows = (kind, ids) =>
+        Object.fromEntries(ids.map((id) => [id, scoreOf(`${kind}/${id}`)]));
+      return answer(200, {
+        topics: rows("topic", body.topics),
+        messages: rows("message", body.messages),
+      });
+    }
+
+    if (parts[0] === "top" && method === "GET") {
+      const kind = url.searchParams.get("kind") ?? "topic";
+      return answer(200, {
+        kind,
+        targets: [...this.votes.keys()]
+          .filter((key) => key.startsWith(`${kind}/`))
+          .map((key) => ({
+            target_id: Number(key.split("/")[1]),
+            stream_id: 5,
+            score: scoreOf(key).score,
+          }))
+          .filter((one) => one.score > 0),
+      });
     }
 
     if (parts[0] !== "projects") {
@@ -94,6 +148,48 @@ export class FakeShareService {
         project.files.delete(id);
         return answer(200, listed());
       }
+    }
+
+    // The bot posts for a person whose agent asks, once for each name a
+    // post is asked under.
+    if (parts[2] === "posts" && method === "POST") {
+      if (via === "") {
+        return answer(403, {
+          detail: "the app posts as the person, from Zulip itself",
+        });
+      }
+
+      if (this.refusePosts !== undefined) {
+        return answer(403, {detail: this.refusePosts});
+      }
+
+      const before = this.posts.find(
+        (one) => one.project === parts[1] && one.id === body.id,
+      );
+      if (before) {
+        return answer(200, before.answer);
+      }
+
+      const number = 9000 + this.posts.length;
+      const said =
+        body.user_ids === undefined
+          ? {id: body.id, message_id: number}
+          : {
+              id: body.id,
+              sent: body.user_ids.map((to, at) => ({
+                user_id: to,
+                message_id: number + at,
+              })),
+              refused: [],
+            };
+      this.posts.push({
+        project: parts[1],
+        for: user,
+        via,
+        ...body,
+        answer: said,
+      });
+      return answer(200, said);
     }
 
     if (parts.length === 2 && method === "GET") {

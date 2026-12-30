@@ -230,7 +230,7 @@ test("what an agent reads is the library as the app keeps it, and things are sai
   assert.equal(whole.id, made.meeting);
   assert.equal(whole.minutes, 60);
   const history = (await a.json("show", "write it up")).history;
-  assert.equal(history.at(-1).by, "Ada Park");
+  assert.equal(history.at(-1).by, `Ada Park, through their agent ${agentName}`);
   assert.equal(
     (await a.json("notes", "probe")).notes,
     "First line.\n2nd line.",
@@ -933,4 +933,293 @@ test("reading writes nothing, and a tool older than the app loses nothing of wha
   assert.equal(now.project.tasks[0].status, "done");
   assert.equal(now.project.tasks[0].colour, "red");
   assert.deepEqual(docs.get("budget/2027").body, {euros: 5});
+});
+
+test("what a change brings with it outside the library is posted by the bot, or left owed and done later", async (t) => {
+  const a = await agent(t);
+  const channel = "https://chat.invalid/#narrow/channel/5-probe";
+  const made = await a.act("create-project", {
+    title: "Probe the basis",
+    description: "",
+    channel,
+  });
+  const id = made.made[0].id;
+  // The project's first meeting, planned with no app open: the thread its
+  // meetings are posted in is opened by the bot, for the person, and the
+  // project names it.
+  const planned = await a.json(
+    "act",
+    "plan-meeting",
+    "--projectId",
+    "probe",
+    "--questionId",
+    "null",
+    "--title",
+    "Basis sync",
+  );
+  assert.deepEqual(planned.effects, [
+    {what: "meetings-thread", about: id, done: true, owed: false, reason: ""},
+  ]);
+  assert.equal(a.service.posts.length, 1);
+  const [post] = a.service.posts;
+  assert.equal(post.for, 11);
+  assert.equal(post.via, agentName);
+  assert.equal(post.stream_id, 5);
+  assert.equal(post.topic, "Meetings");
+  assert.match(
+    post.content,
+    /\*\*The meetings of Probe the basis\*\* are posted in this thread/,
+  );
+  const mine = await computer(t, a.service);
+  let library = await mine.sync();
+  assert.equal(
+    library.projects[0].meetings,
+    `${channel}/topic/Meetings/near/${post.answer.message_id}`,
+  );
+  assert.deepEqual(library.projects[0].owed, []);
+  // A second meeting opens no second thread.
+  await a.ok(
+    "act",
+    "plan-meeting",
+    "--projectId",
+    "probe",
+    "--questionId",
+    "null",
+    "--title",
+    "Another",
+  );
+  assert.equal(a.service.posts.length, 1);
+
+  // A topic's thread, where the bot cannot post: said, and left owed.
+  a.service.refusePosts =
+    "the bot is not in that channel: someone in a private channel has to add Overlay to it";
+  const asked = await a.sri(
+    "act",
+    "ask",
+    "--projectId",
+    "probe",
+    "--text",
+    "Is the basis unique?",
+    "--json",
+  );
+  assert.equal(asked.code, 0, asked.stderr);
+  const topic = JSON.parse(asked.stdout);
+  assert.equal(topic.effects[0].done, false);
+  assert.equal(topic.effects[0].owed, true);
+  assert.match(topic.effects[0].reason, /the bot is not in that channel/);
+  const said = await a.ok(
+    "act",
+    "ask",
+    "--projectId",
+    "probe",
+    "--text",
+    "Does it scale?",
+  );
+  assert.match(
+    said,
+    /Not posted: the topic's own thread, because the bot is not in that channel.*noted on the project as owed/s,
+  );
+  library = await mine.sync();
+  assert.equal(library.questions[0].threads.length, 0);
+  assert.equal(library.projects[0].owed.length, 2);
+  const [owed] = library.projects[0].owed;
+  assert.equal(owed.what, "topic-thread");
+  assert.equal(owed.about, library.questions[0].id);
+  assert.equal(owed.for, 11);
+  assert.equal(owed.via, agentName);
+  assert.match(owed.reason, /the bot is not in that channel/);
+  assert.match(
+    await a.ok("show", "probe"),
+    /owed:\n {2}- .*\n {4}what: topic-thread/,
+  );
+  const listed = await a.json("due", "--list");
+  assert.deepEqual(
+    listed.due.map((one) => one.what),
+    ["topic-thread", "topic-thread"],
+  );
+
+  // The bot let in, sri due does the one; the person's own app, opened,
+  // would do the other: what is owed for them is theirs to do.
+  a.service.refusePosts = undefined;
+  mine.store.act({
+    type: "save-question",
+    id: library.questions[1].id,
+    text: library.questions[1].text,
+    detail: "",
+    projectId: id,
+    askedBy: "",
+    threads: [`${channel}/topic/Does.20it.20scale.3F/near/77`],
+  });
+  library = await mine.sync();
+  assert.equal(
+    library.projects[0].owed.length,
+    1,
+    "done by the app, it is owed no more",
+  );
+  const done = await a.ok("due");
+  assert.match(
+    done,
+    /the topic's own thread, of topic "Is the basis unique\?".*owed since/,
+  );
+  assert.match(done, /Posted in Zulip by the overlay's bot/);
+  assert.equal(a.service.posts.length, 2);
+  assert.equal(a.service.posts[1].topic, "Is the basis unique?");
+  library = await mine.sync();
+  assert.deepEqual(library.projects[0].owed, []);
+  assert.equal(library.questions[0].threads.length, 1);
+  assert.match(await a.ok("due"), /Nothing is due or owed/);
+
+  // By the clock: a checkpoint a day ahead with no memo, the person's own.
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
+  await a.ok(
+    "act",
+    "save-plan",
+    "--id",
+    "basis sync",
+    "--date",
+    "2026-12-31",
+    "--time",
+    "09:00",
+    "--zone",
+    "Europe/Amsterdam",
+    "--planType",
+    "checkpoint",
+  );
+  a.world.now = () => new Date("2026-12-30T12:00:00Z");
+  assert.match(
+    await a.ok("due"),
+    /the reminder that the checkpoint's memo is due.*due now\n.*Posted in Zulip by the overlay's bot/s,
+  );
+  assert.deepEqual(a.service.posts[2].user_ids, [12]);
+  assert.match(
+    a.service.posts[2].content,
+    /The weekly memo for \*\*Probe the basis\*\* is due/,
+  );
+  library = await mine.sync();
+  assert.notEqual(
+    library.plans.find((plan) => plan.title === "Basis sync").reminded,
+    "",
+  );
+  assert.match(await a.ok("due"), /Nothing is due or owed/);
+  assert.equal(a.service.posts.length, 3);
+
+  // The calendar: the event to make is handed over and owed until linked.
+  const event = await a.json("meeting", "event", "basis sync");
+  assert.equal(event.start, "2026-12-31T08:00:00.000Z");
+  assert.match(event.summary, /Basis sync/);
+  assert.match(event.then, /sri act plan-attach --id /);
+  library = await mine.sync();
+  assert.deepEqual(
+    library.projects[0].owed.map((one) => one.what),
+    ["calendar"],
+  );
+  assert.match(
+    await a.ok("due"),
+    /the meeting's event in Google Calendar.*owed since.*Make this event/s,
+  );
+  await a.ok(
+    "act",
+    "plan-attach",
+    "--id",
+    "basis sync",
+    "--mine",
+    "true",
+    "--occurrence",
+    JSON.stringify({
+      id: "event-9",
+      date: "2026-12-31",
+      time: "09:00",
+      zone: "Europe/Amsterdam",
+      minutes: 60,
+      url: "https://calendar.invalid/e/9",
+      meet: "https://meet.invalid/abc",
+    }),
+  );
+  library = await mine.sync();
+  assert.deepEqual(library.projects[0].owed, []);
+  assert.match(await a.ok("due"), /Nothing is due or owed/);
+});
+
+test("what an agent does is marked as done through it, and it casts the person's one vote", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  await a.ok(
+    "act",
+    "add-task",
+    "--projectId",
+    "probe",
+    "--text",
+    "Write it up",
+  );
+  await a.ok("act", "set-task", "--id", "write it up", "--status", "done");
+  const todo = await a.json("show", "write it up");
+  assert.equal(
+    todo.history.at(-1).by,
+    `Ada Park, through their agent ${agentName}`,
+  );
+  const lied = await a.sri(
+    "act",
+    "set-task",
+    "--id",
+    "write it up",
+    "--status",
+    "open",
+    "--by",
+    "Ada Park",
+  );
+  assert.equal(lied.code, 1);
+  assert.match(lied.stderr, /"by" is not yours to say/);
+  // An agent may say yes to a proposal, its own too: the record says it did.
+  const cards = await a.file({
+    from: "the notes",
+    cards: [{kind: "decision", text: "Keep the probe."}],
+  });
+  const put = await a.json("meeting", "propose", made.meeting, cards);
+  await a.ok(
+    "act",
+    "follow-accept",
+    "--id",
+    made.meeting,
+    "--cardId",
+    put.cards[0].id,
+  );
+  const meeting = await a.json("show", made.meeting);
+  assert.equal(meeting.follow.by, agentName);
+  assert.equal(
+    meeting.follow.cards[0].decidedBy,
+    `Ada Park, through their agent ${agentName}`,
+  );
+  assert.equal(
+    meeting.decisions[0].by,
+    `Ada Park, through their agent ${agentName}`,
+  );
+
+  // Votes: the person's own, never a second.
+  assert.match(
+    await a.ok(
+      "vote",
+      "topic",
+      "https://chat.invalid/#narrow/channel/5-probe/topic/basis/near/4242",
+      "up",
+    ),
+    /The person's vote is up, cast through you\. The topic's score is now 1\./,
+  );
+  a.service.request(12, "PUT", "/votes/topic/4242", {value: 1});
+  await a.ok("vote", "topic", "4242", "down");
+  assert.deepEqual(
+    [...a.service.votes.get("topic/4242")],
+    [
+      [11, {value: -1, via: agentName}],
+      [12, {value: 1, via: ""}],
+    ],
+  );
+  assert.match(
+    await a.ok("scores", "--topics", "4242"),
+    /topic 4242: score 0, the person's vote down \(cast through Claude in a test\)/,
+  );
+  assert.match(await a.ok("top"), /topic|Nothing has a score/);
+  assert.match(await a.ok("vote", "topic", "4242", "none"), /withdrawn/);
+  assert.equal(a.service.votes.get("topic/4242").size, 1);
+  const bad = await a.sri("vote", "topic", "the basis", "up");
+  assert.match(bad.stderr, /Say which message/);
 });
