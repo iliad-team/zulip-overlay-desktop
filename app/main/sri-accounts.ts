@@ -11,6 +11,8 @@
 //   library.json ...    the library from before accounts were told apart.
 //                       It becomes the library of the first account that
 //                       signs in, by being moved, never copied or deleted.
+//                       A move that fails half way is finished the next
+//                       time an account is told.
 //
 // Meetings with a transcript and the Google sign-in are not kept here (see
 // sri-meetings.ts) and are this computer's, whoever is signed in to Zulip.
@@ -24,8 +26,10 @@ import type {SriOtherLibrary} from "../common/sri.ts";
 
 const noteSchema = z.object({id: z.number().int().positive().nullable()});
 
-// What the library's own folder holds, for moving it.
-const kept = ["library.json", "share.json", "papers"];
+// What the library's own folder holds, for moving it. In this order: the
+// file that says what the library holds goes last, so that a move that is
+// cut short leaves a library that still reads whole where it was.
+const kept = ["papers", "share.json", "library.json"];
 
 export class SriAccounts {
   private readonly base: string;
@@ -93,7 +97,13 @@ export class SriAccounts {
   use(id: number | null): string | undefined {
     fs.mkdirSync(this.base, {recursive: true});
     if (id !== null) {
-      const first = !fs.existsSync(path.join(this.base, "accounts"));
+      // No account was ever told, or the telling of the first one was cut
+      // short (its move failed half way, or the app was stopped): who is
+      // signed in is noted only after the move, so with no note it is
+      // still owed, and what was not moved yet is moved now.
+      const first =
+        !fs.existsSync(path.join(this.base, "accounts")) ||
+        !fs.existsSync(path.join(this.base, "account.json"));
       fs.mkdirSync(path.join(this.base, "accounts", String(id)), {
         recursive: true,
       });

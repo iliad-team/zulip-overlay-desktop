@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -3227,6 +3228,71 @@ test("each Zulip account has a library of its own; the one from before goes to i
     plain.read().projects.map((project) => project.title),
     ["Unnamed owner"],
   );
+});
+
+test("a move of the library from before that is cut short is finished at the next sign-in", async (t) => {
+  const entries = async (directory) => (await fs.readdir(directory)).toSorted();
+  // Something in the library's folder cannot be moved, as when another
+  // program has a file in it open.
+  const real = syncFs.renameSync;
+  const stuck = (name) =>
+    t.mock.method(syncFs, "renameSync", (from, to) => {
+      if (path.basename(from) === name) {
+        throw new Error(`EPERM: operation not permitted, rename '${from}'`);
+      }
+
+      real(from, to);
+    });
+  const cutShortAt = async (name) => {
+    const {library: base, paper, store} = await fixture(t);
+    store.act({type: "create-project", title: "From before", description: ""});
+    await store.importFiles([paper], null);
+    const accounts = new SriAccounts(base);
+    const failing = stuck(name);
+    t.assert.throws(() => accounts.use(11), /EPERM/v);
+    failing.mock.restore();
+    // Nobody was noted, so the app still opens on the library from before,
+    // which says what it holds: the file that does is moved last.
+    t.assert.strictEqual(accounts.last(), undefined);
+    t.assert.strictEqual(accounts.directory(), base);
+    store.use(accounts.directory());
+    t.assert.deepStrictEqual(
+      store.read().projects.map((project) => project.title),
+      ["From before"],
+    );
+
+    // The next time the account is told, what was not moved yet is: the
+    // library is whole in the account's folder, files and all, and nothing
+    // of it is left behind.
+    store.use(accounts.use(11));
+    const moved = store.read();
+    t.assert.deepStrictEqual(
+      moved.projects.map((project) => project.title),
+      ["From before"],
+    );
+    t.assert.strictEqual(moved.papers.length, 1);
+    await fs.access(store.paperPath(moved.papers[0].id));
+    t.assert.deepStrictEqual(await entries(base), ["account.json", "accounts"]);
+    t.assert.deepStrictEqual(await entries(path.join(base, "accounts", "11")), [
+      "library.json",
+      "papers",
+    ]);
+  };
+
+  await cutShortAt("papers");
+  await cutShortAt("library.json");
+
+  // The app was stopped after the account's folder was made and before
+  // anything was moved: the same.
+  const {library: base, store} = await fixture(t);
+  store.act({type: "create-project", title: "From before", description: ""});
+  await fs.mkdir(path.join(base, "accounts", "11"), {recursive: true});
+  store.use(new SriAccounts(base).use(11));
+  t.assert.deepStrictEqual(
+    store.read().projects.map((project) => project.title),
+    ["From before"],
+  );
+  t.assert.deepStrictEqual(await entries(base), ["account.json", "accounts"]);
 });
 
 test("where a next step stands is said with who set it, when and at which meeting; renegotiated, it keeps what it said before", async (t) => {

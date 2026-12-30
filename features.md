@@ -1357,7 +1357,11 @@ meets. None of them has a switch.
   they keep in the library, so all of it changes hands together,
   including what was last seen of shared projects. A library from before
   accounts were told apart goes to the account it says it is of, or else
-  to whoever signs in first; it is moved, not copied. Where that guess
+  to whoever signs in first; it is moved, not copied. Its files are moved
+  before the file that says what it holds, and who is signed in is noted
+  only afterwards: a move that fails half way (a file open in another
+  program, the app stopped) leaves a library that still reads whole where
+  it was and is finished at the next sign-in. Where that guess
   files it under another account than the person is signed in as now, the
   overview's offer of the other libraries is how they get it back: a copy,
   files included, into a library that holds nothing; nothing is ever
