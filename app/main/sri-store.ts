@@ -449,6 +449,8 @@ export class SriStore {
   ): Promise<SriLibrary> {
     this.open();
     const initial = this.read();
+    // Whoever adds a file is whoever is at this computer.
+    const me = initial.people.find((one) => one.id === initial.me)?.name ?? "";
     if (
       projectId !== null &&
       initial.projects.every((project) => project.id !== projectId)
@@ -508,6 +510,7 @@ export class SriStore {
             kind: null,
             description: "",
             ofAnswer,
+            by: me,
           };
         }),
       );
@@ -561,6 +564,7 @@ export class SriStore {
         kind: "own",
         description: "",
         ofAnswer: false,
+        by: library.people.find((one) => one.id === library.me)?.name ?? "",
       });
       this.write(library);
       return id;
@@ -653,11 +657,15 @@ export class SriStore {
           createdAt: now,
           openedAt: null,
           members:
-            library.me === null ? [] : [{personId: library.me, role: "owner"}],
+            library.me === null
+              ? []
+              : [{personId: library.me, role: "owner", as: ""}],
           channel: action.channel,
           shared: false,
           left: false,
           channelPeople: [],
+          meetings: "",
+          links: [],
         });
         break;
       }
@@ -667,7 +675,7 @@ export class SriStore {
         if (action.planId !== null) {
           const plan = find(library.plans, action.planId, "Meeting");
           if (plan.projectId !== project.id) {
-            throw new Error("A meeting's next steps are its own project's.");
+            throw new Error("A meeting's to-dos are its own project's.");
           }
         }
 
@@ -692,7 +700,7 @@ export class SriStore {
         const step = find(
           find(library.projects, action.projectId, "Project").tasks,
           action.id,
-          "Next step",
+          "To-do",
         );
         if (action.ownerId !== undefined) {
           if (action.ownerId !== null) {
@@ -710,7 +718,7 @@ export class SriStore {
         remove(
           find(library.projects, action.projectId, "Project").tasks,
           action.id,
-          "Next step",
+          "To-do",
         );
         break;
       }
@@ -801,7 +809,7 @@ export class SriStore {
               (one) => one.questionId === card.questionId,
             );
             if (!item) {
-              throw new Error("That question is not on this meeting's agenda.");
+              throw new Error("That topic is not on this meeting's agenda.");
             }
 
             item.outcome = (
@@ -916,9 +924,7 @@ export class SriStore {
                 one.id === card.questionId && one.projectId === plan.projectId,
             );
             if (!question) {
-              throw new Error(
-                "That question is not of this meeting's project.",
-              );
+              throw new Error("That topic is not of this meeting's project.");
             }
 
             card.made = card.id;
@@ -1109,6 +1115,7 @@ export class SriStore {
           project.members.push({
             personId: id,
             role: project.members.length === 0 ? "owner" : "member",
+            as: "",
           });
         }
 
@@ -1126,6 +1133,111 @@ export class SriStore {
         }
 
         member.role = action.role;
+        // A manager is that, and nothing beside it.
+        if (action.role === "owner") {
+          member.as = "";
+        }
+
+        break;
+      }
+
+      case "member-as": {
+        const project = find(library.projects, action.id, "Project");
+        const member = project.members.find(
+          (one) => one.personId === action.personId,
+        );
+        if (!member) {
+          throw new Error("Member not found.");
+        }
+
+        // There is one scientific lead: whoever was, is a member again.
+        if (action.as === "lead" && member.role !== "owner") {
+          for (const one of project.members) {
+            if (one.as === "lead") {
+              one.as = "";
+            }
+          }
+        }
+
+        member.as = member.role === "owner" ? "" : action.as;
+        break;
+      }
+
+      case "project-meetings": {
+        find(library.projects, action.id, "Project").meetings = action.thread;
+        break;
+      }
+
+      case "project-link": {
+        const project = find(library.projects, action.id, "Project");
+        if (!project.links.some((one) => one.url === action.url)) {
+          project.links.push({
+            id: crypto.randomUUID(),
+            url: action.url,
+            title: action.title,
+          });
+        }
+
+        break;
+      }
+
+      case "project-unlink": {
+        remove(
+          find(library.projects, action.id, "Project").links,
+          action.linkId,
+          "That link",
+        );
+        break;
+      }
+
+      // The meetings of a sprint, as they were laid out: one series, each
+      // meeting of the type it was given.
+      case "plan-sprint": {
+        const project = find(library.projects, action.projectId, "Project");
+        const id = action.meetings.length > 1 ? crypto.randomUUID() : null;
+        const days = action.meetings.map((one) => one.date).toSorted();
+        // How many weeks lie between its meetings, as most of them do.
+        const weeks =
+          days.length > 1
+            ? Math.max(
+                1,
+                Math.min(
+                  52,
+                  Math.round(daysBetween(days[0]!, days[1]!) / 7) || 1,
+                ),
+              )
+            : 1;
+        for (const one of action.meetings) {
+          library.plans.push(
+            madePlan({
+              id: crypto.randomUUID(),
+              projectId: action.projectId,
+              title: one.title ?? action.title,
+              date: one.date,
+              time: one.time,
+              zone: action.zone,
+              minutes: one.minutes,
+              // Everyone of the project who works in it, and whoever plans it.
+              people: [
+                ...new Set([
+                  ...(library.me === null ? [] : [library.me]),
+                  ...project.members
+                    .filter((member) => member.as !== "observer")
+                    .map((member) => member.personId),
+                ]),
+              ].map((personId) => ({personId, role: ""})),
+              items: [],
+              type: one.planType,
+              objectives: one.objectives ?? action.objectives,
+              place: action.place,
+              parts: partsFor(one.planType),
+              series: id === null ? null : {id, weeks, slot: one.date},
+              ownerId: library.me,
+              createdAt: now,
+            }),
+          );
+        }
+
         break;
       }
 
@@ -1155,7 +1267,7 @@ export class SriStore {
             ? undefined
             : find(library.questions, action.questionId, "Question");
         if (question && question.projectId !== action.projectId) {
-          throw new Error("A meeting is about questions of its own project.");
+          throw new Error("A meeting is about topics of its own project.");
         }
 
         library.plans.push(
@@ -1222,6 +1334,10 @@ export class SriStore {
               time: action.time,
               minutes: action.minutes,
               ...(action.zone !== undefined && {zone: action.zone}),
+              ...(action.objectives !== undefined && {
+                objectives: action.objectives,
+              }),
+              ...(action.place !== undefined && {place: action.place}),
             });
           } else {
             // What was changed of this one is changed of that one.
@@ -1273,13 +1389,12 @@ export class SriStore {
 
         const id = crypto.randomUUID();
         plan.series = {id, weeks: action.weeks, slot: plan.date};
-        if (plan.type === "plain") {
-          retype(plan, "kickoff");
-        }
-
+        // The same meeting again each time: its name and its type. A
+        // sprint's kick-off, checkpoints and round-off are laid out with
+        // `plan-sprint`.
+        const {type} = plan;
         for (let at = 1; at < action.count; at++) {
           const date = dayAfter(plan.date, at * action.weeks * 7);
-          const type = at === action.count - 1 ? "roundoff" : "checkpoint";
           library.plans.push(
             madePlan({
               id: crypto.randomUUID(),
@@ -1293,6 +1408,9 @@ export class SriStore {
               guests: [...plan.guests],
               items: [],
               type,
+              // Where it is held and what it is to bring are the same too.
+              objectives: plan.objectives,
+              place: plan.place,
               parts: partsFor(type),
               decision: "",
               series: {id, weeks: action.weeks, slot: date},
@@ -1687,7 +1805,7 @@ export class SriStore {
             (item) => item.questionId !== question.id,
           );
         } else if (question.projectId !== plan.projectId) {
-          throw new Error("A meeting is about questions of its own project.");
+          throw new Error("A meeting is about topics of its own project.");
         } else if (
           plan.items.every((item) => item.questionId !== question.id)
         ) {
@@ -1711,7 +1829,7 @@ export class SriStore {
           (one) => one.questionId === questionId,
         );
         if (!item) {
-          throw new Error("That question is not on this meeting.");
+          throw new Error("That topic is not on this meeting.");
         }
 
         if (changes.ownerId !== undefined && changes.ownerId !== null) {

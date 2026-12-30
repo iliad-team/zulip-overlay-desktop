@@ -29,7 +29,7 @@
 //                       message in a labelled block; and a button on Muse's
 //                       replies to you that has Muse edit them. Data: Muse's
 //                       compose API. Never sends a message.
-//   F8 SRI question     in the desktop app only: "SRI question" in each
+//   F8 SRI question     in the desktop app only: "Central Command" in each
 //                       message's ⋯ menu hands the message to the app's SRI
 //                       side, which shows a question to look over before it
 //                       is added. Where Muse answers, it is asked to phrase
@@ -128,7 +128,7 @@
     ["gaps", "Time-gap dividers"],
     ["ai", "Tinted AI blocks"],
     ["muse", "Ask Muse while drafting, and edits of Muse's replies"],
-    ["sri", "SRI question from a message"],
+    ["sri", "Central Command: a topic or project from Zulip"],
   ];
 
   const state = {
@@ -2525,11 +2525,11 @@
     const $sri = element(
       "button",
       "zo-sri-button zo-on-hover",
-      "\u2192 SRI question",
+      "\u2192 Central Command",
     );
     $sri.type = "button";
     $sri.title =
-      "Make an SRI question from this message. You look it over in SRI before it is added; Muse phrases it if it can.";
+      "Make a topic of this message in Central Command, or link its thread to a project there. You look it over before anything is added; Muse phrases it if it can.";
     $sri.addEventListener("click", (event) => {
       event.stopPropagation();
       closeMenus();
@@ -2539,8 +2539,11 @@
     // a click on this button and closes on a press anywhere else.
     const $more = element("button", "zo-more-button", "⋯");
     $more.type = "button";
-    $more.title = "Thread, reactions, SRI question";
-    $more.setAttribute("aria-label", "More: thread, reactions, SRI question");
+    $more.title = "Thread, reactions, Central Command";
+    $more.setAttribute(
+      "aria-label",
+      "More: thread, reactions, Central Command",
+    );
     $more.setAttribute("aria-expanded", "false");
     $more.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -3484,7 +3487,7 @@
   // ------------------------------------------- F9: SRI project from a channel
   //
   // One level up from F8: Zulip's own menu of a channel (the ⋮ beside it in
-  // the left sidebar) gets a line "→ SRI project" in the desktop app. It
+  // the left sidebar) gets a line "→ Central Command project" in the desktop app. It
   // hands the channel to the app's SRI side: its name, its description, a
   // link to it and who is in it. SRI shows a dialog with the project to
   // look over; nothing is made until the person says so there. It has the
@@ -3519,7 +3522,7 @@
     $link.setAttribute("role", "menuitem");
     $link.tabIndex = 0;
     $link.title =
-      "Make a project of this channel on the SRI side of the app; you look it over there first";
+      "Make a project of this channel in Central Command; you look it over there first";
     // An arrow where Zulip's own lines have their icon, so that the words
     // stand in line with theirs.
     const $icon = document.createElement("span");
@@ -3528,7 +3531,7 @@
     $icon.textContent = "→";
     const $label = document.createElement("span");
     $label.className = "popover-menu-label";
-    $label.textContent = "SRI project";
+    $label.textContent = "Central Command project";
     $link.append($icon, $label);
     $item.append($link);
     const hand = (event) => {

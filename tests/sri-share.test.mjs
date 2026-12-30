@@ -1375,8 +1375,9 @@ test("where a next step stands, its day and who set what, and a meeting's type, 
   const ada = await computer(t, 11);
   const noor = await computer(t, 12);
 
-  // Ada's project: a series of three meetings, with something noted under
-  // a part of the second and a part of her own on the first; and a next
+  // Ada's project: a sprint of three meetings laid out in one go (a
+  // kick-off, a checkpoint and a round-off), with something noted under a
+  // part of the second and a part of her own on the first; and a next
   // step that came out of the first, with a day, which was said to be at
   // risk at the second and renegotiated there.
   const [project] = ada.store.act({
@@ -1385,24 +1386,25 @@ test("where a next step stands, its day and who set what, and a meeting's type, 
     description: "",
   }).projects;
   const {id} = project;
-  const first = ada.store
-    .act({
-      type: "plan-meeting",
-      projectId: id,
-      questionId: null,
-      title: "Sprint sync",
-    })
-    .plans.at(-1);
-  ada.store.act({
-    type: "save-plan",
-    id: first.id,
+  const sprintMeeting = {time: "15:30", minutes: 45};
+  const [first] = ada.store.act({
+    type: "plan-sprint",
+    projectId: id,
     title: "Sprint sync",
-    date: "2027-01-05",
-    time: "15:30",
-    minutes: 45,
     zone: "Europe/Amsterdam",
-  });
-  ada.store.act({type: "plan-repeat", id: first.id, weeks: 1, count: 3});
+    place: "Room 2",
+    objectives: "Whether the probe holds at every width.",
+    meetings: [
+      {...sprintMeeting, date: "2027-01-05", planType: "kickoff"},
+      {...sprintMeeting, date: "2027-01-12", planType: "checkpoint"},
+      {
+        ...sprintMeeting,
+        date: "2027-01-19",
+        planType: "roundoff",
+        objectives: "Continue, pivot or stop.",
+      },
+    ],
+  }).plans;
   const meetings = (store) =>
     seriesOf(
       store.read(),
@@ -1462,8 +1464,8 @@ test("where a next step stands, its day and who set what, and a meeting's type, 
   ]);
 
   // As it is shared: a step with its day, where it stands and all that was
-  // set of it; a meeting with its type, its parts, what it decided and the
-  // series it is one of.
+  // set of it; a meeting with its type, its parts, what it decided, the
+  // series it is one of, what it is to bring and where it is held.
   const docs = sharedDocs(ada.store.read(), id);
   t.assert.deepStrictEqual(docs.get(`project/${id}`).tasks[0], {
     id: rerun.id,
@@ -1485,6 +1487,10 @@ test("where a next step stands, its day and who set what, and a meeting's type, 
     ],
   );
   t.assert.deepStrictEqual(second.parts, meeting(ada.store, 1).parts);
+  t.assert.deepStrictEqual(
+    [second.objectives, second.place],
+    ["Whether the probe holds at every width.", "Room 2"],
+  );
 
   service.request(11, "POST", "/projects", {id});
   service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
@@ -1509,6 +1515,8 @@ test("where a next step stands, its day and who set what, and a meeting's type, 
     one.parts,
     one.decision,
     one.series,
+    one.objectives,
+    one.place,
   ];
   t.assert.deepStrictEqual(
     meetings(noor.store).map((one) => shape(one)),
@@ -1520,6 +1528,16 @@ test("where a next step stands, its day and who set what, and a meeting's type, 
       ["kickoff", "2027-01-05"],
       ["checkpoint", "2027-01-12"],
       ["roundoff", "2027-01-19"],
+    ],
+  );
+  // What each meeting is to bring, the round-off in words of its own, and
+  // where the sprint's meetings are held.
+  t.assert.deepStrictEqual(
+    meetings(noor.store).map((one) => [one.objectives, one.place]),
+    [
+      ["Whether the probe holds at every width.", "Room 2"],
+      ["Whether the probe holds at every width.", "Room 2"],
+      ["Continue, pivot or stop.", "Room 2"],
     ],
   );
   t.assert.strictEqual(
@@ -1666,7 +1684,7 @@ test("where a next step stands, its day and who set what, and a meeting's type, 
       ]),
       [
         ["blockers", "Blockers", 15, "GPU quota."],
-        ["next", "Next week's commitments", 10, "Noor: the write-up."],
+        ["next", "Next week's to-dos", 10, "Noor: the write-up."],
         ["text", "Any other business", null, ""],
       ],
     );
@@ -1726,16 +1744,12 @@ test("where a next step stands, its day and who set what, and a meeting's type, 
       [
         ids[0],
         "checkpoint",
-        [
-          "Commitment check",
-          "Blockers and key updates",
-          "Next week's commitments",
-        ],
+        ["To-do check", "Blockers and key updates", "Next week's to-dos"],
       ],
       [
         ids[1],
         "checkpoint",
-        ["Blockers", "Next week's commitments", "Any other business"],
+        ["Blockers", "Next week's to-dos", "Any other business"],
       ],
     ],
   );
@@ -1751,6 +1765,532 @@ test("where a next step stands, its day and who set what, and a meeting's type, 
   // Nothing is left for either to send.
   t.assert.strictEqual(sync(service, ada, id), 0);
   t.assert.strictEqual(sync(service, noor, id), 0);
+});
+
+// A project of Ada's that Noor and Sam are in, on a computer of each: who
+// is what in it by name, the project and its shared document on each, and
+// a round in which every computer has synced with nothing left to send.
+async function projectOfThree(t) {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const noor = await computer(t, 12);
+  const sam = await computer(t, 13);
+  const all = [ada, noor, sam];
+  const [{id}] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const projectOf = ({store}) =>
+    store.read().projects.find((one) => one.id === id);
+  const seats = ({store}) =>
+    projectOf({store}).members.map((member) => [
+      store.read().people.find((one) => one.id === member.personId).name,
+      member.role,
+      member.as,
+    ]);
+  const docOf = ({store}) => sharedDocs(store.read(), id).get(`project/${id}`);
+  // What the service has of the project itself.
+  const kept = () => service.projects.get(id).docs.get(`project/${id}`);
+  const everyone = () => {
+    for (const one of [...all, ...all]) {
+      sync(service, one, id);
+    }
+
+    for (const one of all) {
+      t.assert.strictEqual(sync(service, one, id), 0);
+    }
+  };
+
+  // Shared, with Noor and Sam put in it, and on every computer.
+  const share = () => {
+    service.request(11, "POST", "/projects", {id});
+    for (const user of [12, 13]) {
+      service.request(11, "PUT", `/projects/${id}/members/${user}`, {
+        role: "member",
+      });
+    }
+
+    for (const one of all) {
+      one.share.begin(id);
+    }
+
+    everyone();
+  };
+
+  const as = (one, name, what) =>
+    one.store.act({
+      type: "member-as",
+      id,
+      personId: named(one.store, name).id,
+      as: what,
+    });
+  return {
+    service,
+    ada,
+    noor,
+    sam,
+    all,
+    id,
+    projectOf,
+    seats,
+    docOf,
+    kept,
+    everyone,
+    share,
+    as,
+  };
+}
+
+test("who is a project's scientific lead and who an observer, the thread its meetings are posted in and its links reach the others", async (t) => {
+  const {
+    service,
+    ada,
+    noor,
+    sam,
+    all,
+    id,
+    projectOf,
+    seats,
+    docOf,
+    kept,
+    everyone,
+    share,
+    as,
+  } = await projectOfThree(t);
+
+  // A project says nothing of the three until something is said of them.
+  t.assert.deepStrictEqual(
+    [docOf(ada).seats, docOf(ada).meetings, docOf(ada).links],
+    [[], "", []],
+  );
+  // Before she shares it, Ada puts Noor in it and makes her its scientific
+  // lead. As it is shared, that is said of Noor as people are said
+  // everywhere there, and nothing is said of a manager or a plain member.
+  ada.store.act({type: "add-member", id, name: "Noor Haddad"});
+  as(ada, "Noor Haddad", "lead");
+  t.assert.deepStrictEqual(docOf(ada).seats, [
+    {who: {z: 12, n: "Noor Haddad"}, as: "lead"},
+  ]);
+  share();
+  const lead = [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", "lead"],
+    ["Sam Okafor", "member", ""],
+  ];
+  for (const one of all) {
+    t.assert.deepStrictEqual(seats(one), lead);
+  }
+
+  // Sam only looks on; the meetings are posted in one conversation of the
+  // project's channel; and two links bear on it, a Zulip conversation and
+  // a page of the wiki. All of it is so on the other two computers, the
+  // links the same links.
+  const thread =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study/topic/Meetings/with/5001";
+  const conversation =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study/topic/Widths/with/5002";
+  const wiki = "https://wiki.example.org/probe-study";
+  as(ada, "Sam Okafor", "observer");
+  ada.store.act({type: "project-meetings", id, thread});
+  ada.store.act({
+    type: "project-link",
+    id,
+    url: conversation,
+    title: "The widths thread",
+  });
+  ada.store.act({type: "project-link", id, url: wiki, title: ""});
+  t.assert.deepStrictEqual(
+    [docOf(ada).seats, docOf(ada).meetings, docOf(ada).links],
+    [
+      [
+        {who: {z: 12, n: "Noor Haddad"}, as: "lead"},
+        {who: {z: 13, n: "Sam Okafor"}, as: "observer"},
+      ],
+      thread,
+      projectOf(ada).links,
+    ],
+  );
+  everyone();
+  for (const one of all) {
+    t.assert.deepStrictEqual(seats(one), [
+      ["Ada Park", "owner", ""],
+      ["Noor Haddad", "member", "lead"],
+      ["Sam Okafor", "member", "observer"],
+    ]);
+    t.assert.strictEqual(projectOf(one).meetings, thread);
+    t.assert.deepStrictEqual(
+      projectOf(one).links.map(({url, title}) => [url, title]),
+      [
+        [conversation, "The widths thread"],
+        [wiki, ""],
+      ],
+    );
+    t.assert.deepStrictEqual(projectOf(one).links, projectOf(ada).links);
+    t.assert.deepStrictEqual(docOf(one), docOf(ada));
+  }
+
+  // There is one scientific lead: Ada makes Sam it, and on every computer
+  // Noor is a plain member again.
+  as(ada, "Sam Okafor", "lead");
+  t.assert.deepStrictEqual(docOf(ada).seats, [
+    {who: {z: 13, n: "Sam Okafor"}, as: "lead"},
+  ]);
+  everyone();
+  for (const one of all) {
+    t.assert.deepStrictEqual(seats(one), [
+      ["Ada Park", "owner", ""],
+      ["Noor Haddad", "member", ""],
+      ["Sam Okafor", "member", "lead"],
+    ]);
+  }
+
+  // Noor's computer says she only looks on, while Ada's says nothing new:
+  // both are so everywhere.
+  as(noor, "Noor Haddad", "observer");
+  everyone();
+  for (const one of all) {
+    t.assert.deepStrictEqual(seats(one), [
+      ["Ada Park", "owner", ""],
+      ["Noor Haddad", "member", "observer"],
+      ["Sam Okafor", "member", "lead"],
+    ]);
+  }
+
+  // A manager is that and nothing beside it. The service makes Sam one:
+  // on every computer he is the lead no longer, the project's document
+  // names him no more, and a member again he is a plain one.
+  service.request(11, "PUT", `/projects/${id}/members/13`, {role: "owner"});
+  everyone();
+  for (const one of all) {
+    t.assert.deepStrictEqual(seats(one), [
+      ["Ada Park", "owner", ""],
+      ["Noor Haddad", "member", "observer"],
+      ["Sam Okafor", "owner", ""],
+    ]);
+  }
+
+  t.assert.deepStrictEqual(kept().body.seats, [
+    {who: {z: 12, n: "Noor Haddad"}, as: "observer"},
+  ]);
+  // Asked to be the lead while a manager, he is not.
+  as(sam, "Sam Okafor", "lead");
+  t.assert.deepStrictEqual(seats(sam)[2], ["Sam Okafor", "owner", ""]);
+  service.request(11, "PUT", `/projects/${id}/members/13`, {role: "member"});
+  everyone();
+  for (const one of all) {
+    t.assert.deepStrictEqual(seats(one), [
+      ["Ada Park", "owner", ""],
+      ["Noor Haddad", "member", "observer"],
+      ["Sam Okafor", "member", ""],
+    ]);
+  }
+
+  // Noor takes one link away while Ada adds another: both hold. A link
+  // that is there already is not added once more.
+  const paper = "https://arxiv.org/abs/2601.00001";
+  noor.store.act({
+    type: "project-unlink",
+    id,
+    linkId: projectOf(noor).links[0].id,
+  });
+  ada.store.act({type: "project-link", id, url: paper, title: "The paper"});
+  ada.store.act({type: "project-link", id, url: wiki, title: "The wiki"});
+  everyone();
+  for (const one of all) {
+    t.assert.deepStrictEqual(
+      projectOf(one).links.map(({url, title}) => [url, title]),
+      [
+        [wiki, ""],
+        [paper, "The paper"],
+      ],
+    );
+    t.assert.deepStrictEqual(projectOf(one).links, projectOf(ada).links);
+  }
+
+  // The thread is named anew on Sam's computer, and taken away on Noor's
+  // afterwards: so it is for the others each time.
+  const other =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study/topic/Sprint.20meetings/with/5003";
+  sam.store.act({type: "project-meetings", id, thread: other});
+  everyone();
+  t.assert.deepStrictEqual(
+    all.map((one) => projectOf(one).meetings),
+    [other, other, other],
+  );
+  noor.store.act({type: "project-meetings", id, thread: ""});
+  everyone();
+  t.assert.deepStrictEqual(
+    all.map((one) => projectOf(one).meetings),
+    ["", "", ""],
+  );
+
+  // The project's document as an app from before writes it, saying nothing
+  // of who is what: everyone stays what they were on each computer, and
+  // the document says it again.
+  as(ada, "Sam Okafor", "lead");
+  everyone();
+  const {seats: _, ...older} = kept().body;
+  t.assert.strictEqual(
+    service.request(13, "POST", `/projects/${id}/docs`, {
+      changes: [{kind: "project", id, body: older, base: kept().version}],
+    }).body.results[0].accepted,
+    true,
+  );
+  t.assert.strictEqual("seats" in kept().body, false);
+  everyone();
+  for (const one of all) {
+    t.assert.deepStrictEqual(seats(one), [
+      ["Ada Park", "owner", ""],
+      ["Noor Haddad", "member", "observer"],
+      ["Sam Okafor", "member", "lead"],
+    ]);
+  }
+
+  t.assert.deepStrictEqual(kept().body.seats, [
+    {who: {z: 12, n: "Noor Haddad"}, as: "observer"},
+    {who: {z: 13, n: "Sam Okafor"}, as: "lead"},
+  ]);
+});
+
+test("two make someone else the scientific lead at once: the project still has one lead, the same on every computer", async (t) => {
+  const {ada, noor, all, seats, everyone, share, as} = await projectOfThree(t);
+  share();
+  as(ada, "Noor Haddad", "lead");
+  as(noor, "Sam Okafor", "lead");
+  everyone();
+  const leads = all.map((one) =>
+    seats(one)
+      .filter(([, , what]) => what === "lead")
+      .map(([name]) => name),
+  );
+  t.assert.deepStrictEqual(
+    leads.map((names) => names.length),
+    [1, 1, 1],
+  );
+  t.assert.deepStrictEqual(leads[1], leads[0]);
+  t.assert.deepStrictEqual(leads[2], leads[0]);
+});
+
+test("the same link added on two computers at once is one link of the project", async (t) => {
+  const {ada, noor, all, id, projectOf, everyone, share} =
+    await projectOfThree(t);
+  share();
+  const wiki = "https://wiki.example.org/probe-study";
+  ada.store.act({type: "project-link", id, url: wiki, title: "The wiki"});
+  noor.store.act({type: "project-link", id, url: wiki, title: "Wiki"});
+  everyone();
+  for (const one of all) {
+    t.assert.deepStrictEqual(
+      projectOf(one).links.map(({url}) => url),
+      [wiki],
+    );
+    t.assert.deepStrictEqual(projectOf(one).links, projectOf(ada).links);
+  }
+});
+
+test("a project's document written by an app from before, which knows no meetings thread, links or seats, takes none of them away", async (t) => {
+  const {service, ada, all, id, projectOf, seats, kept, everyone, share, as} =
+    await projectOfThree(t);
+  share();
+  const thread =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study/topic/Meetings/with/5001";
+  const wiki = "https://wiki.example.org/probe-study";
+  as(ada, "Noor Haddad", "lead");
+  ada.store.act({type: "project-meetings", id, thread});
+  ada.store.act({type: "project-link", id, url: wiki, title: "The wiki"});
+  everyone();
+  // Sam's app is an earlier one: it writes the document as it knows it,
+  // with a to-do of his ticked or a word of the notes changed.
+  const {
+    seats: _seats,
+    meetings: _meetings,
+    links: _links,
+    ...older
+  } = kept().body;
+  t.assert.strictEqual(
+    service.request(13, "POST", `/projects/${id}/docs`, {
+      changes: [
+        {
+          kind: "project",
+          id,
+          body: {...older, notes: "Written by an earlier app."},
+          base: kept().version,
+        },
+      ],
+    }).body.results[0].accepted,
+    true,
+  );
+  everyone();
+  for (const one of all) {
+    t.assert.strictEqual(projectOf(one).notes, "Written by an earlier app.");
+    t.assert.deepStrictEqual(seats(one)[1], ["Noor Haddad", "member", "lead"]);
+    // The thread is still the one the meetings are posted in (or the app
+    // would make another), and the link is still the project's.
+    t.assert.strictEqual(projectOf(one).meetings, thread);
+    t.assert.deepStrictEqual(
+      projectOf(one).links.map(({url, title}) => [url, title]),
+      [[wiki, "The wiki"]],
+    );
+  }
+});
+
+test("what a meeting is to bring and where it is held reach the others, as does a meeting that repeats as the same meeting again", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const noor = await computer(t, 12);
+  const [{id}] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  // A plain meeting with its objectives and its place, which repeats every
+  // two weeks, three times.
+  const first = ada.store
+    .act({
+      type: "plan-meeting",
+      projectId: id,
+      questionId: null,
+      title: "Reading group",
+    })
+    .plans.at(-1);
+  const reading = {
+    type: "save-plan",
+    title: "Reading group",
+    time: "15:30",
+    minutes: 45,
+    zone: "Europe/Amsterdam",
+  };
+  ada.store.act({
+    ...reading,
+    id: first.id,
+    date: "2027-01-05",
+    objectives: "Read the paper.\nSay what to try.",
+    place: "Room 2",
+  });
+  ada.store.act({type: "plan-repeat", id: first.id, weeks: 2, count: 3});
+  const meetings = ({store}) =>
+    seriesOf(
+      store.read(),
+      store.read().plans.find((one) => one.id === first.id),
+    );
+  const ids = meetings(ada).map((one) => one.id);
+  const planOf = ({store}, which) =>
+    store.read().plans.find((one) => one.id === which);
+  const shared = sharedDocs(ada.store.read(), id).get(`plan/${first.id}`);
+  t.assert.deepStrictEqual(
+    [shared.objectives, shared.place],
+    ["Read the paper.\nSay what to try.", "Room 2"],
+  );
+
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  noor.share.begin(id);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  const everyone = () => {
+    t.assert.strictEqual(sync(service, ada, id), 0);
+    t.assert.strictEqual(sync(service, noor, id), 0);
+    t.assert.strictEqual(sync(service, ada, id), 0);
+  };
+
+  // On Noor's computer it is the same meeting three times, plain as the
+  // first, with no parts, under its name; the first with what it is to
+  // bring and where.
+  t.assert.deepStrictEqual(
+    meetings(noor).map((one) => [
+      one.id,
+      one.title,
+      one.type,
+      one.parts,
+      one.date,
+      one.series.weeks,
+    ]),
+    [
+      [ids[0], "Reading group", "plain", [], "2027-01-05", 2],
+      [ids[1], "Reading group", "plain", [], "2027-01-19", 2],
+      [ids[2], "Reading group", "plain", [], "2027-02-02", 2],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    [planOf(noor, ids[0]).objectives, planOf(noor, ids[0]).place],
+    ["Read the paper.\nSay what to try.", "Room 2"],
+  );
+  t.assert.deepStrictEqual(
+    meetings(noor).map((one) => [one.objectives, one.place]),
+    meetings(ada).map((one) => [one.objectives, one.place]),
+  );
+  t.assert.deepStrictEqual(
+    meetings(noor).map((one) => planName(noor.store.read(), one)),
+    [
+      "Probe study: Reading group",
+      "Probe study: Reading group",
+      "Probe study: Reading group",
+    ],
+  );
+
+  // Noor says where the second is held while Ada says what it is to
+  // bring: both hold on both computers. Saved without either, as the
+  // meeting's day is changed, they stay.
+  noor.store.act({
+    ...reading,
+    id: ids[1],
+    date: "2027-01-19",
+    place: "The library",
+  });
+  ada.store.act({
+    ...reading,
+    id: ids[1],
+    date: "2027-01-19",
+    objectives: "Decide on the widths.",
+  });
+  everyone();
+  noor.store.act({...reading, id: ids[1], date: "2027-01-20"});
+  everyone();
+  for (const each of [ada, noor]) {
+    const {date, objectives, place} = planOf(each, ids[1]);
+    t.assert.deepStrictEqual(
+      [date, objectives, place],
+      ["2027-01-20", "Decide on the widths.", "The library"],
+    );
+  }
+
+  // Both add a line to the first one's objectives at once: neither's is
+  // lost. Taken away on one computer, they are gone from the other.
+  ada.store.act({
+    ...reading,
+    id: ids[0],
+    date: "2027-01-05",
+    objectives: "Read the paper.\nSay what to try.\nAda: bring the plots.",
+  });
+  noor.store.act({
+    ...reading,
+    id: ids[0],
+    date: "2027-01-05",
+    objectives: "Read the paper.\nSay what to try.\nNoor: who presents?",
+  });
+  everyone();
+  t.assert.strictEqual(
+    planOf(noor, ids[0]).objectives,
+    planOf(ada, ids[0]).objectives,
+  );
+  t.assert.match(
+    planOf(ada, ids[0]).objectives,
+    /^Read the paper\.\nSay what to try\.\n(?:Ada: bring the plots\.\nNoor: who presents\?|Noor: who presents\?\nAda: bring the plots\.)$/v,
+  );
+  noor.store.act({
+    ...reading,
+    id: ids[0],
+    date: "2027-01-05",
+    objectives: "",
+    place: "",
+  });
+  everyone();
+  t.assert.deepStrictEqual(
+    [planOf(ada, ids[0]).objectives, planOf(ada, ids[0]).place],
+    ["", ""],
+  );
 });
 
 test("two people say at once where the same next step stands: what each set is kept, and it stands as was last set", async (t) => {
@@ -1804,31 +2344,26 @@ test("whose a meeting is, its memo, its sprint's charter, its summary and its de
   const ada = await computer(t, 11);
   const noor = await computer(t, 12);
 
-  // Ada's project: a sprint of three meetings she planned, which are hers.
+  // Ada's project: a sprint of three meetings she laid out (a kick-off, a
+  // checkpoint and a round-off), which are hers.
   const [project] = ada.store.act({
     type: "create-project",
     title: "Probe study",
     description: "",
   }).projects;
   const {id} = project;
-  const first = ada.store
-    .act({
-      type: "plan-meeting",
-      projectId: id,
-      questionId: null,
-      title: "Sprint sync",
-    })
-    .plans.at(-1);
-  ada.store.act({
-    type: "save-plan",
-    id: first.id,
+  const sprintMeeting = {time: "15:30", minutes: 45};
+  const [first] = ada.store.act({
+    type: "plan-sprint",
+    projectId: id,
     title: "Sprint sync",
-    date: "2027-01-05",
-    time: "15:30",
-    minutes: 45,
     zone: "Europe/Amsterdam",
-  });
-  ada.store.act({type: "plan-repeat", id: first.id, weeks: 1, count: 3});
+    meetings: [
+      {...sprintMeeting, date: "2027-01-05", planType: "kickoff"},
+      {...sprintMeeting, date: "2027-01-12", planType: "checkpoint"},
+      {...sprintMeeting, date: "2027-01-19", planType: "roundoff"},
+    ],
+  }).plans;
   const ids = seriesOf(
     ada.store.read(),
     ada.store.read().plans.find((one) => one.id === first.id),

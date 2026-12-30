@@ -82,6 +82,8 @@ export const sriPaperSchema = z.object({
   // The file of an answer, kept with it: read from the question's page, and
   // no artifact. It goes when its answer goes (see SriStore.act).
   ofAnswer: z.boolean().default(false),
+  // Who added it, by name; "" for one from before that was kept.
+  by: z.string().max(120).default(""),
 });
 
 // The domain of the organization's Google accounts: a Zulip account whose
@@ -109,11 +111,39 @@ export const sriPersonSchema = z.object({
   google: googleAddress.default(""),
 });
 
-// Who is in a project. Its owners are those who let people in.
-export const sriMemberRoles = {owner: "Owner", member: "Member"} as const;
+// Who is in a project. Its managers (`role` owner) are those who let
+// people in. `as` says what else someone is in it: its scientific lead, of
+// whom there is one, or an observer; "" for a manager or a plain member.
+export const sriMemberRoles = {owner: "Manager", member: "Member"} as const;
+// What someone is in a project, as the page says and offers it.
+export const sriMemberSeats = {
+  manager: "Manager",
+  lead: "Scientific lead",
+  member: "Member",
+  observer: "Observer",
+} as const;
+export type SriMemberSeat = keyof typeof sriMemberSeats;
 const members = z
-  .array(z.object({personId: z.uuid(), role: z.enum(["owner", "member"])}))
+  .array(
+    z.object({
+      personId: z.uuid(),
+      role: z.enum(["owner", "member"]),
+      as: z.enum(["", "lead", "observer"]).default(""),
+    }),
+  )
   .max(500);
+
+// The seat a member has.
+export function memberSeat(member: {
+  role: "owner" | "member";
+  as: "" | "lead" | "observer";
+}): SriMemberSeat {
+  return member.role === "owner"
+    ? "manager"
+    : member.as === ""
+      ? "member"
+      : member.as;
+}
 // A link to the Zulip channel a project is discussed in, or "".
 const channelLink = z.union([
   z.literal(""),
@@ -141,6 +171,21 @@ export const sriProjectSchema = z.object({
   // channel: what tells someone newly put in one from someone taken out of
   // the other (see SriWorkspace.syncChannelPeople). This computer's own.
   channelPeople: z.array(z.number().int().positive()).max(2000).default([]),
+  // The one conversation of its channel that its meetings are posted in,
+  // as a link; "" until one is named or made.
+  meetings: channelLink.default(""),
+  // What else bears on it: Zulip conversations and pages elsewhere (the
+  // wiki), each a link with what it is called.
+  links: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        url: z.url({protocol: /^https$/v}).max(2000),
+        title: z.string().trim().max(240).default(""),
+      }),
+    )
+    .max(200)
+    .default([]),
 });
 
 const questionText = z.string().trim().min(1).max(500);
@@ -306,9 +351,9 @@ export function planTemplate(
   switch (type) {
     case "checkpoint": {
       return [
-        {kind: "commitments", title: "Commitment check", minutes: 10},
+        {kind: "commitments", title: "To-do check", minutes: 10},
         {kind: "blockers", title: "Blockers and key updates", minutes: 20},
-        {kind: "next", title: "Next week's commitments", minutes: 10},
+        {kind: "next", title: "Next week's to-dos", minutes: 10},
       ];
     }
 
@@ -320,7 +365,7 @@ export function planTemplate(
         {kind: "text", title: "Success criteria", minutes: null},
         {kind: "text", title: "4-week deliverables", minutes: null},
         {kind: "text", title: "Decision criteria", minutes: null},
-        {kind: "next", title: "Week 1 commitments", minutes: null},
+        {kind: "next", title: "Week 1 to-dos", minutes: null},
       ];
     }
 
@@ -466,7 +511,7 @@ export const sriMemoParts = {
   state: "Current state",
   changed: "What changed",
   blockers: "Blockers",
-  next: "Next week's commitment",
+  next: "Next week's to-dos",
 } as const;
 const memo = z
   .object({
@@ -516,6 +561,10 @@ export const sriPlanSchema = z.object({
   // (the questions in `items` come after them); and for a round-off, what
   // was decided.
   type: planType.default("plain"),
+  // What the meeting is to bring: its objectives or deliverables, in the
+  // person's words; and where it is held, if that is said.
+  objectives: z.string().max(5000).default(""),
+  place: z.string().trim().max(200).default(""),
   parts: z.array(planPart).max(30).default([]),
   decision: z.enum(["", "continue", "pivot", "stop"]).default(""),
   // The series it is one meeting of, if it repeats: every `weeks` weeks.
@@ -683,6 +732,56 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     personId: z.uuid(),
     role: z.enum(["owner", "member"]),
   }),
+  // What else a member is in the project: its scientific lead (the one
+  // who was is a plain member then), an observer, or neither.
+  z.object({
+    type: z.literal("member-as"),
+    id: z.uuid(),
+    personId: z.uuid(),
+    as: z.enum(["", "lead", "observer"]),
+  }),
+  // The conversation a project's meetings are posted in; and a link to
+  // what else bears on the project, added or taken away.
+  z.object({
+    type: z.literal("project-meetings"),
+    id: z.uuid(),
+    thread: channelLink,
+  }),
+  z.object({
+    type: z.literal("project-link"),
+    id: z.uuid(),
+    url: z.url({protocol: /^https$/v}).max(2000),
+    title: z.string().trim().max(240).default(""),
+  }),
+  z.object({
+    type: z.literal("project-unlink"),
+    id: z.uuid(),
+    linkId: z.uuid(),
+  }),
+  // A sprint's meetings, planned in one go: a series in the project, each
+  // meeting with its own day, time, type and, where said, name, length and
+  // objectives; all in one time zone and place.
+  z.object({
+    type: z.literal("plan-sprint"),
+    projectId: z.uuid(),
+    title,
+    zone: planZone,
+    place: z.string().trim().max(200).default(""),
+    objectives: z.string().max(5000).default(""),
+    meetings: z
+      .array(
+        z.object({
+          date: day,
+          time: clock.nullable(),
+          minutes: planLength.default(60),
+          planType,
+          title: title.optional(),
+          objectives: z.string().max(5000).optional(),
+        }),
+      )
+      .min(1)
+      .max(52),
+  }),
   z.object({
     type: z.literal("drop-member"),
     id: z.uuid(),
@@ -712,6 +811,9 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     zone: planZone.optional(), // Left out, it stays as it is
     planType: planType.optional(),
     scope: z.enum(["one", "following", "all"]).default("one"),
+    // Left out, these stay as they are.
+    objectives: z.string().max(5000).optional(),
+    place: z.string().trim().max(200).optional(),
   }),
   // Makes a meeting the first of a series: `count` meetings in all, one
   // every `weeks` weeks. The first is then a kick-off, the last a
@@ -1435,7 +1537,7 @@ function planQuestions(library: SriLibrary, plan: SriPlan): string[] {
   return plan.items.map(
     (item) =>
       library.questions.find((one) => one.id === item.questionId)?.text ??
-      "A question since deleted",
+      "A topic since deleted",
   );
 }
 
@@ -1465,7 +1567,13 @@ export function planName(
   const lead = planLead(library, plan);
   const more = questions.length > 1 ? ` (+${questions.length - 1} more)` : "";
   const led = lead ? ` · led by ${lead.name}` : "";
-  const start = project === "" ? "" : `${project}: `;
+  // A meeting whose own name begins with its project's (as the sprint
+  // planner names them) does not say the project twice.
+  const start =
+    project === "" ||
+    plan.title.trim().toLowerCase().startsWith(`${project.toLowerCase()}:`)
+      ? ""
+      : `${project}: `;
   const own = planNameIsBare(plan, questions) ? "" : plan.title.trim();
   // A kick-off, a checkpoint or a round-off says so, with which of its
   // series it is.
@@ -1528,7 +1636,7 @@ export function planAgenda(library: SriLibrary, plan: SriPlan): string {
       .filter(Boolean)
       .join(" · "),
     ...(lines.length === 0
-      ? ["Agenda: no question yet."]
+      ? ["Agenda: no topic yet."]
       : ["Agenda:", ...lines.map((line, index) => `${index + 1}. ${line}`)]),
   ]
     .filter(Boolean)
@@ -1578,6 +1686,10 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
                 ]),
           ].join(", ")}`,
         ]),
+    ...(plan.place.trim() === "" ? [] : [`**Where:** ${plan.place.trim()}`]),
+    ...(plan.objectives.trim() === ""
+      ? []
+      : ["", "**Objectives and deliverables**", plan.objectives.trim()]),
     ...plan.parts.flatMap((part) => [
       "",
       `**${part.title}**${part.minutes === null ? "" : ` (${part.minutes} min)`}`,
@@ -1592,8 +1704,8 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
       );
       return [
         "",
-        `**${index + 1}. ${question?.text ?? "A question since deleted"}**`,
-        ...line("Goal", item.goal),
+        `**${index + 1}. ${question?.text ?? "A topic since deleted"}**`,
+        ...line("Objectives", item.goal),
         ...line("Owner", name(item.ownerId)),
         ...line("Success", item.success),
         ...line("To try", item.toTry),
@@ -1645,10 +1757,7 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
 
 // What this side of the app is called where people read its name. The
 // code, the library's folder and the research collection keep "SRI".
-export const workspaceName = "Central command";
-
-// The channel folder in Zulip that the channels made for projects go into.
-export const projectsFolder = "Projects";
+export const workspaceName = "Central Command";
 
 export function emptyLibrary(): SriLibrary {
   return {
@@ -2041,6 +2150,10 @@ export type SriMeetingsRead =
   | {
       state: "ready";
       connected: boolean;
+      // Whether that sign-in may use the calendar: one from before the app
+      // asked for it may not, until Google is asked once more. Left out by
+      // what does not say, which is taken as yes.
+      calendar?: boolean;
       // The address of the Google account signed in; "" if none is, or it
       // was signed in before the address was kept.
       account: string;

@@ -217,75 +217,107 @@ it is kept).
   Meetings with a transcript and the Google sign-in are not
   part of this: they are kept under the home folder and are this
   computer's.
-- The side is called **Central command** where people read its name
+- The side is called **Central Command** where people read its name
   (`workspaceName` in `app/common/sri.ts`, one place to change it); the
   code, the library's folder, this file and the feature register keep
-  "SRI", and so do the overlay's two lines on the Zulip side ("→ SRI
-  question", "SRI project") and the tool in `sri-cli/`.
+  "SRI", and so does the tool in `sri-cli/`. The overlay's two lines on
+  the Zulip side say the name too ("→ Central Command", "Central Command
+  project"), in words of their own in `overlay.js`, which does not read
+  `workspaceName`: a change of the name is made there as well.
+- **The words people read and the words the code keeps.** The column of
+  panels reads Overview, Meetings, Projects, Topics, Artifacts, Agents
+  (`pages` in `sri.ts`). What people read as a **topic** is a `question`
+  in the code, the library and the shared documents (`SriQuestion`,
+  `questions`, the action `ask`, the pages `questions` and `question`).
+  A **to-do** is a `task` in the data (`tasks`, `add-task`, `set-task`)
+  and a step in the page's code (`stepForm`, `stepRow`, `planSteps`); the
+  part of a checkpoint that goes through them keeps the kind
+  `commitments`, and the request to Muse its field of that name. A
+  project's **manager** is `role: "owner"`, in the library and on the
+  service. **Artifacts** are `papers`. None of these was renamed in the
+  data, so older libraries, the service's documents and `sri-cli` read as
+  before; a label written for people takes the word people read. This
+  file uses the words people read, and the code's where it names code.
 - **Overview** is the start page, built around what the person has to do
-  and the meetings ahead (`homePanel`). "Your to-dos" are the open next
-  steps of the projects that are the person's or nobody's yet, ticked off
+  and the meetings ahead (`homePanel`). "Your to-dos" are the open to-dos
+  of the projects that are the person's or nobody's yet, ticked off
   where they stand; one line under them says what else waits (meetings to
-  look at, artifacts not yet marked, questions not sent). "Upcoming
+  look at, artifacts not yet marked, topics not sent). "Upcoming
   meetings" are the planned meetings and events ahead (`ahead`), a meeting
   with who leads it, its agenda and what is to be read. "Projects" says
   for each project, in its colour (`projectColor`: the colour Zulip shows
   its channel in, or one of its own by its id), its next meeting, how its
-  questions stand and its first open next steps. Above every page is a command
+  topics stand and its first open to-dos. Above every page is a command
   line (Cmd/Ctrl+K) that searches everything and runs commands; typing words
-  nothing matches offers to ask them as a question or to start a project
+  nothing matches offers to add them as a topic or to start a project
   with that name.
-- **Questions & answers** is one panel, because a question and its answers
-  are read together. A question is what the research is built around: a
-  short title, a statement, who asked, and links to the Zulip threads it
-  came out of. The list holds every question, newest first, and can be
+- **Topics** is one panel, because a topic and its answers
+  are read together. A topic is what the research is built around: a
+  short title, a statement, who asked, and links to its Zulip threads.
+  The list holds every topic, newest first, and can be
   narrowed to the open, the sent or the answered; each says where it stands
-  and, once answered, by whom and with what verdict. In the list a question
+  and, once answered, by whom and with what verdict. In the list a topic
   opens only as far as its statement; **Details** leads to its own page,
   where the statement, the threads and each answer are set out in labelled
-  blocks. A question is open until it goes out in a bundle, to Anthropic or
+  blocks. A topic is open until it goes out in a bundle, to Anthropic or
   to our swarm, and sent until an answer is posted. **Bundle open
-  questions** copies the chosen questions as text and marks them sent; SRI
-  itself sends nothing.
-- **Which questions are listed** is also narrowed by project and by person:
-  under the box that poses a question stand the projects, each with how
-  many questions it holds, and "No project"; any number can be chosen at
+  topics** copies the chosen topics as text and marks them sent.
+- **A topic is a conversation in Zulip.** When a topic is added in a
+  project whose channel is known and it names no thread, the window opens
+  one for it (`topicThread` in `sri.ts`, called from `apply` after an
+  `ask` with a project): `zulipPost` into the project's channel, under a
+  Zulip topic of the topic's words cut to 60 characters, with the words
+  in bold and the statement under them, or a line saying that it is a
+  topic of that project, opened in Central Command, and by whom. The link
+  is saved on the topic (`save-question`, `threads`). With no project, no
+  channel or no Zulip tab signed in, nothing is posted and nothing is
+  said; it is not tried again by itself. A topic that comes in from the
+  service is not an `ask` here, so the app of whoever added it is the
+  only one that posts. The page's act `topic-thread` does the same for a
+  topic that has no thread and says why not: the button for it stands on
+  the topic's own page, under "Zulip threads", while it has none.
+- **Which topics are listed** is also narrowed by project and by person:
+  under the box that adds a topic stand the projects, each with how
+  many topics it holds, and "No project"; any number can be chosen at
   once, and "All" lets them go (`narrowed` in `sri-views.ts`). The people
-  who work on some question stand under them in the same way. The counts
+  who work on some topic stand under them in the same way. The counts
   beside Open, Sent and Answered are of what is listed. With exactly one
-  project chosen, a question posed there is posed in that project
+  project chosen, a topic added there is added in that project
   (`soleProject`). A project deleted while chosen narrows nothing.
-- **Who works on a question** is said on its page, under "Working on it":
+- **Who works on a topic** is said on its page, under "Working on it":
   names, added one at a time and taken off with the mark beside each
   (`question-people`; each name once, whatever its case). They are names
-  and nothing more: the library is this computer's, so nobody else sees
-  them and nobody is told. Names already in the library and those of who
+  and nothing more: nobody is told. Names already in the library and those of who
   was in the meetings kept here are offered while one is typed
-  (`knownPeople`). In the list a question shows its people as small tags.
-- **Days.** A question is asked on the day it is written down here, and an
+  (`knownPeople`). In the list a topic shows its people as small tags.
+- **Days.** A topic is asked on the day it is written down here, and an
   answer given on the day it is posted, unless another day is said: both
   dialogs have the day to change (`askedOn`, `answeredOn`; `askedDay` and
-  `answeredDay` in `app/common/sri.ts` say which day counts). A question
+  `answeredDay` in `app/common/sri.ts` say which day counts). A topic
   made from a Zulip message is asked on the day the message was posted.
-- A question can be made **from a Zulip message**: "→ SRI question" in the
+- A topic can be made **from a Zulip message**: "→ Central Command" in the
   message's ⋯ menu (overlay feature F8, desktop app only) hands the message
-  to SRI, which comes up with a dialog holding the question to look over:
+  to SRI, which comes up with the dialog "Topic from a Zulip message"
+  holding the topic to look over:
   title and statement in the message's own words, who posted it, and a link
-  back to it. Nothing is added until "Add question". Where Muse answers, the
+  back to it. "What it becomes" chooses between a topic, which then has
+  the message's thread as its own, and only a relevant thread of the
+  project chosen: that is a `project-link` with the title as what the
+  link is called, and no `ask`. Nothing is added until "Add topic". Where Muse answers, the
   overlay also asks it to phrase the message as a question; its wording
   arrives a minute or two later and replaces only the fields that were not
   changed meanwhile, and "asked by" then says "phrased by Muse". The message
   comes through the main process, which takes it only from a Zulip page of
   the overlay's organization (`sri-question-from-post`).
-- **Answers** are posted from a question's page, with who gave them, a
+- **Answers** are posted from a topic's page, with who gave them, a
   verdict in the words of Iliad's question list, key points (a line
   "Covered: ..." becomes a block named Covered) and optionally a file that
   holds the full answer, attached in the answer's dialog and read from the
-  question's page. That file is the answer's own and no artifact: it is
-  not listed in My artifacts, is not chosen from them, and goes when it is
+  topic's page. That file is the answer's own and no artifact: it is
+  not listed in Artifacts, is not chosen from them, and goes when it is
   taken off its answer or the answer is deleted (`ofAnswer` in
   `app/common/sri.ts`; the end of `SriStore.act`). Libraries from when an
-  answer named an artifact are put right by `SriStore.adoptAnswerFiles`. Among the answered questions the list counts
+  answer named an artifact are put right by `SriStore.adoptAnswerFiles`. Among the answered topics the list counts
   the verdicts, and a count narrows the list to that verdict. A new library
   starts with three sample pairs from the list (`app/main/sri-samples.ts`).
   They are marked as examples (`sample`), say "Example" where they are
@@ -298,7 +330,7 @@ it is kept).
   name in the list are set in the same tone; an answer written here keeps
   the plain card. The tone has dark-scheme values. The command panel look
   uses peach for other things, so there a model's answer has a dashed line
-  around it instead. Questions carry no such mark yet: "asked by" is free
+  around it instead. Topics carry no such mark yet: "asked by" is free
   text.
 - **Meetings** are the app's own: it fetches Google Meet transcripts,
   has a model prepare them, and takes them through review, all in the main
@@ -489,8 +521,17 @@ it is kept).
   runs apart from the page and cannot reach into it); keys pressed while
   that page has the focus are handed back to the bar. The page that shows a
   PDF cannot find words, and the bar says so.
-- **My projects** group artifacts, next steps, questions and notes. Notes are
-  saved as they are typed.
+- **Projects** group topics, planned meetings, to-dos, notes, artifacts
+  and links. Notes are saved as they are typed. The Projects page lists
+  them by the channel folder Zulip has each one's channel in
+  (`projectsPanel`): a section for each folder by name, then "Other" for
+  a channel in no folder, then "No Zulip channel". Which folder a channel
+  is in comes with the colours: `zulipColors` in `sri-zulip.ts` reads
+  each subscription's `folder_id` and the organization's folders
+  (`/json/channel_folders`), and `loadColors` keeps them for the page
+  (`channelFolders`, `folderNames`), once a minute and nowhere on disk.
+  With no Zulip tab signed in, or on a Zulip without folders, every
+  project with a channel stands under "Other".
 - **People.** The library knows people (`people` in the library,
   `SriPerson`): the organization's Zulip accounts, and names added by
   hand. Whenever SRI is looked at, though not more than every ten minutes,
@@ -510,52 +551,95 @@ it is kept).
   make a private channel named after the project with the project's people
   who have a Zulip account in it (`createChannel` in `sri.ts`,
   `zulipCreateChannel`); a channel of that name that is there already is
-  linked to instead. The other way round, "→ SRI project" in a channel's
+  linked to instead. Before it is made, a dialog asks which of the
+  organization's channel folders it goes into (`chooseFolder`), with
+  "Other (no folder)" chosen at first; `zulipCreateChannel` takes the
+  folder's number or null, and no longer looks for or makes a folder
+  called "Projects". Given up, no channel is made. The other way round,
+  "→ Central Command project" in a channel's
   own menu on the Zulip side (overlay feature F9) hands the channel to
   SRI, which shows the new-project dialog filled in from it
   (`draftProject`); the people in the channel who are known here are put
-  in the project when it is made. A question made from a message in a
+  in the project when it is made. A topic made from a message in a
   project's channel is filed under that project.
-- **A project has people** (its page, under People): each an owner or a
-  member. Whoever makes a project is its owner; someone is added by name,
+- **The New project dialog** (`projectDialog`) also takes the project's
+  other people as names separated by commas, which have to be names the
+  library knows, and has a box, ticked at first, that brings up the
+  sprint planner (below) once the project is made, after its channel if
+  one is made too. The Edit project dialog has the project's **meetings
+  thread** instead: a link to one conversation of its channel
+  (`meetings`, `project-meetings`), left empty for the app to make.
+- **A project has people** (its page, under People): each its manager,
+  its scientific lead, a member or an observer (`sriMemberSeats`). In the
+  data a member has a `role`, `owner` or `member`, which is the service's
+  word and decides who may put people in and take them out, and beside
+  it `as`: `lead`, `observer` or nothing (`memberSeat` gives the one word
+  the page shows). `setSeat` in `sri.ts` takes the page's choice apart
+  again: the role goes to the service for a shared project
+  (`shareMember`) or to `member-role`, and what else someone is to the
+  action `member-as`, which keeps one lead a project and leaves a manager
+  nothing beside. Lead and observer carry no rights. An observer is left
+  out of the meetings `plan-sprint` makes and of the memo reminder
+  (`remindMemos`); nothing else reads `as`. Whoever makes a project is
+  its manager; someone is added by name,
   the accounts not yet in it being offered. A project may name its **Zulip
   channel**, a link shown under its title that opens on the Zulip side.
   All of this is kept on this computer like the rest of the library:
   nobody is told that they were added, and nobody else sees the project,
   until it is on the overlay service (below), which it is from when it is
-  made. A next step (`tasks`) says whose it is (`ownerId`) and the planned
+  made. A to-do (`tasks`) says whose it is (`ownerId`) and the planned
   meeting it came out of (`planId`), and is changed one at a time
   (`add-task`, `set-task`, `delete-task`), so that two people's changes
-  to different steps do not meet. A channel made for a project goes into
-  Zulip's channel folder "Projects" (`projectsFolder`): the folder is
-  looked for by name, made if Zulip lets the person (an administrator),
-  and otherwise the channel is made outside it and the notice says so.
-  For a project with a channel, its owner's app keeps the project's
+  to different to-dos do not meet. The form that adds one (`stepForm`,
+  on a project's page and on a meeting's) will not be sent without whose
+  it is, and fills in the day with the project's next meeting
+  (`nextMeetingDay`), or on a meeting's page with the meeting after it;
+  the action itself still takes a to-do that is nobody's, as the tool and
+  older libraries have them.
+  For a project with a channel, a manager's app keeps the project's
   people and the channel's the same (`syncChannelPeople`, once a minute):
   `channelPeople` of the project, this computer's own, holds who was in
   both when they were last compared, which is what tells an addition on
   one side from a removal on the other.
+- **Relevant threads and pages** (`links` of a project; `project-link`,
+  `project-unlink`): links that bear on a project, each https and with
+  what it is called, added on the project's page as a link followed by
+  its name (the form `add-link`) or from a Zulip message (F8). The same
+  address is kept once. A link to a Zulip conversation or channel is
+  shown and opened like any other in SRI, on the Zulip side; any other
+  is handed to the main process (`sri-open-link`), which checks again
+  that it is https and opens it in the person's browser
+  (`shell.openExternal`).
 - **Planned meetings** (`plans` in the library, `SriPlan`) are a second
   kind of meeting beside those with a transcript: one that is still to be
-  held. A planned meeting lives in one project and is about questions of
-  that project only; a question filed elsewhere or deleted is off it, and
+  held. A planned meeting lives in one project and is about topics of
+  that project only; a topic filed elsewhere or deleted is off it, and
   a project that is deleted takes its meetings with it (`tidyPlans`).
-  - It is planned with **Plan a meeting** on a question's page (the
-    question is then on its list, and names it), on a project's page, or
-    with New meeting on the Meetings page, which lists what is planned
-    across the projects above the meetings held. A question's page says
+  - It is planned with **Plan a meeting** on a topic's page (the
+    topic is then on its list, and names it), with **Plan a (recurring)
+    meeting** on a project's page, or with the link of that name on the
+    Meetings page and the overview, which opens the dialog New meeting.
+    The Meetings page lists what is planned
+    across the projects above the meetings held. A topic's page says
     when the next meeting about it is and when the last was held
-    (`questionPlans`); a question in no project says that it needs one.
-  - On its own page each question has what the meeting is to reach on it:
-    the goal, who owns it, what counts as success, what is going to be
-    tried and what has been tried. The boxes are typed into where they
+    (`questionPlans`); a topic in no project says that it needs one.
+  - On its own page a meeting has a box **Objectives and deliverables**
+    above the agenda (`objectives`, saved through `save-plan` by
+    `changePlanRecord`) and may say where it is held (`place`, in Edit).
+    Each topic on the agenda has one box of the same name, which is the
+    item's `goal`, and once the meeting is held one for what was agreed.
+    The item's `ownerId`, `success`, `toTry` and `tried` have no box any
+    more: the data keeps them, they are shared, and `planMarkdown` still
+    posts what an older meeting holds of them. The meeting's own
+    `objectives` and `place` are in `planMarkdown` too, and so in what
+    is posted and in the calendar event's description. The boxes are typed into where they
     stand and kept when left, without the page being drawn afresh
-    (`changePlanItem`). More questions of the project are added from a
+    (`changePlanItem`). More topics of the project are added from a
     list of those not yet on it.
   - **Who is in it** (`planPeople`): whoever planned it, from the start
     (they can take themselves out like anyone else; in the calendar, the
     person whose calendar the event is in is marked as coming); whoever
-    owns a goal, for that reason alone; and anyone added by name. Each may have a role, typed freely,
+    an item names as its owner, which the page no longer sets; and anyone added by name. Each may have a role, typed freely,
     with Moderator, Lead and Audit offered (`sriPlanRoles`). Whoever is in
     the Zulip channel of the meeting's project and not yet in the meeting
     is suggested above the box, one at a time or all at once: Zulip is
@@ -571,14 +655,16 @@ it is kept).
     computer's, in this computer's too. `planTimes` gives the moment
     (`zonedMoment`), which is what the calendar gets. A meeting from before
     zones were kept has none, and its time is taken as this computer's.
-  - **New meeting** on the Meetings page asks for the project, or makes
+  - **The dialog New meeting** asks for the project, or makes
     one: with "A new project…" chosen, and always where there is no
     project yet, it asks for the new project's name.
-  - Its name, day, time and length are changed with Edit. **Mark as held**
-    gives each question a box for what was agreed and what happens next.
+  - Its name, day, time, length and place are changed with Edit, which on
+    a meeting without a day reads "Set the time, or make it repeat".
+    **Mark as held**
+    gives each topic a box for what was agreed and what happens next.
   - Its page shows the people as names across the top (**Add members**
     opens the full list with roles) and keeps the middle for the agenda and
-    the **to-dos**: next steps of the project with this meeting as their
+    the **to-dos**: to-dos of the project with this meeting as their
     `planId`. **To read beforehand** (`reading`) names artifacts of this
     library; `paperId` is this computer's own and is not shared, the name
     and, once the file is in Zulip, its `url` are.
@@ -586,12 +672,17 @@ it is kept).
     roundoff). `planTemplate` gives the **parts** its agenda starts with
     (`parts`: name, minutes, notes, and a `kind` that says what the part
     shows besides: `commitments` the to-dos of the meeting before it in
-    its series, `next` this meeting's own to-dos, `decision` the
+    its series (the part reads "To-do check"), `next` this meeting's own
+    to-dos, `decision` the
     round-off's choice kept in `decision`, `blockers`, `text`). Giving a
     meeting another type drops the parts nothing was noted under and puts
     the new type's in front (`retype`).
   - A **series** is made of meetings that are each a plan of their own,
-    held together by `series.id` (`plan-repeat`). `series.slot` is the day
+    held together by `series.id`. `plan-repeat` makes a meeting the first
+    of one, and the meetings after it are the same meeting again: they
+    take its name, its type, its place and its objectives. (It used to make the first a kick-off,
+    the last a round-off and those between checkpoints; that is the
+    sprint planner's work now.) `series.slot` is the day
     the series' rule gives a meeting: it moves when the series is moved
     ("this and following", "all": `seriesScope`) and stays when the one
     meeting is moved, which is how the meeting's occurrence in the one
@@ -602,21 +693,53 @@ it is kept).
     only where its time, length or people differ; `event.master` on each
     meeting names the repeating event. One occurrence is brought up to
     date or cancelled by the same code as an event of its own.
-  - A next step (`tasks`) has `due`, `status` and `history`; `done` is kept
+  - **The sprint planner** ("Plan sprint meetings" on a project's page,
+    and after a project is made) is two dialogs in `sri.ts`.
+    `sprintDialog` asks how many weeks (2 to 26), the length, the first
+    day and time, what the meetings are called, the sprint's objectives
+    and deliverables, topics to open, and for a project without a channel
+    whether to link one or make one. `sprintProposal` lays out a kick-off,
+    a checkpoint for each week between and a round-off a week apart, each
+    with its day and time, and its name, type, length and objectives
+    behind "More of this meeting", with one time zone and place for all.
+    Nothing is made before its button: then a linked channel is saved,
+    each topic is an `ask`, and one action `plan-sprint` makes the
+    meetings as one series (`series.weeks` is the distance between its
+    first two days, in weeks), each with the parts of its type, the
+    person as its owner and the project's people in it but for
+    observers. A channel that is to be made is made after the dialog has
+    shut, since it asks for its folder, so topics opened in the same go
+    get no thread.
+  - A to-do (`tasks`) has `due`, `status` and `history`; `done` is kept
     beside `status` and the two are made to agree when a library is read,
     for libraries and tools that write only `done`. `set-task` records a
     change of status with who made it and on which meeting's page, and for
     "renegotiated" the words and day from before.
-  - In a calendar the meeting is named by `planName` (project, question,
+  - In a calendar the meeting is named by `planName` (project, topic,
     how many more, who leads: whoever is in it as Lead, failing that as
     Moderator), and its description begins with `planAgenda`.
-  - **Post as a thread in the project's Zulip channel** posts the meeting
-    as it stands (`planMarkdown`) into the channel the project names, in a
-    topic made of its day and name (`planTopic`), under the name of whoever is signed in
-    to Zulip (`zulipPost` in `sri-zulip.ts`). What is to be read is put in
+  - **The meetings thread.** A project has one conversation in its
+    channel where its meetings are posted (`meetings` on the project, a
+    link). `meetingsThread` in `sri.ts` gives its Zulip topic: the one the
+    project names, or, where it names none, one it opens there and then,
+    called "Meetings", with one line saying what the thread is for, and
+    notes on the project (`project-meetings`). `apply` calls it after
+    `plan-meeting`, `plan-link` and `plan-sprint`, so the first meeting
+    made in a project opens the thread without anyone asking; posting a
+    meeting and accepting a summary call it too. `threadsMaking` keeps two
+    of these from opening it twice. With no channel, or no Zulip tab
+    signed in, it gives nothing and is asked again the next time.
+  - **Post in the project's meetings thread** posts the meeting's name
+    and the meeting
+    as it stands (`planMarkdown`) into the channel the project names,
+    under the name of whoever is signed in
+    to Zulip (`postPlan`; `zulipPost` in `sri-zulip.ts`): into the thread
+    the meeting was posted in before, if any, else into the meetings
+    thread, and only if that could not be opened into a topic made of the
+    meeting's day and name (`planTopic`). What is to be read is put in
     Zulip first (`sendReading`, `zulipUpload`), so that the thread links
-    to it. The link to the thread is
-    kept; posting again goes to the same thread. With no Zulip tab open on
+    to it. The link to the message's thread is
+    kept on the meeting; posting again goes to the same thread. With no Zulip tab open on
     that organization nothing is posted, and the page says so.
   - **Google Calendar** (the section of that name on a planned meeting's
     page; `app/main/sri-plan-events.ts`, and `saveEvent` and `cancelEvent`
@@ -639,12 +762,18 @@ it is kept).
     meetings is still there, so that no event is left behind. What is
     changed in Google Calendar itself is not read back.
     A sign-in from before the app asked for the calendar cannot do any of
-    this and says so: Google has to be disconnected and connected again.
+    this and says so. `Google.calendarGranted()` reads from the stored
+    sign-in, without asking Google, whether the calendar is among what
+    was granted (true where nobody is signed in); `Meetings.read` hands
+    it to the page as `calendar`, and the Meetings page then shows
+    "Allow the calendar too" (`.sri-calendar-missing`), which starts the
+    ordinary sign-in again: Google asks for everything at once, and the
+    person does not sign out first.
 - **The follow-up of a meeting.** On the page of a planned meeting that
   was held, "After the meeting" has Muse draft what follows from it, as
   cards (`follow` on the plan, `SriFollowCard`): what was agreed on a
-  question of the agenda, a to-do with whose it is, an answer to a
-  question, a meeting to follow, a summary for the thread. Nothing changes
+  topic of the agenda, a to-do with whose it is, an answer to a
+  topic, a meeting to follow, a summary for the thread. Nothing changes
   until a person says yes to a card (`follow-accept` in the store, which
   does what the card says as a person would by hand); a card can be
   changed first (`follow-card`), said no to and put back. The cards are
@@ -652,7 +781,11 @@ it is kept).
   and decides them. People are named in a card, not pointed at, so a card
   reads the same on every computer. A summary is posted in Zulip inside
   the labelled spoiler block that a model's words get there
-  (`followPost`, the same block as the overlay's `museBlock`).
+  (`followPost`, the same block as the overlay's `museBlock`): into the
+  thread the meeting was posted in, or for a meeting that was never
+  posted into the project's meetings thread, under a line with the
+  meeting's name (`doCard`). Without a channel it is kept on the meeting
+  alone.
   - **What Muse reads** is chosen by the person and is only notes a
     person has reviewed: the approved shared notes of a research meeting
     kept on this computer (`sri-meeting-notes`, used only if `shared` and
@@ -732,8 +865,10 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
   projects (its `/health` says `"projects": true`); against one that does
   not, projects stay on the computer and their pages say so.
   - **What is shared** (`sharedDocs` in `app/common/sri-share.ts`): the
-    project (name, description, notes, next steps, channel), each of its
-    questions, their answers, each planned meeting, and for each person in
+    project (name, description, notes, to-dos, channel, meetings thread,
+    links, and as `seats` who is its scientific lead and who an
+    observer), each of its
+    topics, their answers, each planned meeting, and for each person in
     it their name and linked Google account. Each is a document with a
     kind and an id; the service does not look inside one, so what a kind
     holds can change here without the service changing. Files are not
@@ -767,9 +902,16 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     through the relay it uses. So nothing is brought up to date without a
     signed-in tab of the organization; the project's page then says why,
     and what was changed meanwhile is sent later.
-  - **Who is in it** is the service's to say (`shareMember`): an owner puts
-    people in, changes what they are and takes them out; anyone takes
-    themselves out. Only people with a Zulip account can be in a shared
+  - **Who is in it** is the service's to say (`shareMember`): a manager,
+    an owner to the service, puts
+    people in, makes them managers or members and takes them out; anyone takes
+    themselves out. Who is scientific lead or an observer is not the
+    service's: it is in the project's document (`seats`), which anyone in
+    the project writes, and `applyDocs` sets each member's `as` from it,
+    with one lead (the first the document names) and nothing for an
+    owner. A document from an app that knows none of this says nothing
+    of `seats`, `meetings` and `links`, or of a meeting's `objectives`
+    and `place`, and `applyDocs` then leaves them as they are here. Only people with a Zulip account can be in a shared
     project. Deleting a shared project here takes the person out of it and
     leaves it to the others; someone taken out keeps what they have, as a
     project of their own.
@@ -822,7 +964,8 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     `sri restore` puts it back, and what it changed is written down as it
     was said (`log.json`, `sri log`).
   - **Everything else, and the app acting** (feature S14). Where the
-    person ticks "Everything in my SRI" on the Agents page
+    person ticks "Everything in my Central Command, not only my
+    projects" on the Agents page
     (`library.agents.see`), the window makes the library a place of its
     own on the service (`keepForAgents`: a project whose id is
     `agents.space`, with only the person in it) and begins to keep every
@@ -873,21 +1016,28 @@ restore`), which the app then receives like any project the person
     in the service's repository, a token from `POST /dev/login` with
     `{"user_id": N, "agent": "name"}`, and
     `SRI_SERVICE=http://127.0.0.1:<port> SRI_TOKEN=<token> node sri-cli/sri.mjs projects`.
-- **One-line boxes keep what is typed into them** (a next step, a question,
+- **One-line boxes keep what is typed into them** (a to-do, a topic,
   a name): the page is drawn afresh for many reasons, such as a click into
   the notes, notes being saved, or coming back from the Zulip side, and
   none of them empties a box. Each box has a name (`data-draft`); what
   stands in it is remembered before the page is drawn and put back after,
   with the caret where it was (`keepDrafts`, `putDrafts` in `sri.ts`), and
   is let go once it has been added.
-- **My artifacts** holds papers, notes, data and figures (PDF, Markdown,
+- **Artifacts** holds papers, notes, data and figures (PDF, Markdown,
   text, TeX, notebooks, CSV, JSON, PNG, JPEG), uploaded or dropped on the
   page. SRI keeps its own copy, so the original can be moved or deleted.
   Inside the code and the library file they are still called papers.
-  The panel is a table of files in two groups, **Self-made** and **Context**
-  (someone else's work kept for reference); any that are neither yet stand
-  above them, each asking which it is. Notes the app wrote itself, such as a
-  meeting's, are self-made from the start.
+  The panel is a table of files laid out by project (`papersPanel`): a
+  section for each project that has any, then "In no project"; inside a
+  project the files stand under each planned meeting they are to be read
+  before (`reading`), then under "Of no meeting". Each row says whether
+  the file is **Self-made** or **Context** (someone else's work kept for
+  reference), or asks which, and who added it (`by` of a paper: the name
+  of the person at this computer when `importFiles` or `addDocument` made
+  it; empty for older ones). Notes the app wrote itself, such as a
+  meeting's, are self-made from the start. Files are not shared by any of
+  this: the others in a project have a file only once it is put on a
+  meeting and the meeting is posted, which uploads it to Zulip.
   Each artifact has a page of its own, which says what it is before the
   file is opened: its name, a description in the person's words (typed into
   where it is read, saved when the box is left), and under Details whether
@@ -964,8 +1114,9 @@ the same button. What it takes:
    save notes there (`drive.file`), and to see and change the events in
    your calendars (`calendar.events`), which is how planned meetings are
    put in the calendar, changed and cancelled, and people invited to them.
-   Someone who signed in before the calendar was asked for signs out and
-   in again. The sign-in suggests accounts of the organization's domain
+   Someone who signed in before the calendar was asked for is told so on
+   the Meetings page and presses **Allow the calendar too**: Google asks
+   once more, and they stay signed in. The sign-in suggests accounts of the organization's domain
    (`domain` in `sri-meetings-google.ts`).
 
 For notes from transcripts, and for nothing else:

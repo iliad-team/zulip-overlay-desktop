@@ -1270,7 +1270,7 @@ mark.zo-inline {
   outline-offset: 1px;
 }
 
-/* F9: the arrow of "SRI project" in a channel's menu, where Zulip's own
+/* F9: the arrow of "Central Command project" in a channel's menu, where Zulip's own
    lines have their icon. */
 .zo-sri-project-icon {
   display: inline-block;

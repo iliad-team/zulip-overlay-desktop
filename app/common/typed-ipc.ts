@@ -90,6 +90,9 @@ export type MainCall = {
     to: "drive" | "sri",
   ) => SriMeetingNotes;
   "sri-meeting-retry": (id: string) => SriMeeting[];
+  // Opens a page that is not Zulip's (a project's link to the wiki) in the
+  // person's browser.
+  "sri-open-link": (url: string) => void;
   // What is in the person's Google Calendar in the weeks ahead, for making
   // meetings of events that are there already.
   "sri-calendar-upcoming": () => Array<{

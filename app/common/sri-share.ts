@@ -72,6 +72,14 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
       return {...task, owner: who(ownerId)};
     }),
     channel: project.channel,
+    meetings: project.meetings,
+    links: project.links,
+    // What a member is beside manager or member: the scientific lead, an
+    // observer. Who is in the project at all is the service's to say.
+    seats: project.members.flatMap((member) => {
+      const person = who(member.personId);
+      return person && member.as !== "" ? [{who: person, as: member.as}] : [];
+    }),
     createdAt: project.createdAt,
   });
   const questions = new Set<string>();
@@ -511,6 +519,9 @@ export function applyDocs(
         const read = sriProjectSchema.safeParse({
           openedAt: null,
           createdAt: new Date().toISOString(),
+          // A document written by an app from before these were kept says
+          // nothing of them, which is not to say that they are gone.
+          ...(known && {meetings: known.meetings, links: known.links}),
           ...body,
           tasks: tasks.map(({owner, ...task}) => ({
             ...task,
@@ -524,6 +535,13 @@ export function applyDocs(
           ...(known && {openedAt: known.openedAt}),
         });
         if (body !== undefined && id === projectId && read.success) {
+          // The same link put there on two computers at once is one link.
+          const urls = new Set<string>();
+          read.data.links = read.data.links.filter((link) => {
+            const first = !urls.has(link.url);
+            urls.add(link.url);
+            return first;
+          });
           put(library.projects, read.data);
         }
 
@@ -630,6 +648,9 @@ export function applyDocs(
           .catch(null)
           .parse(body.follow);
         const read = sriPlanSchema.safeParse({
+          // As with a project: an app from before these were kept writes
+          // the meeting without them, and they stay as they are here.
+          ...(here && {objectives: here.objectives, place: here.place}),
           ...body,
           id,
           projectId,
@@ -682,10 +703,44 @@ export function applyDocs(
 
   const project = library.projects.find((one) => one.id === projectId);
   if (project && members) {
+    const had = new Map(project.members.map((one) => [one.personId, one.as]));
     project.members = members.flatMap((member) => {
       const person = personOf(library, {z: member.user_id, n: ""});
-      return person ? [{personId: person.id, role: member.role}] : [];
+      return person
+        ? [
+            {
+              personId: person.id,
+              role: member.role,
+              as: member.role === "owner" ? "" : (had.get(person.id) ?? ""),
+            },
+          ]
+        : [];
     });
+  }
+
+  // What each is beside manager or member, as the project's document says.
+  const seats = z
+    .array(z.object({who: z.unknown(), as: z.enum(["lead", "observer"])}))
+    .safeParse(docs.get(shareKey("project", projectId))?.seats);
+  if (project && seats.success) {
+    // Two made the scientific lead on two computers at once: the first the
+    // document names is the lead, the same one on every computer.
+    let led = false;
+    const said = new Map(
+      seats.data.flatMap((seat) => {
+        const person = personOf(library, seat.who);
+        if (!person || (seat.as === "lead" && led)) {
+          return [];
+        }
+
+        led ||= seat.as === "lead";
+        return [[person.id, seat.as] as const];
+      }),
+    );
+    for (const member of project.members) {
+      member.as =
+        member.role === "owner" ? "" : (said.get(member.personId) ?? "");
+    }
   }
 
   // Answers of questions that are gone go with them, and a meeting is about

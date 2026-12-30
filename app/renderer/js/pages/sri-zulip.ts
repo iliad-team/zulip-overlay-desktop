@@ -131,14 +131,14 @@ export async function zulipChannelMembers(channel: number): Promise<unknown> {
 // Makes a private channel with these people in it (the one signed in must
 // be among them), or joins them to the channel of that name if there is
 // one already. Says its number and where the organization is. A new one
-// goes into the organization's channel folder named `folder`, which is
-// made if it is not there and Zulip lets this person make it (`filed` says
-// whether it is in it).
+// goes into the organization's channel folder with the number `folder`, or
+// into none, which Zulip shows under "Other" (`filed` says whether it was
+// put in one).
 export async function zulipCreateChannel(channel: {
   name: string;
   description: string;
   members: number[];
-  folder: string;
+  folder: number | null;
 }): Promise<unknown> {
   const token = document.querySelector<HTMLInputElement>(
     'input[name="csrfmiddlewaretoken"]',
@@ -147,39 +147,7 @@ export async function zulipCreateChannel(channel: {
     return {ok: false, error: "Nobody is signed in to Zulip there."};
   }
 
-  let folder: number | undefined;
-  try {
-    const listed = await fetch("/json/channel_folders");
-    const folders: {
-      channel_folders?: Array<{
-        id?: number;
-        name?: string;
-        is_archived?: boolean;
-      }>;
-    } = listed.ok ? await listed.json() : {};
-    folder = (folders.channel_folders ?? []).find(
-      (one) =>
-        one.is_archived !== true &&
-        one.name?.trim().toLowerCase() === channel.folder.toLowerCase(),
-    )?.id;
-    if (folder === undefined && listed.ok) {
-      // Only an administrator's request is taken; anyone else's is refused.
-      const made = await fetch("/json/channel_folders/create", {
-        method: "POST",
-        headers: {"X-CSRFToken": token},
-        body: new URLSearchParams({
-          name: channel.folder,
-          description: "The channels of projects.",
-        }),
-      });
-      const said: {channel_folder_id?: number} = made.ok
-        ? await made.json()
-        : {};
-      folder = said.channel_folder_id;
-    }
-  } catch {
-    // An older Zulip has no folders: the channel is made without one.
-  }
+  const folder = channel.folder ?? undefined;
 
   const response = await fetch("/json/users/me/subscriptions", {
     method: "POST",
@@ -230,14 +198,47 @@ export async function zulipColors(): Promise<unknown> {
   }
 
   const said: {
-    subscriptions?: Array<{stream_id?: number; color?: string}>;
+    subscriptions?: Array<{
+      stream_id?: number;
+      color?: string;
+      folder_id?: number | null;
+    }>;
   } = await response.json();
+  // The organization's channel folders, by number; none on an older Zulip.
+  let names: Array<[number, string]> = [];
+  try {
+    const listed = await fetch("/json/channel_folders");
+    const folders: {
+      channel_folders?: Array<{
+        id?: number;
+        name?: string;
+        is_archived?: boolean;
+      }>;
+    } = listed.ok ? await listed.json() : {};
+    names = (folders.channel_folders ?? []).flatMap((one) =>
+      one.is_archived !== true &&
+      typeof one.id === "number" &&
+      typeof one.name === "string"
+        ? [[one.id, one.name]]
+        : [],
+    );
+  } catch {
+    names = [];
+  }
+
   return {
     colors: (said.subscriptions ?? []).flatMap((one) =>
       typeof one.stream_id === "number" && typeof one.color === "string"
         ? [[one.stream_id, one.color]]
         : [],
     ),
+    // Which folder each channel is in, and what the folders are called.
+    filed: (said.subscriptions ?? []).flatMap((one) =>
+      typeof one.stream_id === "number" && typeof one.folder_id === "number"
+        ? [[one.stream_id, one.folder_id]]
+        : [],
+    ),
+    folders: names,
   };
 }
 

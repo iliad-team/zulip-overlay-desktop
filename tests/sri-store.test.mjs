@@ -21,6 +21,7 @@ import {
   eventWhen,
   knownPeople,
   linksIn,
+  memberSeat,
   memoDue,
   sprintCharter,
   parseThreads,
@@ -39,8 +40,12 @@ import {
   seriesOf,
   seriesScope,
   sriDecisions,
+  sriMemberRoles,
+  sriMemberSeats,
+  sriMemoParts,
   sriPlanTypes,
   sriStepStatuses,
+  workspaceName,
   zonePlace,
   zonedMoment,
   zulipChannelLink,
@@ -1125,7 +1130,9 @@ test("people are Zulip accounts or names, linked to Google accounts and put in p
     description: "",
     channel: "https://alignment-theory.zulipchat.com/#narrow/channel/77-later",
   }).projects[1];
-  t.assert.deepStrictEqual(made.members, [{personId: ada.id, role: "owner"}]);
+  t.assert.deepStrictEqual(made.members, [
+    {personId: ada.id, role: "owner", as: ""},
+  ]);
   t.assert.throws(
     () =>
       store.act({
@@ -1145,8 +1152,8 @@ test("people are Zulip accounts or names, linked to Google accounts and put in p
     role: "owner",
   });
   t.assert.deepStrictEqual(store.read().projects[1].members, [
-    {personId: ada.id, role: "owner"},
-    {personId: noor.id, role: "owner"},
+    {personId: ada.id, role: "owner", as: ""},
+    {personId: noor.id, role: "owner", as: ""},
   ]);
   t.assert.throws(
     () =>
@@ -1160,7 +1167,7 @@ test("people are Zulip accounts or names, linked to Google accounts and put in p
   );
   store.act({type: "drop-member", id: made.id, personId: ada.id});
   t.assert.deepStrictEqual(store.read().projects[1].members, [
-    {personId: noor.id, role: "owner"},
+    {personId: noor.id, role: "owner", as: ""},
   ]);
   // Saving a project leaves its people and, unless it is named, its channel.
   const saved = store.act({
@@ -1231,7 +1238,7 @@ test("a meeting is planned in a project, about its questions, with a goal and an
   );
   const now = () => store.read().plans.find((one) => one.id === plan.id);
 
-  // It is about questions of its own project and no others.
+  // It is about topics of its own project and no others.
   for (const stranger of [other, loose]) {
     t.assert.throws(
       () =>
@@ -1241,7 +1248,7 @@ test("a meeting is planned in a project, about its questions, with a goal and an
           questionId: stranger.id,
           on: true,
         }),
-      /questions of its own project/v,
+      /topics of its own project/v,
     );
     t.assert.throws(
       () =>
@@ -1250,7 +1257,7 @@ test("a meeting is planned in a project, about its questions, with a goal and an
           projectId: project.id,
           questionId: stranger.id,
         }),
-      /questions of its own project/v,
+      /topics of its own project/v,
     );
   }
 
@@ -1373,7 +1380,7 @@ test("a meeting is planned in a project, about its questions, with a goal and an
       "**People:** Ada Park (Moderator), Noor Haddad",
       "",
       "**1. Does the probe fail at every width?**",
-      "- **Goal:** Agree on the widths to rerun.",
+      "- **Objectives:** Agree on the widths to rerun.",
       "- **Owner:** Noor Haddad",
       "- **Success:** A list of three widths.",
       "- **To try:** Width 64.",
@@ -1466,7 +1473,7 @@ test("a next step is someone's or nobody's, and may have come out of a meeting",
   // library knows; a step has words. Refused, nothing is added.
   t.assert.throws(
     () => store.act({...add, text: "Not here", planId: theirs.id}),
-    /A meeting's next steps are its own project's\./v,
+    /A meeting's to-dos are its own project's\./v,
   );
   t.assert.throws(
     () => store.act({...add, text: "Not here", planId: crypto.randomUUID()}),
@@ -1531,7 +1538,7 @@ test("a next step is someone's or nobody's, and may have come out of a meeting",
   t.assert.throws(
     () =>
       store.act({...set, projectId: elsewhere.id, id: first.id, done: true}),
-    /Next step not found/v,
+    /To-do not found/v,
   );
   t.assert.throws(
     () =>
@@ -1540,7 +1547,7 @@ test("a next step is someone's or nobody's, and may have come out of a meeting",
         projectId: elsewhere.id,
         id: first.id,
       }),
-    /Next step not found/v,
+    /To-do not found/v,
   );
 
   // Removed, the others stay as they are; all of it holds after a restart.
@@ -1548,7 +1555,7 @@ test("a next step is someone's or nobody's, and may have come out of a meeting",
   t.assert.deepStrictEqual(steps(), [written]);
   t.assert.throws(
     () => store.act({type: "delete-task", projectId: project.id, id: first.id}),
-    /Next step not found/v,
+    /To-do not found/v,
   );
   t.assert.deepStrictEqual(store.read().projects[1].tasks, []);
 
@@ -2099,7 +2106,7 @@ test("saying yes to a card does what it says: an agreement, a to-do, an answer, 
   // A question that is not on the agenda has nowhere to note it.
   t.assert.throws(
     () => yes(offAgenda),
-    /That question is not on this meeting's agenda\./v,
+    /That topic is not on this meeting's agenda\./v,
   );
   open(offAgenda);
 
@@ -2169,7 +2176,7 @@ test("saying yes to a card does what it says: an agreement, a to-do, an answer, 
   // Only a question of the meeting's own project is answered by it.
   t.assert.throws(
     () => yes(answerElsewhere),
-    /That question is not of this meeting's project\./v,
+    /That topic is not of this meeting's project\./v,
   );
   open(answerElsewhere);
   t.assert.strictEqual(store.read().answers.length, 1);
@@ -2209,6 +2216,8 @@ test("saying yes to a card does what it says: an agreement, a to-do, an answer, 
       {questionId: third.id, ...blankItem},
     ],
     type: "plain",
+    objectives: "",
+    place: "",
     parts: [],
     decision: "",
     series: null,
@@ -2873,13 +2882,13 @@ test("a planned meeting is called by its project, its first question and who lea
   t.assert.deepStrictEqual(all(bare), [
     "Probe study: Meeting",
     "Meeting",
-    "Probe study\nAgenda: no question yet.",
+    "Probe study\nAgenda: no topic yet.",
   ]);
   rename(bare, "Kick-off", "2027-01-12");
   t.assert.deepStrictEqual(all(bare), [
     "Probe study: Kick-off",
     "2027-01-12 Kick-off",
-    "Probe study\nAgenda: no question yet.",
+    "Probe study\nAgenda: no topic yet.",
   ]);
 
   // About one question, under the name made up for it: the question says
@@ -3555,9 +3564,9 @@ test("a meeting has a type, which says what parts its agenda starts out with; pa
   // What each type starts out with.
   t.assert.deepStrictEqual(planTemplate("plain"), []);
   t.assert.deepStrictEqual(planTemplate("checkpoint"), [
-    {kind: "commitments", title: "Commitment check", minutes: 10},
+    {kind: "commitments", title: "To-do check", minutes: 10},
     {kind: "blockers", title: "Blockers and key updates", minutes: 20},
-    {kind: "next", title: "Next week's commitments", minutes: 10},
+    {kind: "next", title: "Next week's to-dos", minutes: 10},
   ]);
   t.assert.deepStrictEqual(
     planTemplate("kickoff").map((part) => [
@@ -3572,7 +3581,7 @@ test("a meeting has a type, which says what parts its agenda starts out with; pa
       ["text", "Success criteria", null],
       ["text", "4-week deliverables", null],
       ["text", "Decision criteria", null],
-      ["next", "Week 1 commitments", null],
+      ["next", "Week 1 to-dos", null],
     ],
   );
   t.assert.deepStrictEqual(
@@ -3750,7 +3759,7 @@ test("a meeting has a type, which says what parts its agenda starts out with; pa
     ...started("roundoff"),
     {
       kind: "next",
-      title: "Next week's commitments",
+      title: "Next week's to-dos",
       minutes: 10,
       notes: "Ada: the sweep.",
     },
@@ -3770,7 +3779,7 @@ test("a meeting has a type, which says what parts its agenda starts out with; pa
   store.act({...save, planType: "plain"});
   t.assert.deepStrictEqual([now().type, now().parts], ["plain", [asItWas[3]]]);
   // And a kick-off again: what the kick-off shows in a part of its own (the
-  // commitments made at it) is not shown twice, so the part that was kept
+  // to-dos made at it) is not shown twice, so the part that was kept
   // for its notes is a plain one from now on.
   store.act({...save, planType: "kickoff"});
   t.assert.deepStrictEqual(bare(now().parts), [
@@ -3847,7 +3856,7 @@ test("a meeting given another type loses no part that something was noted under,
 
   t.assert.deepStrictEqual(noted(), before);
   // The same where a full agenda is that of the first meeting of a series,
-  // which is made a kick-off.
+  // which stays the meeting it was.
   store.act({
     type: "save-plan",
     id,
@@ -3912,7 +3921,35 @@ function sprint(store, {date = "2027-01-05", question = false} = {}) {
   return {project, question: asked, id, plan, named};
 }
 
-test("a meeting is made the first of a series: a kick-off, checkpoints and a round-off, one every so many weeks", async (t) => {
+// Gives the meetings of a series the types a sprint's have by their places:
+// a kick-off, checkpoints and a round-off. A series made with `plan-repeat`
+// is the same meeting again each time, so each is given its type as on its
+// own page.
+function typedByPlace(store, id) {
+  const library = store.read();
+  const all = seriesOf(
+    library,
+    library.plans.find((one) => one.id === id),
+  );
+  for (const [at, one] of all.entries()) {
+    store.act({
+      type: "save-plan",
+      id: one.id,
+      title: one.title,
+      date: one.date,
+      time: one.time,
+      minutes: one.minutes,
+      planType:
+        at === 0
+          ? "kickoff"
+          : at === all.length - 1
+            ? "roundoff"
+            : "checkpoint",
+    });
+  }
+}
+
+test("a meeting is made the first of a series: the same meeting again, of its type and under its name, one every so many weeks", async (t) => {
   const {store, library: where} = await fixture(t);
   store.act({type: "create-project", title: "Probe", description: ""});
   const [project] = store.read().projects;
@@ -3996,10 +4033,10 @@ test("a meeting is made the first of a series: a kick-off, checkpoints and a rou
   t.assert.deepStrictEqual(
     series().map((one) => [one.type, one.date, one.series.slot]),
     [
-      ["kickoff", "2027-01-05", "2027-01-05"],
-      ["checkpoint", "2027-01-12", "2027-01-12"],
-      ["checkpoint", "2027-01-19", "2027-01-19"],
-      ["roundoff", "2027-01-26", "2027-01-26"],
+      ["plain", "2027-01-05", "2027-01-05"],
+      ["plain", "2027-01-12", "2027-01-12"],
+      ["plain", "2027-01-19", "2027-01-19"],
+      ["plain", "2027-01-26", "2027-01-26"],
     ],
   );
   t.assert.strictEqual(series()[0].id, id);
@@ -4031,24 +4068,28 @@ test("a meeting is made the first of a series: a kick-off, checkpoints and a rou
     t.assert.ok(Date.parse(one.createdAt) > 0);
   }
 
-  // The first was a plain meeting and is now the kick-off: it has a
-  // kick-off's parts before what was noted on its agenda, and its
-  // question. The others have the parts of their types and no question.
+  // The first was a plain meeting and stays one, as it was: what was put
+  // on its agenda, noted or not, and its question. The others are plain
+  // meetings too: no parts, as a plain meeting starts out with none, and
+  // no question.
   const parts = (one) =>
     one.parts.map((part) => [part.kind, part.title, part.minutes, part.notes]);
-  const started = (type) =>
-    planTemplate(type).map((part) => [part.kind, part.title, part.minutes, ""]);
   t.assert.deepStrictEqual(parts(series()[0]), [
-    ...started("kickoff"),
     ["text", "Housekeeping", null, "Bring laptops."],
+    ["text", "Left empty", null, ""],
   ]);
-  t.assert.strictEqual(series()[0].parts.at(-1).id, housekeeping.id);
+  t.assert.deepStrictEqual(series()[0].parts, before.parts);
+  t.assert.strictEqual(series()[0].parts[0].id, housekeeping.id);
   t.assert.deepStrictEqual(series()[0].items, before.items);
   t.assert.deepStrictEqual(
     series()
       .slice(1)
-      .map((one) => [parts(one), one.items]),
-    ["checkpoint", "checkpoint", "roundoff"].map((type) => [started(type), []]),
+      .map((one) => [one.type, parts(one), one.items]),
+    [
+      ["plain", [], []],
+      ["plain", [], []],
+      ["plain", [], []],
+    ],
   );
   // No part is one meeting's and another's at once.
   const partIds = series().flatMap((one) => one.parts.map((part) => part.id));
@@ -4140,7 +4181,7 @@ test("a meeting is made the first of a series: a kick-off, checkpoints and a rou
   }
 });
 
-test("a series is as many weeks apart as was said, over the turn of a year and of the clocks, and keeps a type its first meeting had", async (t) => {
+test("a series is as many weeks apart as was said, over the turn of a year and of the clocks, and every meeting of it has the type its first meeting had", async (t) => {
   const {store} = await fixture(t);
   const days = (id) =>
     seriesOf(
@@ -4152,9 +4193,9 @@ test("a series is as many weeks apart as was said, over the turn of a year and o
   const year = sprint(store, {date: "2026-12-22"});
   store.act({type: "plan-repeat", id: year.id, weeks: 2, count: 3});
   t.assert.deepStrictEqual(days(year.id), [
-    ["kickoff", "2026-12-22"],
-    ["checkpoint", "2027-01-05"],
-    ["roundoff", "2027-01-19"],
+    ["plain", "2026-12-22"],
+    ["plain", "2027-01-05"],
+    ["plain", "2027-01-19"],
   ]);
   t.assert.deepStrictEqual(
     seriesOf(store.read(), year.plan()).map((one) => one.series.weeks),
@@ -4182,15 +4223,20 @@ test("a series is as many weeks apart as was said, over the turn of a year and o
     days(autumn.id).map(([, date]) => date),
     ["2027-10-20", "2027-10-27", "2027-11-03", "2027-11-10"],
   );
-  // Two meetings are a kick-off and a round-off.
+  // Two meetings, a year apart less a day: the same plain meeting twice.
   const two = sprint(store);
   store.act({type: "plan-repeat", id: two.id, weeks: 52, count: 2});
   t.assert.deepStrictEqual(days(two.id), [
-    ["kickoff", "2027-01-05"],
-    ["roundoff", "2028-01-04"],
+    ["plain", "2027-01-05"],
+    ["plain", "2028-01-04"],
   ]);
+  t.assert.deepStrictEqual(
+    seriesOf(store.read(), two.plan()).map((one) => one.parts),
+    [[], []],
+  );
   // A first meeting that had a type keeps it, with its parts as they were;
-  // the others are what their places make them.
+  // the others are of that type too, whatever their places, each with the
+  // parts that type starts out with, which are its own.
   const typed = sprint(store);
   const save = {
     type: "save-plan",
@@ -4206,9 +4252,26 @@ test("a series is as many weeks apart as was said, over the turn of a year and o
   t.assert.deepStrictEqual(days(typed.id), [
     ["checkpoint", "2027-01-05"],
     ["checkpoint", "2027-01-12"],
-    ["roundoff", "2027-01-19"],
+    ["checkpoint", "2027-01-19"],
   ]);
   t.assert.deepStrictEqual(typed.plan().parts, partsBefore);
+  const typedParts = seriesOf(store.read(), typed.plan()).map((one) =>
+    one.parts.map(({id: _, ...part}) => part),
+  );
+  t.assert.deepStrictEqual(
+    typedParts,
+    [1, 2, 3].map(() =>
+      planTemplate("checkpoint").map((part) => ({...part, notes: ""})),
+    ),
+  );
+  const typedIds = seriesOf(store.read(), typed.plan()).flatMap((one) =>
+    one.parts.map((part) => part.id),
+  );
+  t.assert.strictEqual(new Set(typedIds).size, 9);
+  t.assert.deepStrictEqual(
+    seriesOf(store.read(), typed.plan()).map((one) => one.title),
+    ["Sprint sync", "Sprint sync", "Sprint sync"],
+  );
   // With a day and no time, none of them has a time.
   t.assert.deepStrictEqual(
     seriesOf(store.read(), typed.plan()).map((one) => one.time),
@@ -4218,10 +4281,10 @@ test("a series is as many weeks apart as was said, over the turn of a year and o
   const long = sprint(store);
   store.act({type: "plan-repeat", id: long.id, weeks: 1, count: 52});
   t.assert.strictEqual(days(long.id).length, 52);
-  t.assert.deepStrictEqual(days(long.id).at(-1), ["roundoff", "2027-12-28"]);
+  t.assert.deepStrictEqual(days(long.id).at(-1), ["plain", "2027-12-28"]);
   t.assert.strictEqual(
-    days(long.id).filter(([type]) => type === "checkpoint").length,
-    50,
+    days(long.id).filter(([type]) => type === "plain").length,
+    52,
   );
 });
 
@@ -4389,28 +4452,34 @@ test("a change to a meeting of a series is that meeting's alone, or also of thos
     ],
   ]);
 
-  // Another type is the meeting's alone, whatever the scope.
+  // Another type is the meeting's alone, whatever the scope: the others
+  // stay the plain meetings the series was made of.
   const types = () => ids.map((one) => plan(one).type);
   t.assert.deepStrictEqual(types(), [
-    "kickoff",
-    "checkpoint",
-    "checkpoint",
-    "checkpoint",
-    "roundoff",
+    "plain",
+    "plain",
+    "plain",
+    "plain",
+    "plain",
   ]);
   save(ids[4], {planType: "checkpoint"}, "all");
-  save(ids[0], {planType: "plain"}, "following");
+  save(ids[0], {planType: "kickoff"}, "following");
   t.assert.deepStrictEqual(types(), [
+    "kickoff",
     "plain",
-    "checkpoint",
-    "checkpoint",
-    "checkpoint",
+    "plain",
+    "plain",
     "checkpoint",
   ]);
   t.assert.deepStrictEqual(
-    plan(ids[1]).parts.map((part) => part.kind),
+    plan(ids[4]).parts.map((part) => part.kind),
     ["commitments", "blockers", "next"],
   );
+  t.assert.deepStrictEqual(
+    plan(ids[0]).parts.map((part) => part.title),
+    planTemplate("kickoff").map((part) => part.title),
+  );
+  t.assert.deepStrictEqual(plan(ids[1]).parts, []);
 
   // Its day taken away with a scope, the others keep theirs: nothing says
   // by how many days they would move. Its time goes with its day, and is
@@ -4657,10 +4726,26 @@ test("a typed meeting says its type and its place in its series in its name, its
     "**Planned:** 2027-01-05 15:30 Amsterdam time, 45 minutes",
   );
 
-  // In a series, each says its type and which of how many it is: after
-  // the name it was given, and before the question it is about.
+  // Made the first of a series, it is the same plain meeting again each
+  // time, under the same name: none says a type or a place.
   store.act({type: "plan-repeat", id, weeks: 1, count: 4});
   const ids = seriesOf(store.read(), plan()).map((one) => one.id);
+  t.assert.deepStrictEqual(
+    ids.map((one) => name(one)),
+    [
+      "Probe: Sprint sync: Does it hold? · led by Ada Park",
+      "Probe: Sprint sync · led by Ada Park",
+      "Probe: Sprint sync · led by Ada Park",
+      "Probe: Sprint sync · led by Ada Park",
+    ],
+  );
+  t.assert.strictEqual(
+    agenda(ids[1]),
+    "Probe · led by Ada Park\nAgenda: no topic yet.",
+  );
+  // Given types, each says its type and which of how many it is: after
+  // the name it was given, and before the question it is about.
+  typedByPlace(store, id);
   t.assert.deepStrictEqual(
     ids.map((one) => name(one)),
     [
@@ -4753,9 +4838,9 @@ test("a typed meeting says its type and its place in its series in its name, its
     [
       "Probe · Checkpoint · led by Ada Park",
       "Agenda:",
-      "1. Commitment check (10 min)",
+      "1. To-do check (10 min)",
       "2. Blockers and key updates (20 min)",
-      "3. Next week's commitments (10 min)",
+      "3. Next week's to-dos (10 min)",
     ].join("\n"),
   );
   onIt(ids[1]);
@@ -4773,9 +4858,9 @@ test("a typed meeting says its type and its place in its series in its name, its
     [
       "Probe · Checkpoint · led by Ada Park",
       "Agenda:",
-      "1. Commitment check",
+      "1. To-do check",
       "2. Blockers and key updates (0 min)",
-      "3. Next week's commitments (10 min)",
+      "3. Next week's to-dos (10 min)",
       "4. Does it hold? (goal: Decide.)",
     ].join("\n"),
   );
@@ -4790,7 +4875,7 @@ test("a typed meeting says its type and its place in its series in its name, its
       "4. Success criteria",
       "5. 4-week deliverables",
       "6. Decision criteria",
-      "7. Week 1 commitments",
+      "7. Week 1 to-dos",
       "8. Does it hold?",
     ].join("\n"),
   );
@@ -4802,7 +4887,7 @@ test("a typed meeting says its type and its place in its series in its name, its
   onIt(alone.id, false);
   t.assert.strictEqual(
     agenda(alone.id),
-    "Probe · Checkpoint\nAgenda: no question yet.",
+    "Probe · Checkpoint\nAgenda: no topic yet.",
   );
 
   // For its thread: what kind of meeting was planned, a block for each
@@ -4846,15 +4931,15 @@ test("a typed meeting says its type and its place in its series in its name, its
       "**Planned checkpoint:** 2027-01-12 15:30 Amsterdam time, 45 minutes",
       "**People:** Ada Park (Lead), Noor Haddad, 1 guest by email",
       "",
-      "**Commitment check**",
+      "**To-do check**",
       "",
       "**Blockers and key updates** (0 min)",
       "GPU quota.\nThe seeds.",
       "",
-      "**Next week's commitments** (10 min)",
+      "**Next week's to-dos** (10 min)",
       "",
       "**1. Does it hold?**",
-      "- **Goal:** Decide.\nOr not.",
+      "- **Objectives:** Decide.\nOr not.",
       "",
       "**To do**",
       "- Rerun the sweep (Ada Park, by 2027-01-15, at risk)",
@@ -4965,6 +5050,7 @@ function signedInSprint(store) {
     zone: "Europe/Amsterdam",
   });
   store.act({type: "plan-repeat", id, weeks: 1, count: 4});
+  typedByPlace(store, id);
   const ids = seriesOf(
     store.read(),
     store.read().plans.find((one) => one.id === id),
@@ -5463,7 +5549,7 @@ test("a sprint's charter is kept on its kick-off: started from what was noted th
   note("Main hypothesis for the month", "They fail above width 64.");
   note("Success criteria", "A sweep over five widths.");
   note("4-week deliverables", "A report and the sweep's code.");
-  note("Week 1 commitments", "Ada sets up the sweep.");
+  note("Week 1 to-dos", "Ada sets up the sweep.");
 
   // Started from the notes, each part is what was noted under the part of
   // the agenda it is named after, without the spaces around it; nothing
@@ -6299,6 +6385,8 @@ test("an event that is in Google Calendar already becomes a meeting, and one tha
     guests: ["stranger@example.org"],
     items: [],
     type: "plain",
+    objectives: "",
+    place: "",
     parts: [],
     decision: "",
     series: null,
@@ -7251,7 +7339,9 @@ test("a meeting that is planned is linked to an event that is in Google Calendar
     time: "09:00",
     minutes: 60,
     zone: "UTC",
+    planType: "checkpoint",
   });
+  // A checkpoint every week: each of the series is one.
   store.act({type: "plan-repeat", id: first, weeks: 1, count: 3});
   const series = seriesOf(store.read(), plan(first));
   attach(series[1].id, "sync2", {
@@ -7272,7 +7362,7 @@ test("a meeting that is planned is linked to an event that is in Google Calendar
     [
       [
         series[0].id,
-        "kickoff",
+        "checkpoint",
         "2027-03-02",
         "09:00",
         "UTC",
@@ -7294,7 +7384,7 @@ test("a meeting that is planned is linked to an event that is in Google Calendar
       ],
       [
         series[2].id,
-        "roundoff",
+        "checkpoint",
         "2027-03-16",
         "09:00",
         "UTC",
@@ -7306,6 +7396,10 @@ test("a meeting that is planned is linked to an event that is in Google Calendar
     ],
   );
   t.assert.deepStrictEqual(plan(series[1].id).parts, series[1].parts);
+  t.assert.deepStrictEqual(
+    plan(series[1].id).parts.map((part) => part.title),
+    ["To-do check", "Blockers and key updates", "Next week's to-dos"],
+  );
 
   // An event that was let go of is linked to again, by this meeting or
   // another; and the meeting that let go of it, to another event.
@@ -7781,4 +7875,952 @@ test("a meeting written before meetings had an owner, a record, a memo and a cha
     await fs.writeFile(file, JSON.stringify(written));
     t.assert.throws(() => new SriStore(library).read(), Error);
   }
+});
+
+// A project of Ada, who is signed in here and so its manager, with Noor,
+// Sam and Lin in it as members.
+function staffed(store) {
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [
+      {zulipId: 11, name: "Ada Park", email: "ada@iliad.ac"},
+      {zulipId: 12, name: "Noor Haddad", email: "noor@iliad.ac"},
+      {zulipId: 13, name: "Sam Okafor", email: "sam@iliad.ac"},
+      {zulipId: 14, name: "Lin Wei", email: "lin@iliad.ac"},
+    ],
+  });
+  const [ada, noor, sam, lin] = store.read().people;
+  store.act({type: "create-project", title: "Probe study", description: ""});
+  const project = store.read().projects.at(-1);
+  for (const name of ["Noor Haddad", "Sam Okafor", "Lin Wei"]) {
+    store.act({type: "add-member", id: project.id, name});
+  }
+
+  const members = () =>
+    store
+      .read()
+      .projects.find((one) => one.id === project.id)
+      .members.map((one) => [
+        store.read().people.find((person) => person.id === one.personId).name,
+        one.role,
+        one.as,
+      ]);
+  return {project, ada, noor, sam, lin, members};
+}
+
+test("someone in a project is its manager, its scientific lead, a member or an observer: one lead, and a manager is nothing beside that", async (t) => {
+  const {store, library: where} = await fixture(t);
+  // What the page calls each seat, and what a manager is called.
+  t.assert.deepStrictEqual(sriMemberSeats, {
+    manager: "Manager",
+    lead: "Scientific lead",
+    member: "Member",
+    observer: "Observer",
+  });
+  t.assert.deepStrictEqual(sriMemberRoles, {
+    owner: "Manager",
+    member: "Member",
+  });
+  t.assert.deepStrictEqual(
+    [
+      memberSeat({role: "owner", as: ""}),
+      memberSeat({role: "member", as: "lead"}),
+      memberSeat({role: "member", as: ""}),
+      memberSeat({role: "member", as: "observer"}),
+      // A manager is a manager, whatever else was once said of them.
+      memberSeat({role: "owner", as: "lead"}),
+    ],
+    ["manager", "lead", "member", "observer", "manager"],
+  );
+
+  const {project, ada, noor, sam, lin, members} = staffed(store);
+  const seat = (person, as) =>
+    store.act({type: "member-as", id: project.id, personId: person.id, as});
+  // Whoever makes a project manages it; those put in it are plain members.
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", ""],
+    ["Sam Okafor", "member", ""],
+    ["Lin Wei", "member", ""],
+  ]);
+
+  // A member is made the scientific lead, another an observer.
+  seat(noor, "lead");
+  seat(lin, "observer");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", "lead"],
+    ["Sam Okafor", "member", ""],
+    ["Lin Wei", "member", "observer"],
+  ]);
+  // There is one lead: making someone else the lead makes the one who was a
+  // plain member again. The observer stays one.
+  seat(sam, "lead");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", ""],
+    ["Sam Okafor", "member", "lead"],
+    ["Lin Wei", "member", "observer"],
+  ]);
+  // Said again, it is as it was; and there may be several observers.
+  seat(sam, "lead");
+  seat(noor, "observer");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", "observer"],
+    ["Sam Okafor", "member", "lead"],
+    ["Lin Wei", "member", "observer"],
+  ]);
+  // An observer made the lead takes the lead's seat; neither again, they
+  // are plain members, and the project then has no lead.
+  seat(lin, "lead");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", "observer"],
+    ["Sam Okafor", "member", ""],
+    ["Lin Wei", "member", "lead"],
+  ]);
+  seat(lin, "");
+  seat(noor, "");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", ""],
+    ["Sam Okafor", "member", ""],
+    ["Lin Wei", "member", ""],
+  ]);
+
+  // A manager has no such seat: an observer's is not given to one.
+  seat(ada, "observer");
+  t.assert.deepStrictEqual(members()[0], ["Ada Park", "owner", ""]);
+  // Made a manager, the lead is that and nothing beside it; a member again,
+  // they are a plain one.
+  seat(sam, "lead");
+  const role = (person, to) =>
+    store.act({
+      type: "member-role",
+      id: project.id,
+      personId: person.id,
+      role: to,
+    });
+  role(sam, "owner");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", ""],
+    ["Sam Okafor", "owner", ""],
+    ["Lin Wei", "member", ""],
+  ]);
+  role(sam, "member");
+  t.assert.deepStrictEqual(members()[2], ["Sam Okafor", "member", ""]);
+  // Made a member, which they are, an observer stays an observer.
+  seat(lin, "observer");
+  role(lin, "member");
+  t.assert.deepStrictEqual(members()[3], ["Lin Wei", "member", "observer"]);
+
+  // It is a seat of someone in this project, and one of those there are.
+  const stranger = store
+    .act({type: "create-project", title: "Elsewhere", description: ""})
+    .projects.at(-1);
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "member-as",
+        id: stranger.id,
+        personId: noor.id,
+        as: "lead",
+      }),
+    /Member not found\./v,
+  );
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "member-as",
+        id: crypto.randomUUID(),
+        personId: noor.id,
+        as: "lead",
+      }),
+    /Project not found\./v,
+  );
+  t.assert.throws(() => seat(noor, "chair"), Error);
+  t.assert.throws(() => seat(noor, "manager"), Error);
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", ""],
+    ["Sam Okafor", "member", ""],
+    ["Lin Wei", "member", "observer"],
+  ]);
+
+  // It holds after a restart; and a project written before there were
+  // seats is read as one whose people have none.
+  seat(noor, "lead");
+  t.assert.deepStrictEqual(
+    new SriStore(where).read().projects[0].members,
+    store.read().projects[0].members,
+  );
+  const file = path.join(where, "library.json");
+  const older = JSON.parse(await fs.readFile(file, "utf8"));
+  for (const member of older.projects[0].members) {
+    t.assert.ok("as" in member);
+    delete member.as;
+  }
+
+  await fs.writeFile(file, JSON.stringify(older));
+  t.assert.deepStrictEqual(
+    new SriStore(where).read().projects[0].members.map((one) => one.as),
+    ["", "", "", ""],
+  );
+});
+
+test("making a manager the scientific lead, which a manager cannot be, leaves the lead there is", async (t) => {
+  const {store} = await fixture(t);
+  const {project, ada, noor, members} = staffed(store);
+  store.act({
+    type: "member-as",
+    id: project.id,
+    personId: noor.id,
+    as: "lead",
+  });
+  // Ada manages the project, so she is not made its lead: nobody is, and
+  // so nobody stops being it.
+  store.act({type: "member-as", id: project.id, personId: ada.id, as: "lead"});
+  t.assert.deepStrictEqual(members().slice(0, 2), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", "lead"],
+  ]);
+});
+
+test("a project names the conversation its meetings are posted in, and links to what else bears on it, each once", async (t) => {
+  const {store, library: where} = await fixture(t);
+  store.act({type: "create-project", title: "Probe study", description: ""});
+  store.act({type: "create-project", title: "Elsewhere", description: ""});
+  const [project, elsewhere] = store.read().projects;
+  const now = () => store.read().projects[0];
+  // A new project has neither.
+  t.assert.deepStrictEqual([project.meetings, project.links], ["", []]);
+
+  // The meetings thread: a link, or none again.
+  const thread =
+    "https://chat.invalid/#narrow/channel/5-probe/topic/Meetings/with/41";
+  const meetings = (link, id = project.id) =>
+    store.act({type: "project-meetings", id, thread: link});
+  meetings(thread);
+  t.assert.strictEqual(now().meetings, thread);
+  for (const wrong of ["Meetings", "http://chat.invalid/#narrow/channel/5"]) {
+    t.assert.throws(() => meetings(wrong), Error);
+  }
+
+  t.assert.throws(
+    () => meetings(thread, crypto.randomUUID()),
+    /Project not found\./v,
+  );
+  t.assert.strictEqual(now().meetings, thread);
+  // It is this project's alone, and saving the project leaves it.
+  t.assert.strictEqual(store.read().projects[1].meetings, "");
+  store.act({
+    type: "save-project",
+    id: project.id,
+    title: "Probe study, renamed",
+    description: "",
+    notes: "",
+    tasks: [],
+  });
+  t.assert.strictEqual(now().meetings, thread);
+  meetings("");
+  t.assert.strictEqual(now().meetings, "");
+  meetings(thread);
+
+  // A link has an address and, if it was said, what it is called.
+  const link = (url, title, id = project.id) =>
+    store.act({
+      type: "project-link",
+      id,
+      url,
+      ...(title !== undefined && {title}),
+    });
+  const wiki = "https://wiki.invalid/probes";
+  const topic = "https://chat.invalid/#narrow/channel/9-theory/topic/Probes";
+  link(wiki, "  The wiki page on probes ");
+  link(topic);
+  t.assert.deepStrictEqual(
+    now().links.map(({id: _, ...rest}) => rest),
+    [
+      {url: wiki, title: "The wiki page on probes"},
+      {url: topic, title: ""},
+    ],
+  );
+  const [first, second] = now().links;
+  t.assert.match(first.id, /^[\da-f]{8}-[\-\da-f]{27}$/v);
+  t.assert.notStrictEqual(first.id, second.id);
+  // The same address is linked once: said again, under whatever name,
+  // nothing changes.
+  link(wiki, "Said again");
+  link(topic, "Probes in the theory channel");
+  t.assert.deepStrictEqual(now().links, [first, second]);
+  // It starts with https, is no longer than a link is, and is a link of a
+  // project there is.
+  for (const wrong of [
+    "http://wiki.invalid/probes",
+    "wiki.invalid/probes",
+    "",
+    `https://wiki.invalid/${"x".repeat(2000)}`,
+  ]) {
+    t.assert.throws(() => link(wrong), Error);
+  }
+
+  t.assert.throws(() => link(wiki, "x".repeat(241)), Error);
+  t.assert.throws(
+    () => link("https://wiki.invalid/other", "", crypto.randomUUID()),
+    /Project not found\./v,
+  );
+  t.assert.deepStrictEqual(now().links, [first, second]);
+  // Another project links to it for itself.
+  link(wiki, "", elsewhere.id);
+  t.assert.deepStrictEqual(
+    store.read().projects[1].links.map((one) => [one.url, one.title]),
+    [[wiki, ""]],
+  );
+
+  // A link is taken away by what it is, from the project it is of.
+  const unlink = (linkId, id = project.id) =>
+    store.act({type: "project-unlink", id, linkId});
+  t.assert.throws(() => unlink(crypto.randomUUID()), /That link not found\./v);
+  t.assert.throws(
+    () => unlink(first.id, elsewhere.id),
+    /That link not found\./v,
+  );
+  t.assert.throws(
+    () => unlink(first.id, crypto.randomUUID()),
+    /Project not found\./v,
+  );
+  t.assert.deepStrictEqual(now().links, [first, second]);
+  unlink(first.id);
+  t.assert.deepStrictEqual(now().links, [second]);
+  t.assert.throws(() => unlink(first.id), /That link not found\./v);
+  // Taken away, it can be linked again, as a new link.
+  link(wiki, "The wiki");
+  t.assert.deepStrictEqual(
+    now().links.map((one) => [one.url, one.title]),
+    [
+      [topic, ""],
+      [wiki, "The wiki"],
+    ],
+  );
+  t.assert.notStrictEqual(now().links[1].id, first.id);
+  t.assert.strictEqual(store.read().projects[1].links.length, 1);
+
+  // All of it holds after a restart; a project written before there was
+  // either is read as one that has none.
+  t.assert.deepStrictEqual(
+    new SriStore(where).read().projects,
+    store.read().projects,
+  );
+  const file = path.join(where, "library.json");
+  const older = JSON.parse(await fs.readFile(file, "utf8"));
+  delete older.projects[0].meetings;
+  delete older.projects[0].links;
+  await fs.writeFile(file, JSON.stringify(older));
+  const read = new SriStore(where).read().projects[0];
+  t.assert.deepStrictEqual([read.meetings, read.links], ["", []]);
+});
+
+test("a meeting says what it is to bring and where it is held; saved without either said, both stay", async (t) => {
+  const {store, library: where} = await fixture(t);
+  const {id, plan} = sprint(store);
+  // A meeting starts out with neither.
+  t.assert.deepStrictEqual([plan().objectives, plan().place], ["", ""]);
+  const save = (change, which = id) =>
+    store.act({
+      type: "save-plan",
+      id: which,
+      title: plan(which).title,
+      date: plan(which).date,
+      time: plan(which).time,
+      minutes: plan(which).minutes,
+      ...change,
+    });
+
+  // Its objectives are kept as typed, its place without the spaces around.
+  save({
+    objectives: "Decide on the width.\n- A plot of every seed\n",
+    place: "  Room 4.12 ",
+  });
+  t.assert.deepStrictEqual(
+    [plan().objectives, plan().place],
+    ["Decide on the width.\n- A plot of every seed\n", "Room 4.12"],
+  );
+  // Saved without them, as its dialog for the time does, both stay.
+  save({title: "Sprint sync, renamed", time: "16:00"});
+  t.assert.deepStrictEqual(
+    [plan().title, plan().time, plan().objectives, plan().place],
+    [
+      "Sprint sync, renamed",
+      "16:00",
+      "Decide on the width.\n- A plot of every seed\n",
+      "Room 4.12",
+    ],
+  );
+  // One is changed and the other left; said to be empty, it is empty.
+  save({place: "Online"});
+  t.assert.deepStrictEqual(
+    [plan().objectives, plan().place],
+    ["Decide on the width.\n- A plot of every seed\n", "Online"],
+  );
+  save({objectives: ""});
+  t.assert.deepStrictEqual([plan().objectives, plan().place], ["", "Online"]);
+  save({objectives: "A decision.", place: ""});
+  t.assert.deepStrictEqual(
+    [plan().objectives, plan().place],
+    ["A decision.", ""],
+  );
+  // Neither is longer than there is room for.
+  t.assert.throws(() => save({objectives: "x".repeat(5001)}), Error);
+  t.assert.throws(() => save({place: "x".repeat(201)}), Error);
+  t.assert.deepStrictEqual(
+    [plan().objectives, plan().place],
+    ["A decision.", ""],
+  );
+
+  // They are in what is kept of it, and hold after a restart.
+  save({place: "Room 4.12"});
+  t.assert.deepStrictEqual(
+    new SriStore(where).read().plans.find((one) => one.id === id),
+    plan(),
+  );
+  // A meeting written before meetings had them is read as one with neither.
+  const file = path.join(where, "library.json");
+  const older = JSON.parse(await fs.readFile(file, "utf8"));
+  for (const later of ["objectives", "place"]) {
+    t.assert.ok(later in older.plans[0], later);
+    delete older.plans[0][later];
+  }
+
+  await fs.writeFile(file, JSON.stringify(older));
+  const read = new SriStore(where).read().plans[0];
+  t.assert.deepStrictEqual([read.objectives, read.place], ["", ""]);
+});
+
+test("a sprint's meetings are planned in one go: one series, each meeting of the type it was given, with the project's people who work in it", async (t) => {
+  const {store, library: where} = await fixture(t);
+  const began = Date.now();
+  const {project, ada, noor, sam, lin} = staffed(store);
+  // Sam is the scientific lead, Lin only looks on.
+  store.act({type: "member-as", id: project.id, personId: sam.id, as: "lead"});
+  store.act({
+    type: "member-as",
+    id: project.id,
+    personId: lin.id,
+    as: "observer",
+  });
+  const lay = {
+    type: "plan-sprint",
+    projectId: project.id,
+    title: "  Sprint sync ",
+    zone: "Europe/Amsterdam",
+    place: "  Room 4.12 ",
+    objectives: "Where the sprint stands.",
+    meetings: [
+      {
+        date: "2027-01-05",
+        time: "15:30",
+        minutes: 90,
+        planType: "kickoff",
+        title: "The sprint's kick-off",
+        objectives: "Agree on the charter.",
+      },
+      {date: "2027-01-19", time: "15:30", planType: "checkpoint"},
+      // One with a day and no time, and one that is no part of the rhythm.
+      {date: "2027-02-02", time: null, minutes: 30, planType: "plain"},
+      {
+        date: "2027-02-16",
+        time: "10:00",
+        minutes: 120,
+        planType: "roundoff",
+        objectives: "",
+      },
+    ],
+  };
+  t.assert.strictEqual(store.act(lay).plans.length, 4);
+  const plans = () => store.read().plans;
+  const [kickoff, checkpoint, plain, roundoff] = plans();
+
+  // Each as it was laid out: its day, time and length (an hour where none
+  // was said), its type, and the name and objectives it was given or else
+  // the sprint's; all in the one time zone and place.
+  t.assert.deepStrictEqual(
+    plans().map((one) => [
+      one.type,
+      one.title,
+      one.date,
+      one.time,
+      one.minutes,
+      one.zone,
+      one.place,
+      one.objectives,
+    ]),
+    [
+      [
+        "kickoff",
+        "The sprint's kick-off",
+        "2027-01-05",
+        "15:30",
+        90,
+        "Europe/Amsterdam",
+        "Room 4.12",
+        "Agree on the charter.",
+      ],
+      [
+        "checkpoint",
+        "Sprint sync",
+        "2027-01-19",
+        "15:30",
+        60,
+        "Europe/Amsterdam",
+        "Room 4.12",
+        "Where the sprint stands.",
+      ],
+      [
+        "plain",
+        "Sprint sync",
+        "2027-02-02",
+        null,
+        30,
+        "Europe/Amsterdam",
+        "Room 4.12",
+        "Where the sprint stands.",
+      ],
+      // Objectives said to be none are none, not the sprint's.
+      [
+        "roundoff",
+        "Sprint sync",
+        "2027-02-16",
+        "10:00",
+        120,
+        "Europe/Amsterdam",
+        "Room 4.12",
+        "",
+      ],
+    ],
+  );
+  // The parts of each are those its type starts out with, each its own.
+  t.assert.deepStrictEqual(
+    plans().map((one) => one.parts.map(({id: _, ...part}) => part)),
+    ["kickoff", "checkpoint", "plain", "roundoff"].map((type) =>
+      planTemplate(type).map((part) => ({...part, notes: ""})),
+    ),
+  );
+  t.assert.deepStrictEqual(
+    plans().map((one) => one.parts.length),
+    [7, 3, 0, 3],
+  );
+  const partIds = plans().flatMap((one) => one.parts.map((part) => part.id));
+  t.assert.strictEqual(new Set(partIds).size, 13);
+
+  // They are one series, every two weeks as its first two days say, each in
+  // its place on its own day.
+  t.assert.strictEqual(new Set(plans().map((one) => one.series.id)).size, 1);
+  t.assert.match(kickoff.series.id, /^[\da-f]{8}-[\-\da-f]{27}$/v);
+  t.assert.deepStrictEqual(
+    plans().map((one) => [one.series.weeks, one.series.slot]),
+    [
+      [2, "2027-01-05"],
+      [2, "2027-01-19"],
+      [2, "2027-02-02"],
+      [2, "2027-02-16"],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    seriesOf(store.read(), checkpoint).map((one) => one.id),
+    [kickoff.id, checkpoint.id, plain.id, roundoff.id],
+  );
+  const {before, after, at, of} = seriesNeighbours(store.read(), checkpoint);
+  t.assert.deepStrictEqual(
+    [before.id, after.id, at, of],
+    [kickoff.id, plain.id, 2, 4],
+  );
+  t.assert.strictEqual(
+    planName(store.read(), roundoff),
+    "Probe study: Sprint sync, round-off 4 of 4",
+  );
+
+  // In each: whoever plans it and those of the project who work in it,
+  // each once and with no word on what they are in it as; not who only
+  // looks on. It is whose planned it.
+  for (const one of plans()) {
+    t.assert.deepStrictEqual(one.people, [
+      {personId: ada.id, role: ""},
+      {personId: noor.id, role: ""},
+      {personId: sam.id, role: ""},
+    ]);
+    t.assert.strictEqual(one.ownerId, ada.id);
+    t.assert.strictEqual(one.projectId, project.id);
+    // Planned and nothing else yet: about no question, with nobody from
+    // outside, not held, nowhere but here.
+    t.assert.deepStrictEqual(
+      [
+        one.items,
+        one.guests,
+        one.reading,
+        one.held,
+        one.decision,
+        one.summary,
+        one.decisions,
+        one.memo,
+        one.charter,
+        one.follow,
+        one.thread,
+        one.event,
+      ],
+      [[], [], [], false, "", "", [], null, null, null, "", null],
+    );
+    t.assert.ok(Date.parse(one.createdAt) >= began - 1000);
+  }
+
+  t.assert.strictEqual(new Set(plans().map((one) => one.id)).size, 4);
+  // The people of one are its own: changed there, the others keep theirs.
+  store.act({
+    type: "plan-role",
+    id: checkpoint.id,
+    personId: noor.id,
+    role: "Lead",
+  });
+  t.assert.deepStrictEqual(
+    plans().map((one) => one.people[1].role),
+    ["", "Lead", "", ""],
+  );
+  // They are a sprint like any other: the charter written on its kick-off
+  // is that of each of its meetings, and is decided on the day of its
+  // last one.
+  store.act({
+    type: "plan-charter",
+    id: kickoff.id,
+    charter: {
+      object: "Linear probes.",
+      hypothesis: "",
+      success: "",
+      deliverables: "",
+      criteria: "",
+    },
+    by: "Ada Park",
+  });
+  const found = sprintCharter(store.read(), plans()[1]);
+  t.assert.deepStrictEqual(
+    [found.of.id, found.charter.object, found.charter.decisionDay],
+    [kickoff.id, "Linear probes.", "2027-02-16"],
+  );
+  t.assert.deepStrictEqual(
+    plans()
+      .slice(0, 4)
+      .map((one) => one.charter !== null),
+    [true, false, false, false],
+  );
+  t.assert.deepStrictEqual(new SriStore(where).read().plans, plans());
+
+  // Whoever plans it is in it though the project does not name them: and
+  // someone who is both is in it once.
+  store.act({type: "drop-member", id: project.id, personId: ada.id});
+  const alone = store
+    .act({
+      ...lay,
+      title: "Second sprint",
+      meetings: [{date: "2027-03-02", time: "09:00", planType: "kickoff"}],
+    })
+    .plans.at(-1);
+  t.assert.deepStrictEqual(
+    alone.people.map((one) => one.personId),
+    [ada.id, noor.id, sam.id],
+  );
+  // One meeting is a meeting, not a series.
+  t.assert.deepStrictEqual(
+    [alone.series, alone.type, alone.title, alone.parts.length],
+    [null, "kickoff", "Second sprint", 7],
+  );
+  t.assert.strictEqual(plans().length, 5);
+
+  // How far apart: the weeks between its first two days, whatever order
+  // they were said in, and one week at the least.
+  const weeks = (...days) =>
+    store
+      .act({
+        ...lay,
+        meetings: days.map((date) => ({
+          date,
+          time: null,
+          planType: "checkpoint",
+        })),
+      })
+      .plans.at(-1).series.weeks;
+  t.assert.strictEqual(weeks("2027-04-06", "2027-04-13", "2027-05-04"), 1);
+  t.assert.strictEqual(weeks("2027-04-27", "2027-04-06", "2027-05-18"), 3);
+  t.assert.strictEqual(weeks("2027-04-06", "2027-04-08"), 1);
+  t.assert.strictEqual(weeks("2027-04-06", "2027-04-06"), 1);
+  // Over the day the clocks change, four weeks are four weeks.
+  t.assert.strictEqual(weeks("2027-03-16", "2027-04-13"), 4);
+  t.assert.strictEqual(weeks("2027-01-05", "2029-01-02"), 52);
+  const laidOut = plans().length;
+
+  // It is of a project there is, has a name, a time zone there is, from
+  // one meeting to 52, each on a day, of a type there is and as long as a
+  // meeting may be.
+  const one = lay.meetings[1];
+  for (const wrong of [
+    {title: " "},
+    {zone: "Mars/Olympus"},
+    {place: "x".repeat(201)},
+    {objectives: "x".repeat(5001)},
+    {meetings: []},
+    {meetings: Array.from({length: 53}, () => one)},
+    {meetings: [{...one, date: "5 January"}]},
+    {meetings: [{...one, date: null}]},
+    {meetings: [{...one, time: "25:00"}]},
+    {meetings: [{...one, minutes: 4}]},
+    {meetings: [{...one, minutes: 1441}]},
+    {meetings: [{...one, planType: "standup"}]},
+    {meetings: [{...one, title: " "}]},
+    {meetings: [{date: one.date, time: one.time}]},
+  ]) {
+    t.assert.throws(() => store.act({...lay, ...wrong}), Error);
+  }
+
+  t.assert.throws(
+    () => store.act({...lay, projectId: crypto.randomUUID()}),
+    /Project not found\./v,
+  );
+  // Refused, it made none of its meetings.
+  t.assert.strictEqual(plans().length, laidOut);
+  // The longest there is: 52 meetings, in the order they were said.
+  const long = store.act({
+    ...lay,
+    meetings: Array.from({length: 52}, (_, at) => ({
+      date: toDay(new Date(2028, 0, 4 + at * 7, 12)),
+      time: "15:30",
+      planType: at === 0 ? "kickoff" : at === 51 ? "roundoff" : "checkpoint",
+    })),
+  }).plans;
+  t.assert.strictEqual(long.length, laidOut + 52);
+  t.assert.deepStrictEqual(
+    [long.at(-52).date, long.at(-1).date, long.at(-1).series.weeks],
+    ["2028-01-04", "2028-12-26", 1],
+  );
+  t.assert.strictEqual(seriesOf(store.read(), long.at(-1)).length, 52);
+});
+
+test("a sprint planned before Zulip has said who is who is nobody's, with the project's people in it", async (t) => {
+  const {store} = await fixture(t);
+  store.act({type: "create-project", title: "Early", description: ""});
+  const [project] = store.read().projects;
+  store.act({type: "add-member", id: project.id, name: "Noor Haddad"});
+  store.act({type: "add-member", id: project.id, name: "Lin Wei"});
+  const [noor, lin] = store.read().people;
+  store.act({
+    type: "member-as",
+    id: project.id,
+    personId: lin.id,
+    as: "observer",
+  });
+  const made = store.act({
+    type: "plan-sprint",
+    projectId: project.id,
+    title: "Early: sprint sync",
+    zone: "",
+    meetings: [
+      {date: "2027-01-05", time: null, planType: "kickoff"},
+      {date: "2027-01-12", time: null, planType: "roundoff"},
+    ],
+  }).plans;
+  t.assert.deepStrictEqual(
+    made.map((one) => [
+      one.ownerId,
+      one.people,
+      one.zone,
+      one.place,
+      one.objectives,
+      one.type,
+      one.series.weeks,
+    ]),
+    [
+      [null, [{personId: noor.id, role: ""}], "", "", "", "kickoff", 1],
+      [null, [{personId: noor.id, role: ""}], "", "", "", "roundoff", 1],
+    ],
+  );
+});
+
+test("an artifact says who added it: whoever is at this computer, by name", async (t) => {
+  const {store, paper, directory, library: where} = await fixture(t);
+  // Before Zulip has said who is at this computer, nobody is named.
+  const early = (await store.importFiles([paper], null)).papers.at(-1);
+  t.assert.strictEqual(early.by, "");
+  const typed = store.addDocument("Early notes", "# Early\n", "meeting");
+  const by = (id) => store.read().papers.find((one) => one.id === id).by;
+  t.assert.strictEqual(by(typed), "");
+
+  // Once it has, a file that is imported and a document that is added say
+  // that person's name; so does the file of an answer.
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [
+      {zulipId: 11, name: "Ada Park", email: "ada@iliad.ac"},
+      {zulipId: 12, name: "Noor Haddad", email: "noor@iliad.ac"},
+    ],
+  });
+  const second = path.join(directory, "Second_paper.md");
+  const third = path.join(directory, "Third_paper.md");
+  await fs.writeFile(second, "# Second\n");
+  await fs.writeFile(third, "# Third\n");
+  const both = (await store.importFiles([second, third], null)).papers.slice(
+    -2,
+  );
+  t.assert.deepStrictEqual(
+    both.map((one) => [one.title, one.by]),
+    [
+      ["Second paper", "Ada Park"],
+      ["Third paper", "Ada Park"],
+    ],
+  );
+  const written = store.addDocument("Sync, 2027-01-05", "# Sync\n", "meeting");
+  t.assert.strictEqual(by(written), "Ada Park");
+  const ofAnswer = (await store.importFiles([second], null, true)).papers.at(
+    -1,
+  );
+  t.assert.deepStrictEqual(
+    [ofAnswer.ofAnswer, ofAnswer.by],
+    [true, "Ada Park"],
+  );
+  // Those from before keep saying nobody.
+  t.assert.deepStrictEqual([by(early.id), by(typed)], ["", ""]);
+
+  // It is the name they had then: renamed in Zulip, what they added before
+  // says the old name and what they add now the new one. Changing the
+  // artifact leaves who added it.
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [{zulipId: 11, name: "Ada Park-Lee", email: "ada@iliad.ac"}],
+  });
+  const fourth = path.join(directory, "Fourth_paper.md");
+  await fs.writeFile(fourth, "# Fourth\n");
+  const later = (await store.importFiles([fourth], null)).papers.at(-1);
+  t.assert.strictEqual(later.by, "Ada Park-Lee");
+  store.act({
+    type: "save-paper",
+    id: both[0].id,
+    title: "Second paper, renamed",
+    tags: [],
+    projectId: null,
+  });
+  t.assert.strictEqual(by(both[0].id), "Ada Park");
+  // It holds after a restart; an artifact written before artifacts said
+  // who added them is read as one that does not say.
+  t.assert.deepStrictEqual(
+    new SriStore(where).read().papers.map((one) => one.by),
+    store.read().papers.map((one) => one.by),
+  );
+  const file = path.join(where, "library.json");
+  const older = JSON.parse(await fs.readFile(file, "utf8"));
+  for (const one of older.papers) {
+    t.assert.ok("by" in one);
+    delete one.by;
+  }
+
+  await fs.writeFile(file, JSON.stringify(older));
+  t.assert.deepStrictEqual(
+    new SriStore(where).read().papers.map((one) => one.by),
+    older.papers.map(() => ""),
+  );
+});
+
+test("what people read: the app's name, and to-dos where there were commitments", (t) => {
+  t.assert.strictEqual(workspaceName, "Central Command");
+  // The parts a meeting's type starts out with that are about to-dos.
+  const titles = (type, kind) =>
+    planTemplate(type)
+      .filter((part) => part.kind === kind)
+      .map((part) => part.title);
+  t.assert.deepStrictEqual(titles("checkpoint", "commitments"), [
+    "To-do check",
+  ]);
+  t.assert.deepStrictEqual(titles("checkpoint", "blockers"), [
+    "Blockers and key updates",
+  ]);
+  t.assert.deepStrictEqual(titles("checkpoint", "next"), [
+    "Next week's to-dos",
+  ]);
+  t.assert.deepStrictEqual(titles("kickoff", "next"), ["Week 1 to-dos"]);
+  t.assert.strictEqual(planTemplate("kickoff").at(-1).title, "Week 1 to-dos");
+  // A checkpoint's memo.
+  t.assert.deepStrictEqual(sriMemoParts, {
+    state: "Current state",
+    changed: "What changed",
+    blockers: "Blockers",
+    next: "Next week's to-dos",
+  });
+  // Nothing a type starts out with is still called a commitment.
+  for (const type of Object.keys(sriPlanTypes)) {
+    for (const part of planTemplate(type)) {
+      t.assert.doesNotMatch(part.title, /commitment/iv);
+    }
+  }
+});
+
+test("the meetings a meeting is repeated as are held where it is and are to bring what it is; a posted meeting says both", async (t) => {
+  const {store} = await fixture(t);
+  store.act({type: "create-project", title: "Probe", description: ""});
+  const [project] = store.read().projects;
+  const {id} = store
+    .act({
+      type: "plan-meeting",
+      projectId: project.id,
+      questionId: null,
+      title: "Weekly sync",
+    })
+    .plans.at(-1);
+  store.act({
+    type: "save-plan",
+    id,
+    title: "Weekly sync",
+    date: "2027-01-05",
+    time: "15:30",
+    minutes: 45,
+    zone: "Europe/Amsterdam",
+    place: "Room 2",
+    objectives: "Agree the widths.\nName who reruns them.",
+  });
+  store.act({type: "plan-repeat", id, weeks: 1, count: 3});
+  const library = store.read();
+  t.assert.deepStrictEqual(
+    library.plans.map((one) => [one.date, one.place, one.objectives]),
+    ["2027-01-05", "2027-01-12", "2027-01-19"].map((day) => [
+      day,
+      "Room 2",
+      "Agree the widths.\nName who reruns them.",
+    ]),
+  );
+  // What is posted of a meeting, and shown of it in a calendar, says where
+  // it is held and what it is to bring, after when it is; one that says
+  // neither has neither line.
+  t.assert.deepStrictEqual(
+    planMarkdown(library, library.plans[1]).split("\n").slice(0, 5),
+    [
+      "**Planned:** 2027-01-12 15:30 Amsterdam time, 45 minutes",
+      "**Where:** Room 2",
+      "",
+      "**Objectives and deliverables**",
+      "Agree the widths.",
+    ],
+  );
+  store.act({
+    type: "save-plan",
+    id,
+    title: "Weekly sync",
+    date: "2027-01-05",
+    time: "15:30",
+    minutes: 45,
+    zone: "Europe/Amsterdam",
+    place: "",
+    objectives: "",
+  });
+  t.assert.strictEqual(
+    planMarkdown(store.read(), store.read().plans[0]),
+    "**Planned:** 2027-01-05 15:30 Amsterdam time, 45 minutes",
+  );
 });

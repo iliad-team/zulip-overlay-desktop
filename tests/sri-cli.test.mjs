@@ -12,6 +12,7 @@ import {applyDocs, sharedDocs} from "../app/common/sri-share.ts";
 import {
   emptyLibrary,
   planTimes,
+  seriesOf,
   sriFollowCardSchema,
   sriLibrarySchema,
 } from "../app/common/sri.ts";
@@ -2235,6 +2236,35 @@ async function personsApp(t, service, title) {
   return {store, id, sync, person, plan};
 }
 
+// Makes a meeting of the app the first of a sprint's series, a week apart:
+// a kick-off, checkpoints and a round-off. A meeting that repeats is the
+// same meeting again each time, so each is then given its type as on its
+// own page in the app.
+function sprintOf(store, first, count) {
+  store.act({type: "plan-repeat", id: first, weeks: 1, count});
+  const library = store.read();
+  const all = seriesOf(
+    library,
+    library.plans.find((one) => one.id === first),
+  );
+  for (const [at, one] of all.entries()) {
+    store.act({
+      type: "save-plan",
+      id: one.id,
+      title: one.title,
+      date: one.date,
+      time: one.time,
+      minutes: one.minutes,
+      planType:
+        at === 0
+          ? "kickoff"
+          : at === all.length - 1
+            ? "roundoff"
+            : "checkpoint",
+    });
+  }
+}
+
 // A document of a project as the service has it.
 const onService = (service, id, kind, doc) =>
   service
@@ -2252,7 +2282,7 @@ test("next steps are commitments: whose, by when, where they stand, and who said
     "Sprint",
   );
   const kickoff = plan("Sprint sync", "2027-01-05", "15:00");
-  store.act({type: "plan-repeat", id: kickoff, weeks: 1, count: 3});
+  sprintOf(store, kickoff, 3);
   const [, checkpoint] = store.read().plans.map((one) => one.id);
   sync();
   const elsewhere = await json("project", "new", "Other");
@@ -2506,7 +2536,7 @@ test("what follows from a meeting is proposed by the agent and decided in the ap
     personId: person(12).id,
     role: "Lead",
   });
-  store.act({type: "plan-repeat", id: kickoff, weeks: 1, count: 4});
+  sprintOf(store, kickoff, 4);
   const [, checkpoint, third] = library().plans.map((one) => one.id);
   const hallway = plan("Hallway chat", "2027-01-08", null);
   store.act({type: "plan-owner", id: hallway, ownerId: null});
@@ -2642,9 +2672,9 @@ test("what follows from a meeting is proposed by the agent and decided in the ap
   assert.deepEqual(
     context.agenda.parts.map((part) => [part.kind, part.title, part.minutes]),
     [
-      ["commitments", "Commitment check", 10],
+      ["commitments", "To-do check", 10],
       ["blockers", "Blockers and key updates", 20],
-      ["next", "Next week's commitments", 10],
+      ["next", "Next week's to-dos", 10],
     ],
   );
   assert.deepEqual(context.agenda.questions, [
@@ -2714,7 +2744,7 @@ test("what follows from a meeting is proposed by the agent and decided in the ap
     "Owner of the meeting: Ada Park",
     "Lead: Noor Haddad",
     "People: Ada Park, Noor Haddad (Lead)",
-    "Commitment check (10 min)  [commitments]",
+    "To-do check (10 min)  [commitments]",
     "   Goal: Decide",
     "## Commitments of the meeting before it (2)",
     "Run the sweep  (Noor Haddad; due Mon 2027-01-11, overdue; open)",
@@ -3064,7 +3094,7 @@ test("what follows from a meeting is proposed by the agent and decided in the ap
     "(held)",
     "Type: checkpoint, 2 of 4 in its series (every week)",
     "Owner of the meeting: Ada Park",
-    "Part: Commitment check (10 min)  [shows the commitments of the meeting before, and where each stands]",
+    "Part: To-do check (10 min)  [shows the commitments of the meeting before, and where each stands]",
     "   Outcome: It transfers to layer 6.",
     "Sprint charter, kept on the kick-off ",
     `; written by ${signed} on `,
@@ -3401,7 +3431,7 @@ test("a checkpoint's memo and the sprint's charter are written for the person", 
   const planOf = (planId) =>
     store.read().plans.find((one) => one.id === planId);
   const kickoff = plan("Sprint sync", "2027-01-05", "15:00");
-  store.act({type: "plan-repeat", id: kickoff, weeks: 1, count: 3});
+  sprintOf(store, kickoff, 3);
   const [, checkpoint, roundoff] = store.read().plans.map((one) => one.id);
   const lone = plan("Lone checkpoint", "2027-01-12", "09:00", {
     planType: "checkpoint",

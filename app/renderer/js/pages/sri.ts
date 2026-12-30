@@ -35,6 +35,7 @@ import {
   type SriQuestionDraft,
   type SriSchedule,
   answeredDay,
+  addDays,
   artifactsOf,
   askedDay,
   emptyLibrary,
@@ -55,7 +56,6 @@ import {
   sriActionSchema,
   sriVerdicts,
   planTimes,
-  projectsFolder,
   memoDue,
   seriesOf,
   sriCharterParts,
@@ -134,9 +134,9 @@ import {
 const pages = [
   ["home", "Overview"],
   ["meetings", "Meetings"],
-  ["projects", "My projects"],
-  ["questions", "Questions & answers"],
-  ["papers", "My artifacts"],
+  ["projects", "Projects"],
+  ["questions", "Topics"],
+  ["papers", "Artifacts"],
   ["agents", "Agents"],
 ] as const;
 
@@ -149,7 +149,7 @@ const followLimit = 5 * 60_000;
 const followDone = {
   outcome: "noted on the agenda as what was agreed",
   todo: "added to the to-dos",
-  answer: "added to the question as an answer",
+  answer: "added to the topic as an answer",
   meeting: "the follow-up meeting is planned",
   post: "kept as the meeting's summary",
   status: "the to-do stands as proposed",
@@ -371,9 +371,9 @@ function reason(error: unknown): string {
 // What the dialog of a question made from a Zulip message says about its
 // wording, by how far Muse has got with it.
 const draftNotes = {
-  none: "These are the message's own words. Shape them into a question before adding it.",
+  none: "These are the message's own words. Shape them into a topic before adding it.",
   asked:
-    "These are the message's own words. Muse is phrasing them as a question; its wording replaces what you have not changed, usually within a minute or two.",
+    "These are the message's own words. Muse is phrasing them as a topic; its wording replaces what you have not changed, usually within a minute or two.",
   done: "Phrased by Muse from the message. Check it against the message before adding it.",
   failed: "Muse gave no wording, so these are the message's own words.",
 } as const;
@@ -489,7 +489,16 @@ export class SriWorkspace {
   private followBusy = "";
   // The colour Zulip gives each channel for whoever is signed in.
   private channelColors = new Map<number, string>();
+  // The organization's channel folders by number, and for each channel the
+  // name of the folder Zulip has it in (none: Zulip lists it under Other).
+  private folderNames = new Map<number, string>();
+  private channelFolders = new Map<number, string>();
   private channelSyncing = false;
+  // The projects whose meetings thread is being made just now.
+  private readonly threadsMaking = new Map<
+    string,
+    Promise<string | undefined>
+  >();
   private reminding = false; // The memos' reminders are being sent
   // Meetings whose memo nobody else was there to be reminded of, as said once
   private readonly nobodyToRemind = new Set<string>();
@@ -928,7 +937,7 @@ export class SriWorkspace {
     "plan-held": (id) => {
       void this.send(
         {type: "plan-held", id, held: true},
-        "Marked as held. Each question now has a box for what was agreed.",
+        "Marked as held. Each topic now has a box for what was agreed.",
       );
     },
     "plan-unheld": (id) => {
@@ -1027,11 +1036,33 @@ export class SriWorkspace {
     // A meeting is made of an event that is in Google Calendar already
     // (in the project given, from a project's page), or one that is here
     // is linked to such an event.
+    // A page elsewhere opens in the person's browser.
+    "open-link": (url) => {
+      void ipcRenderer.invoke("sri-open-link", url).catch((error: unknown) => {
+        this.notify(reason(error), true);
+      });
+    },
     "link-event": (id) => {
       void this.linkDialog(id === "" ? undefined : id);
     },
     "plan-attach": (id) => {
       void this.attachDialog(id);
+    },
+    // A sprint's meetings are laid out for a project, in two steps.
+    "plan-sprint": (id) => {
+      this.sprintDialog(id === "" ? (this.projectId ?? "") : id);
+    },
+    "topic-thread": (id) => {
+      void this.topicThread(id, true);
+    },
+    "project-unlink": (id) => {
+      if (this.projectId !== undefined) {
+        void this.send({
+          type: "project-unlink",
+          id: this.projectId,
+          linkId: id,
+        });
+      }
     },
     // What follows from a held meeting: drafted, and each card of the
     // draft said yes or no to, changed first, or put back.
@@ -1093,7 +1124,7 @@ export class SriWorkspace {
     },
     "delete-question": (id) => {
       this.expanded.delete(id);
-      void this.send({type: "delete-question", id}, "Question deleted.");
+      void this.send({type: "delete-question", id}, "Topic deleted.");
     },
     "edit-answer": (id) => {
       this.answerDialog(id);
@@ -1256,6 +1287,23 @@ export class SriWorkspace {
 
   private async apply(action: SriAction): Promise<void> {
     this.library = await ipcRenderer.invoke("sri-action", action);
+    // A project's first meeting gives it its meetings thread.
+    if (
+      action.type === "plan-meeting" ||
+      action.type === "plan-link" ||
+      action.type === "plan-sprint"
+    ) {
+      void this.meetingsThread(action.projectId);
+    }
+
+    // A topic is a conversation in Zulip: one that was just opened in a
+    // project gets its thread.
+    if (action.type === "ask" && action.projectId !== null) {
+      const made = this.library.questions.at(-1);
+      if (made && made.threads.length === 0) {
+        void this.topicThread(made.id);
+      }
+    }
     // What was changed in a project is sent on a moment later, and a
     // project that was just made is put on the service.
     if (this.library.projects.some((one) => one.shared || !one.left)) {
@@ -2317,6 +2365,7 @@ export class SriWorkspace {
           kept === "plan-charter" ||
           kept === "plan-charter-day" ||
           kept === "plan-summary" ||
+          kept === "plan-objectives" ||
           kept === "plan-whose")
       ) {
         this.changePlanRecord(kept, target.value);
@@ -2453,23 +2502,8 @@ export class SriWorkspace {
           personId: id,
           role: target.value.trim().slice(0, 40),
         });
-      } else if (
-        id !== undefined &&
-        change === "member-role" &&
-        this.project()?.shared
-      ) {
-        void this.shareMember(
-          this.projectId ?? "",
-          id,
-          target.value === "owner" ? "owner" : "member",
-        );
       } else if (id !== undefined && change === "member-role") {
-        void this.quietly({
-          type: "member-role",
-          id: this.projectId ?? "",
-          personId: id,
-          role: target.value === "owner" ? "owner" : "member",
-        });
+        void this.setSeat(id, target.value);
       } else if (id !== undefined && change === "member-google") {
         // An address, or nothing to take the link away.
         const google = target.value.trim();
@@ -3111,7 +3145,7 @@ export class SriWorkspace {
       to,
       to === "drive"
         ? "Saved to your Google Drive, where only you can open it."
-        : "Added to My artifacts.",
+        : "Added to Artifacts.",
       async (meeting, digest) =>
         ipcRenderer.invoke("sri-meeting-publish", meeting, digest, to),
     );
@@ -3839,6 +3873,30 @@ export class SriWorkspace {
         break;
       }
 
+      // A conversation in Zulip or a page elsewhere that bears on the
+      // project: a link, with what it is called if that is said after it.
+      case "add-link": {
+        const [url = "", ...rest] = text.split(/\s+/v);
+        if (this.projectId !== undefined) {
+          if (parseThreads(url).length === 1) {
+            void this.send(
+              {
+                type: "project-link",
+                id: this.projectId,
+                url,
+                title: rest.join(" ").slice(0, 240),
+              },
+              "",
+              form,
+            );
+          } else {
+            this.notify("A link starts with https://", true);
+          }
+        }
+
+        break;
+      }
+
       case "add-decision": {
         if (this.planId !== undefined) {
           void this.send(
@@ -3968,7 +4026,7 @@ export class SriWorkspace {
         threads: [],
         askedOn: null,
       },
-      "Question added.",
+      "Topic added.",
       form,
     );
     this.main.querySelector<HTMLElement>(".sri-ask-input")?.focus();
@@ -4229,7 +4287,7 @@ export class SriWorkspace {
           <h1 class="sri-title">Signed out</h1>
         </div>
         <p class="sri-empty sri-signed-out">
-          Nobody is signed in to Zulip. ${workspaceName} shows the questions,
+          Nobody is signed in to Zulip. ${workspaceName} shows the topics,
           projects and meetings of whoever is signed in there: sign in on the
           Zulip side, and yours are here again.
         </p>`.html;
@@ -4310,6 +4368,12 @@ export class SriWorkspace {
     }
 
     for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(
+      '[data-change="plan-objectives"]',
+    )) {
+      box.value = plan?.objectives ?? "";
+    }
+
+    for (const box of this.main.querySelectorAll<HTMLTextAreaElement>(
       '[data-change="part-notes"]',
     )) {
       box.value =
@@ -4332,7 +4396,7 @@ export class SriWorkspace {
         : "Kept on this computer only";
     this.root.querySelector(".sri-drop-overlay")!.textContent =
       `Drop files to add them to ${
-        this.page === "project" ? "this project" : "My artifacts"
+        this.page === "project" ? "this project" : "Artifacts"
       }`;
   }
 
@@ -4417,6 +4481,7 @@ export class SriWorkspace {
       followSource: this.followSource,
       followBusy: this.followBusy,
       channelColors: this.channelColors,
+      channelFolders: this.channelFolders,
       otherLibraries: this.otherLibraries,
       channelMembers: this.channelMembers,
       shareState: this.shareState,
@@ -4485,15 +4550,15 @@ export class SriWorkspace {
         },
       },
       {
-        title: "Ask a question",
-        detail: "Go to Questions & answers",
+        title: "Open a topic",
+        detail: "Go to Topics",
         run: () => {
           this.navigate("questions");
           this.main.querySelector<HTMLElement>(".sri-ask-input")?.focus();
         },
       },
       {
-        title: "Bundle open questions",
+        title: "Bundle open topics",
         detail: "Send to Anthropic or our swarm",
         run: () => {
           this.bundleDialog();
@@ -4536,7 +4601,7 @@ export class SriWorkspace {
       })),
       ...questions.map((item) => ({
         title: item.text,
-        detail: "Question",
+        detail: "Topic",
         run: () => {
           this.navigate("question", item.id);
         },
@@ -4558,7 +4623,7 @@ export class SriWorkspace {
       offered.push(
         {
           title: `Ask “${typed}”`,
-          detail: "New question",
+          detail: "New topic",
           run: () => {
             void this.ask(typed.slice(0, 500));
           },
@@ -4738,13 +4803,53 @@ export class SriWorkspace {
             : html`<label class="sri-check">
                 <input type="checkbox" name="makeChannel" />
                 Or make a private Zulip channel for it, named after the project
+                (you are asked which folder it goes into)
               </label>`
+        }
+        ${
+          project
+            ? html`<label class="sri-field"
+                >Its meetings thread: a link to the one conversation of the
+                channel that its meetings are posted in. Left empty, one named
+                Meetings is made with the first meeting
+                <input
+                  class="sri-input"
+                  name="meetings"
+                  maxlength="2000"
+                  placeholder="https://…zulipchat.com/#narrow/channel/…/topic/…"
+              /></label>`
+            : html`<label class="sri-field"
+                  >Who is in it besides you: names, separated by commas
+                  <input
+                    class="sri-input"
+                    name="people"
+                    maxlength="2000"
+                    list="sri-new-project-people"
+                    autocomplete="off"
+                  />
+                  <datalist id="sri-new-project-people">
+                    ${join(
+                      this.library.people
+                        .filter((one) => one.id !== this.library.me)
+                        .map(
+                          (one) => html`<option value="${one.name}"></option>`,
+                        ),
+                    )}
+                  </datalist>
+                </label>
+                <label class="sri-check">
+                  <input type="checkbox" name="planSprint" checked />
+                  Then plan its sprint meetings: a kick-off, weekly checkpoints
+                  and a round-off
+                </label>`
         }
       `,
       values: {
         title: project?.title ?? from?.title ?? "",
         description: project?.description ?? from?.description ?? "",
         channel: project?.channel ?? from?.channel ?? "",
+        meetings: project?.meetings ?? "",
+        people: "",
       },
       onSubmit: async (data) => {
         const title = field(data, "title");
@@ -4753,6 +4858,27 @@ export class SriWorkspace {
         if (channel !== "" && parseThreads(channel).length !== 1) {
           throw new Error(
             "The Zulip channel must be one link starting https://",
+          );
+        }
+
+        const meetings = field(data, "meetings");
+        if (meetings !== "" && zulipTopic(meetings) === undefined) {
+          throw new Error(
+            "The meetings thread must be a link to one conversation of a Zulip channel.",
+          );
+        }
+
+        // Those named who are known; a name that is nobody's stops it.
+        const named = field(data, "people")
+          .split(",")
+          .map((name) => name.trim())
+          .filter(Boolean);
+        const strangers = named.filter(
+          (name) => !personNamed(this.library, name),
+        );
+        if (strangers.length > 0) {
+          throw new Error(
+            `Not a name the app knows: ${strangers.join(", ")}. Choose from the names offered, or add them on the project's page.`,
           );
         }
 
@@ -4770,6 +4896,13 @@ export class SriWorkspace {
             tasks: current.tasks,
             channel,
           });
+          if (meetings !== current.meetings) {
+            await this.apply({
+              type: "project-meetings",
+              id: project.id,
+              thread: meetings,
+            });
+          }
         } else {
           await this.apply({
             type: "create-project",
@@ -4792,13 +4925,28 @@ export class SriWorkspace {
             }
           }
 
-          if (channel === "" && data.get("makeChannel") !== null) {
-            const made = this.projectId;
-            // After the dialog has closed and the project's page is drawn.
-            setTimeout(() => {
-              void this.createChannel(made);
-            }, 0);
+          for (const name of named) {
+            // eslint-disable-next-line no-await-in-loop
+            await this.apply({type: "add-member", id: this.projectId, name});
           }
+
+          // After the dialog has closed and the project's page is drawn:
+          // its channel is made, if it is to be, and then its sprint's
+          // meetings are laid out, if that was asked for.
+          const made = this.projectId;
+          const channelToo = channel === "" && data.get("makeChannel") !== null;
+          const sprintToo = data.get("planSprint") !== null;
+          setTimeout(() => {
+            void (async () => {
+              if (channelToo) {
+                await this.createChannel(made);
+              }
+
+              if (sprintToo) {
+                this.sprintDialog(made);
+              }
+            })();
+          }, 0);
         }
       },
     });
@@ -4948,7 +5096,7 @@ export class SriWorkspace {
     if (made && plan) {
       this.navigate("plan", plan.id);
       this.notify(
-        "Meeting planned. Say what it is to reach, who owns that, and when it is.",
+        "Meeting planned. Say when it is and what it is to bring; from there it can be made to repeat.",
       );
     }
   }
@@ -5231,6 +5379,19 @@ export class SriWorkspace {
         break;
       }
 
+      case "plan-objectives": {
+        void this.quietly({
+          type: "save-plan",
+          id,
+          title: plan.title,
+          date: plan.date,
+          time: plan.time,
+          minutes: plan.minutes,
+          objectives: value,
+        });
+        break;
+      }
+
       case "plan-whose": {
         void this.send({
           type: "plan-owner",
@@ -5294,7 +5455,11 @@ export class SriWorkspace {
       const person = this.library.people.find(
         (one) => one.id === member.personId,
       );
-      return person && person.id !== me && person.zulipId !== null
+      // An observer follows the project and writes no memo.
+      return person &&
+        person.id !== me &&
+        person.zulipId !== null &&
+        member.as !== "observer"
         ? [person]
         : [];
     });
@@ -5302,7 +5467,7 @@ export class SriWorkspace {
       `The weekly memo for **${project?.title ?? "the project"}** is due: its checkpoint **${plan.title}** is on ${plan.date ?? ""} at ${plan.time ?? ""}${
         plan.zone === "" ? "" : ` (${zonePlace(plan.zone)} time)`
       }, and nobody has written the memo yet.`,
-      "It is three to five lines in all: current state, what changed, blockers, next week's commitment.",
+      "It is three to five lines in all: current state, what changed, blockers, next week's to-dos.",
       `Write it in ${workspaceName}, on that meeting's page (Meetings, then ${plan.title}). This reminder is sent by the app for ${this.myName()}, whose meeting it is.`,
     ].join("\n");
     let sent = 0;
@@ -5752,6 +5917,10 @@ export class SriWorkspace {
                       required
                   /></label>
                 </div>
+                <label class="sri-field"
+                  >Where: a room, or nothing for a call
+                  <input class="sri-input" name="place" maxlength="200"
+                /></label>
                 ${
                   plan.series === null
                     ? html`<label class="sri-field"
@@ -5802,10 +5971,11 @@ export class SriWorkspace {
                             /></label>
                           </div>
                           <p class="sri-dialog-note">
-                            Each meeting of the series is a meeting of its own,
-                            with its own agenda, to-dos and thread. The first
-                            becomes a kick-off, the last a round-off and those
-                            between checkpoints; each can be given another type.
+                            Each time it is held is a meeting of its own, with
+                            the same name and type and its own agenda and
+                            to-dos. A sprint's kick-off, checkpoints and
+                            round-off are laid out with "Plan sprint meetings"
+                            on the project's page.
                           </p>
                         </div>`
                     : scopeChoice(
@@ -5857,6 +6027,7 @@ export class SriWorkspace {
             // The zone it has, or this computer's for one that has none.
             zone: plan.zone === "" ? localZone() : plan.zone,
             minutes: String(plan.minutes),
+            place: plan.place,
             planType: plan.type,
             repeat: "",
             weeks: "3",
@@ -5990,36 +6161,12 @@ export class SriWorkspace {
           zone,
           planType: typeField(data),
           scope: scopeField(data),
+          place: field(data, "place"),
         });
         if (repeat !== "") {
           await this.apply({type: "plan-repeat", id: plan.id, weeks, count});
-          // What was planned, by the types the meetings were given.
-          const made = seriesOf(
-            this.library,
-            this.library.plans.find((one) => one.id === plan.id) ?? plan,
-          );
-          const kinds = (Object.keys(sriPlanTypes) as SriPlanType[]).flatMap(
-            (type) => {
-              const many = made.filter((one) => one.type === type).length;
-              const name = sriPlanTypes[type].toLowerCase();
-              // One kick-off and one round-off, and so many checkpoints.
-              return many === 0
-                ? []
-                : [
-                    type === "checkpoint"
-                      ? plural(many, name)
-                      : many === 1
-                        ? `a ${name}`
-                        : `${many} ${name}s`,
-                  ];
-            },
-          );
           this.notify(
-            `${count} meetings planned, one every ${weeks === 1 ? "week" : `${weeks} weeks`}: ${
-              kinds.length > 1
-                ? `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)!}`
-                : (kinds[0] ?? "")
-            }.`,
+            `${count} meetings planned, one every ${weeks === 1 ? "week" : `${weeks} weeks`}, each named ${title}.`,
           );
         }
       },
@@ -6133,6 +6280,13 @@ export class SriWorkspace {
       return;
     }
 
+    // Which of the organization's channel folders it goes into is asked;
+    // given up, no channel is made.
+    const folder = await this.chooseFolder(project.title);
+    if (folder === undefined) {
+      return;
+    }
+
     const me = this.library.people.find((one) => one.id === this.library.me);
     const members = [
       ...new Set(
@@ -6152,7 +6306,7 @@ export class SriWorkspace {
           name: project.title.slice(0, 60),
           description: project.description.slice(0, 1024),
           members: me?.zulipId ? members : [],
-          folder: projectsFolder,
+          folder: folder.id,
         }),
       );
     } catch {
@@ -6202,13 +6356,60 @@ export class SriWorkspace {
       },
       made.data.existed
         ? `A channel named ${name} was there already: the project is linked to it.`
-        : `Made the private channel ${name}, with ${plural(Math.max(1, members.length), "person", "people")} in it${
-            made.data.filed
-              ? `, in the folder ${projectsFolder}.`
-              : `. Zulip has no channel folder named ${projectsFolder} and only an administrator can make one: once there is one, new project channels go into it.`
+        : `Made the private channel ${name}, with ${plural(Math.max(1, members.length), "person", "people")} in it, ${
+            made.data.filed && folder.id !== null
+              ? `in the folder ${folder.name}.`
+              : "in no folder: Zulip lists it under Other."
           }`,
     );
     void this.loadColors();
+  }
+
+  // Asks which of the organization's channel folders a new channel goes
+  // into: none unless another is chosen, which Zulip lists under "Other".
+  // Undefined if the person gave it up.
+  private async chooseFolder(
+    title: string,
+  ): Promise<{id: number | null; name: string} | undefined> {
+    await this.loadColors();
+    const folders = [...this.folderNames].toSorted((a, b) =>
+      a[1].localeCompare(b[1]),
+    );
+    return new Promise((resolve) => {
+      let chosen: {id: number | null; name: string} | undefined;
+      const dialog = this.showDialog({
+        title: "A Zulip channel for the project",
+        submit: "Make the channel",
+        body: html`
+          <p class="sri-dialog-note">
+            Makes a private channel named ${title.slice(0, 60)}, with the people
+            of the project who have a Zulip account in it.
+          </p>
+          <label class="sri-field"
+            >The folder it goes into in Zulip's list of channels
+            <select class="sri-select" name="folder">
+              <option value="">Other (no folder)</option>
+              ${join(
+                folders.map(
+                  ([id, name]) => html`<option value="${id}">${name}</option>`,
+                ),
+              )}
+            </select>
+          </label>
+        `,
+        values: {folder: ""},
+        onSubmit: async (data) => {
+          const id = field(data, "folder");
+          chosen =
+            id === ""
+              ? {id: null, name: "Other"}
+              : {id: Number(id), name: this.folderNames.get(Number(id)) ?? ""};
+        },
+      });
+      dialog.addEventListener("close", () => {
+        resolve(chosen);
+      });
+    });
   }
 
   // The colour Zulip gives each channel for whoever is signed in, which a
@@ -6222,15 +6423,33 @@ export class SriWorkspace {
     }
 
     const read = z
-      .object({colors: z.array(z.tuple([z.number(), z.string()]))})
+      .object({
+        colors: z.array(z.tuple([z.number(), z.string()])),
+        filed: z.array(z.tuple([z.number(), z.number()])).catch([]),
+        folders: z.array(z.tuple([z.number(), z.string()])).catch([]),
+      })
       .safeParse(said);
     if (!read.success) {
       return;
     }
 
-    const before = JSON.stringify([...this.channelColors]);
+    const before = JSON.stringify([
+      [...this.channelColors],
+      [...this.channelFolders],
+    ]);
     this.channelColors = new Map(read.data.colors);
-    if (JSON.stringify([...this.channelColors]) !== before) {
+    // The folder each channel is in, by what the folder is called.
+    this.folderNames = new Map(read.data.folders);
+    this.channelFolders = new Map(
+      read.data.filed.flatMap(([channel, folder]) => {
+        const name = this.folderNames.get(folder);
+        return name === undefined ? [] : [[channel, name] as const];
+      }),
+    );
+    if (
+      JSON.stringify([[...this.channelColors], [...this.channelFolders]]) !==
+      before
+    ) {
       this.redrawWhenIdle();
     }
   }
@@ -6725,14 +6944,24 @@ export class SriWorkspace {
       return "There is nothing in it to say yes to: give it words with Edit first.";
     }
 
-    // A summary is the meeting's record, kept on the meeting; where the
-    // meeting has a thread, a copy goes into it.
+    // A summary is the meeting's record, kept on the meeting; a copy goes
+    // into the thread the meeting was posted in, or else into the
+    // project's meetings thread, under the meeting's name there.
     let made: string | undefined;
     const project = this.library.projects.find(
       (one) => one.id === plan.projectId,
     );
     const channel = zulipChannel(project?.channel ?? "");
-    const topic = zulipTopic(plan.thread);
+    const own = zulipTopic(plan.thread);
+    const topic =
+      card.kind === "post" && channel && project
+        ? (own ?? (await this.meetingsThread(project.id)))
+        : undefined;
+    // In the thread that holds every meeting of the project, the summary
+    // says which meeting it is of.
+    const shared =
+      topic !== undefined &&
+      (own === undefined || topic === zulipTopic(project?.meetings ?? ""));
     if (card.kind === "post" && channel && topic !== undefined) {
       let said: unknown;
       try {
@@ -6741,7 +6970,9 @@ export class SriWorkspace {
           zulipScript(zulipPost, {
             channel: channel.id,
             topic,
-            content: followPost(card.text, this.myName(), read),
+            content: `${
+              shared ? `**${plan.title}**: what it came to\n` : ""
+            }${followPost(card.text, this.myName(), read)}`,
           }),
         );
       } catch {
@@ -7088,6 +7319,613 @@ export class SriWorkspace {
     }
   }
 
+  // The conversation of a project's channel that its meetings are posted
+  // in, by its name: the one the project names, or, where it names none,
+  // one that is made now ("Meetings") and noted on the project. Undefined
+  // where the project has no channel or Zulip cannot be asked.
+  private async meetingsThread(projectId: string): Promise<string | undefined> {
+    const project = this.library.projects.find((one) => one.id === projectId);
+    const channel = zulipChannel(project?.channel ?? "");
+    if (!project || !channel) {
+      return undefined;
+    }
+
+    const named = zulipTopic(project.meetings);
+    if (named !== undefined) {
+      return named;
+    }
+
+    // Asked for again while it is being made, it is the one being made:
+    // nothing is posted twice, and nothing goes elsewhere meanwhile.
+    const making = this.threadsMaking.get(projectId);
+    if (making) {
+      return making;
+    }
+
+    const made = this.makeMeetingsThread(project, channel);
+    this.threadsMaking.set(projectId, made);
+    try {
+      return await made;
+    } finally {
+      this.threadsMaking.delete(projectId);
+    }
+  }
+
+  private async makeMeetingsThread(
+    project: SriProject,
+    channel: NonNullable<ReturnType<typeof zulipChannel>>,
+  ): Promise<string | undefined> {
+    const projectId = project.id;
+    try {
+      const topic = "Meetings";
+      const said = await this.hooks.inZulip(
+        channel.origin,
+        zulipScript(zulipPost, {
+          channel: channel.id,
+          topic,
+          content: `**The meetings of ${project.title}** are posted in this thread from ${workspaceName}: each as it is planned, and what it came to once it was held.`,
+        }),
+      );
+      const posted = zulipPostedSchema.safeParse(said);
+      if (!posted.success || !posted.data.ok) {
+        return undefined;
+      }
+
+      const thread = zulipTopicLink(channel, topic, posted.data.id);
+      await this.enqueue(async () =>
+        this.apply({type: "project-meetings", id: projectId, thread}),
+      ).catch(() => undefined);
+      this.redrawWhenIdle();
+      return topic;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // A topic is a conversation in Zulip: one that names none gets one made
+  // for it in its project's channel, named after it, by whoever is signed
+  // in. Without a project, a channel or a Zulip tab it stays as it is.
+  private async topicThread(questionId: string, say = false): Promise<void> {
+    const question = this.library.questions.find(
+      (one) => one.id === questionId,
+    );
+    const project = this.library.projects.find(
+      (one) => one.id === question?.projectId,
+    );
+    const channel = zulipChannel(project?.channel ?? "");
+    if (!question || question.threads.length > 0 || !project || !channel) {
+      if (say) {
+        this.notify(
+          question && question.threads.length === 0
+            ? "A topic's thread is made in its project's Zulip channel: give the topic a project that has one."
+            : "",
+          true,
+        );
+      }
+
+      return;
+    }
+
+    const topic = question.text.slice(0, 60).trim();
+    let said: unknown;
+    try {
+      said = await this.hooks.inZulip(
+        channel.origin,
+        zulipScript(zulipPost, {
+          channel: channel.id,
+          topic,
+          content: `**${question.text}**\n${
+            question.detail.trim() === ""
+              ? `A topic of ${project.title}, opened in ${workspaceName}${
+                  this.myName() === "" ? "" : ` by ${this.myName()}`
+                }.`
+              : question.detail.trim()
+          }`,
+        }),
+      );
+    } catch {
+      said = undefined;
+    }
+
+    const posted = zulipPostedSchema.safeParse(said);
+    if (!posted.success || !posted.data.ok) {
+      if (say) {
+        this.notify(
+          `No thread made. ${
+            posted.success && !posted.data.ok
+              ? posted.data.error
+              : "Open the organization in the Zulip tab and sign in there."
+          }`,
+          true,
+        );
+      }
+
+      return;
+    }
+
+    const now = this.library.questions.find((one) => one.id === questionId);
+    if (now && now.threads.length === 0) {
+      const save: SriAction = {
+        type: "save-question",
+        id: now.id,
+        text: now.text,
+        detail: now.detail,
+        projectId: now.projectId,
+        askedBy: now.askedBy,
+        threads: [zulipTopicLink(channel, topic, posted.data.id)],
+      };
+      if (say) {
+        await this.send(
+          save,
+          `Its thread is made in ${threadLabel(project.channel)}.`,
+        );
+      } else {
+        // Made by itself after the topic was added: what the page said of
+        // that (or of the sprint's meetings) stays to be read.
+        await this.enqueue(async () => this.apply(save)).catch(() => undefined);
+        this.redrawWhenIdle();
+      }
+    }
+  }
+
+  // What someone is in a project: its manager, its scientific lead, a
+  // member or an observer. Who manages a project that is on the service
+  // is the service's to say.
+  private async setSeat(personId: string, seat: string): Promise<void> {
+    const project = this.project();
+    const member = project?.members.find((one) => one.personId === personId);
+    if (!project || !member) {
+      return;
+    }
+
+    const role = seat === "manager" ? "owner" : "member";
+    if (member.role !== role) {
+      if (project.shared) {
+        if (!(await this.shareMember(project.id, personId, role))) {
+          this.render();
+          return;
+        }
+      } else {
+        await this.quietly({
+          type: "member-role",
+          id: project.id,
+          personId,
+          role,
+        });
+      }
+    }
+
+    // What they are beside that, where it is another thing than before.
+    // Nothing is said of it: what the change of role said, or what the
+    // comparison with the channel's people said after it, stays to be read.
+    const as = seat === "lead" || seat === "observer" ? seat : "";
+    const now = this.library.projects
+      .find((one) => one.id === project.id)
+      ?.members.find((one) => one.personId === personId);
+    if (now && now.as !== as && (now.role !== "owner" || now.as !== "")) {
+      try {
+        await this.enqueue(async () =>
+          this.apply({type: "member-as", id: project.id, personId, as}),
+        );
+      } catch (error) {
+        this.notify(reason(error), true);
+      }
+    }
+
+    this.changed();
+  }
+
+  // Lays out a sprint's meetings for a project, in two steps: how long it
+  // runs, when it starts and what it is about; then a kick-off, a
+  // checkpoint for each week between and a round-off, each with its day
+  // and time to change, and more of each for whoever opens it. Nothing is
+  // made until the second step is done.
+  private sprintDialog(projectId: string): void {
+    const project = this.library.projects.find((one) => one.id === projectId);
+    if (!project) {
+      return;
+    }
+
+    type First = {
+      weeks: number;
+      date: string;
+      time: string;
+      minutes: number;
+      title: string;
+      deliverables: string;
+      topics: string[];
+      channel: string;
+      link: string;
+    };
+    let first: First | undefined;
+    const start = toDay(addDays(new Date(), 7));
+    const one = this.showDialog({
+      title: `Plan sprint meetings: ${project.title} (1 of 2)`,
+      submit: "Next",
+      body: html`
+        <div class="sri-field-pair">
+          <label class="sri-field"
+            >How many weeks
+            <input
+              class="sri-input"
+              name="weeks"
+              type="number"
+              min="2"
+              max="26"
+              required
+          /></label>
+          <label class="sri-field"
+            >Minutes a meeting
+            <input
+              class="sri-input"
+              name="minutes"
+              type="number"
+              min="5"
+              max="1440"
+              step="5"
+              required
+          /></label>
+        </div>
+        <div class="sri-field-pair">
+          <label class="sri-field"
+            >The first meeting is on
+            <input
+              class="sri-input"
+              name="date"
+              type="date"
+              max="9999-12-31"
+              required
+          /></label>
+          <label class="sri-field"
+            >At <input class="sri-input" name="time" type="time" required
+          /></label>
+        </div>
+        <label class="sri-field"
+          >Topic: what the meetings are called
+          <input class="sri-input" name="title" maxlength="240" required
+        /></label>
+        <label class="sri-field"
+          >Objectives and deliverables of the sprint
+          <textarea
+            class="sri-textarea"
+            name="deliverables"
+            rows="2"
+            maxlength="5000"
+          ></textarea>
+        </label>
+        <label class="sri-field"
+          >Topics to open in the project, one to a line; they can be fleshed out
+          later
+          <textarea
+            class="sri-textarea"
+            name="topics"
+            rows="2"
+            maxlength="5000"
+          ></textarea>
+        </label>
+        ${
+          project.channel === ""
+            ? html`<label class="sri-field"
+                  >Its Zulip channel
+                  <select class="sri-select" name="channel">
+                    <option value="">None for now</option>
+                    <option value="make">Make a private channel for it</option>
+                    <option value="link">
+                      Link one that is there: paste its link below
+                    </option>
+                  </select>
+                </label>
+                <label class="sri-field" data-channel-link hidden
+                  >A link to the channel
+                  <input
+                    class="sri-input"
+                    name="link"
+                    maxlength="2000"
+                    placeholder="https://…zulipchat.com/#narrow/channel/…"
+                /></label>`
+            : html`<p class="sri-dialog-note">
+                Discussed in ${threadLabel(project.channel)}: the meetings are
+                posted in its meetings thread.
+              </p>`
+        }
+      `,
+      values: {
+        weeks: "4",
+        minutes: "60",
+        date: start,
+        time: "15:00",
+        title: `${project.title}: sprint sync`.slice(0, 240),
+        deliverables: "",
+        topics: "",
+        channel: "",
+        link: "",
+      },
+      onSubmit: async (data) => {
+        const weeks = Math.round(Number(field(data, "weeks")));
+        const date = dayField(data, "date");
+        const time = field(data, "time");
+        const link = field(data, "link");
+        if (!(weeks >= 2 && weeks <= 26) || date === null) {
+          throw new Error(
+            "Say how many weeks, from 2 to 26, and the first day.",
+          );
+        }
+
+        if (
+          field(data, "channel") === "link" &&
+          parseThreads(link).length !== 1
+        ) {
+          throw new Error(
+            "The Zulip channel must be one link starting https://",
+          );
+        }
+
+        first = {
+          weeks,
+          date,
+          time: /^\d{2}:\d{2}$/v.test(time) ? time : "15:00",
+          minutes: Number(field(data, "minutes")),
+          title: field(data, "title"),
+          deliverables: field(data, "deliverables"),
+          topics: field(data, "topics")
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .slice(0, 30),
+          channel: field(data, "channel"),
+          link,
+        };
+      },
+    });
+    const choice = one.querySelector<HTMLSelectElement>('[name="channel"]');
+    const linkBox = one.querySelector<HTMLElement>("[data-channel-link]");
+    choice?.addEventListener("change", () => {
+      if (linkBox) {
+        linkBox.hidden = choice.value !== "link";
+      }
+    });
+    one.addEventListener("close", () => {
+      if (first !== undefined) {
+        this.sprintProposal(projectId, first);
+      }
+    });
+  }
+
+  // The second step: the meetings as they would be made.
+  private sprintProposal(
+    projectId: string,
+    first: {
+      weeks: number;
+      date: string;
+      time: string;
+      minutes: number;
+      title: string;
+      deliverables: string;
+      topics: string[];
+      channel: string;
+      link: string;
+    },
+  ): void {
+    const project = this.library.projects.find((item) => item.id === projectId);
+    if (!project) {
+      return;
+    }
+
+    const [year, month, date] = first.date.split("-").map(Number);
+    const meetings = Array.from({length: first.weeks}, (_, at) => ({
+      type:
+        at === 0
+          ? ("kickoff" as const)
+          : at === first.weeks - 1
+            ? ("roundoff" as const)
+            : ("checkpoint" as const),
+      date: toDay(addDays(new Date(year!, month! - 1, date, 12), at * 7)),
+    }));
+    let done = false;
+    const two = this.showDialog({
+      title: `Plan sprint meetings: ${project.title} (2 of 2)`,
+      submit: `Plan ${first.weeks} meetings`,
+      body: html`
+        <p class="sri-dialog-note">
+          A kick-off, ${plural(first.weeks - 2, "checkpoint")} and a round-off,
+          a week apart. Change any day or time; open a meeting to say more of
+          it, or leave it for later.
+        </p>
+        <div class="sri-field-pair">
+          <label class="sri-field"
+            >Time zone of these times
+            <input
+              class="sri-input"
+              name="zone"
+              list="sri-sprint-zones"
+              maxlength="60"
+              required
+            />
+            <datalist id="sri-sprint-zones">
+              ${join(
+                this.zoneChoices(projectId).map(
+                  ([zone, label]) =>
+                    html`<option value="${zone}">${label}</option>`,
+                ),
+              )}
+            </datalist>
+          </label>
+          <label class="sri-field"
+            >Where: a room, or nothing for a call
+            <input class="sri-input" name="place" maxlength="200"
+          /></label>
+        </div>
+        <div class="sri-sprint-meetings">
+          ${join(
+            meetings.map(
+              (meeting, at) =>
+                html`<div class="sri-sprint-meeting" data-at="${at}">
+                  <div class="sri-sprint-row">
+                    <span class="sri-sprint-type"
+                      >${at + 1}. ${sriPlanTypes[meeting.type]}</span
+                    >
+                    <input
+                      class="sri-input"
+                      name="date-${at}"
+                      type="date"
+                      max="9999-12-31"
+                      required
+                      aria-label="Day of meeting ${at + 1}"
+                    />
+                    <input
+                      class="sri-input"
+                      name="time-${at}"
+                      type="time"
+                      aria-label="Time of meeting ${at + 1}"
+                    />
+                  </div>
+                  <details class="sri-sprint-more">
+                    <summary>More of this meeting</summary>
+                    <label class="sri-field"
+                      >Its name
+                      <input
+                        class="sri-input"
+                        name="title-${at}"
+                        maxlength="240"
+                        required
+                    /></label>
+                    <div class="sri-field-pair">
+                      <label class="sri-field"
+                        >Type
+                        <select class="sri-select" name="type-${at}">
+                          ${choices(sriPlanTypes, meeting.type)}
+                        </select>
+                      </label>
+                      <label class="sri-field"
+                        >Minutes
+                        <input
+                          class="sri-input"
+                          name="minutes-${at}"
+                          type="number"
+                          min="5"
+                          max="1440"
+                          step="5"
+                          required
+                      /></label>
+                    </div>
+                    <label class="sri-field"
+                      >Objectives and deliverables
+                      <textarea
+                        class="sri-textarea"
+                        name="objectives-${at}"
+                        rows="2"
+                        maxlength="5000"
+                      ></textarea>
+                    </label>
+                  </details>
+                </div>`,
+            ),
+          )}
+        </div>
+      `,
+      values: {
+        zone: localZone(),
+        place: "",
+        ...Object.fromEntries(
+          meetings.flatMap((meeting, at) => [
+            [`date-${at}`, meeting.date],
+            [`time-${at}`, first.time],
+            [`title-${at}`, first.title],
+            [`type-${at}`, meeting.type],
+            [`minutes-${at}`, String(first.minutes)],
+            [`objectives-${at}`, first.deliverables],
+          ]),
+        ),
+      },
+      onSubmit: async (data) => {
+        const zone = field(data, "zone");
+        if (!isZone(zone)) {
+          throw new Error(
+            "That is not a time zone this computer knows. Choose one of those offered, or type one like Europe/Amsterdam.",
+          );
+        }
+
+        const laid = meetings.map((meeting, at) => {
+          const day = dayField(data, `date-${at}`);
+          const time = field(data, `time-${at}`);
+          const title = field(data, `title-${at}`);
+          if (day === null || title === "") {
+            throw new Error(`Meeting ${at + 1} needs a day and a name.`);
+          }
+
+          return {
+            date: day,
+            time: /^\d{2}:\d{2}$/v.test(time) ? time : null,
+            minutes: Number(field(data, `minutes-${at}`)) || first.minutes,
+            planType:
+              (Object.keys(sriPlanTypes) as SriPlanType[]).find(
+                (type) => type === field(data, `type-${at}`),
+              ) ?? meeting.type,
+            title,
+            objectives: field(data, `objectives-${at}`),
+          };
+        });
+        // Its channel, where one is linked; one that is to be made is made
+        // once this dialog is shut, since it asks for its folder.
+        if (first.channel === "link") {
+          const current =
+            this.library.projects.find((item) => item.id === projectId) ??
+            project;
+          await this.apply({
+            type: "save-project",
+            id: projectId,
+            title: current.title,
+            description: current.description,
+            notes: this.takeNotes(projectId) ?? current.notes,
+            tasks: current.tasks,
+            channel: first.link,
+          });
+        }
+
+        for (const text of first.topics) {
+          // eslint-disable-next-line no-await-in-loop
+          await this.apply({
+            type: "ask",
+            text: text.slice(0, 500),
+            detail: "",
+            projectId,
+            askedBy: "",
+            threads: [],
+            askedOn: null,
+          });
+        }
+
+        await this.apply({
+          type: "plan-sprint",
+          projectId,
+          title: first.title,
+          zone,
+          place: field(data, "place"),
+          objectives: first.deliverables,
+          meetings: laid,
+        });
+        this.leave();
+        this.projectId = projectId;
+        this.page = "project";
+        done = true;
+        this.notify(
+          `${first.weeks} meetings planned for ${project.title}${
+            first.topics.length === 0
+              ? ""
+              : `, and ${plural(first.topics.length, "topic")} opened`
+          }.`,
+        );
+      },
+    });
+    two.addEventListener("close", () => {
+      if (done && first.channel === "make") {
+        void this.createChannel(projectId).then(async () =>
+          this.meetingsThread(projectId),
+        );
+      }
+    });
+  }
+
   // Posts a planned meeting, as it stands, as a thread in its project's
   // Zulip channel, under the name of whoever is signed in to Zulip: a new
   // thread the first time, the same one after that.
@@ -7111,7 +7949,13 @@ export class SriWorkspace {
       return;
     }
 
-    const topic = zulipTopic(plan.thread) ?? planTopic(this.library, plan);
+    // Every meeting of a project is posted in the project's one meetings
+    // thread, which is made now if there is none; one that was posted
+    // before the project had such a thread stays where it is.
+    const topic =
+      zulipTopic(plan.thread) ??
+      (await this.meetingsThread(project.id)) ??
+      planTopic(this.library, plan);
     // What is to be read goes into Zulip first, so that the thread links
     // to it.
     const kept = await this.sendReading(id, channel.origin);
@@ -7122,10 +7966,11 @@ export class SriWorkspace {
         zulipScript(zulipPost, {
           channel: channel.id,
           topic,
-          content: planMarkdown(
+          // Named first, since the thread holds every meeting.
+          content: `**${plan.title}**\n${planMarkdown(
             this.library,
             this.library.plans.find((item) => item.id === id) ?? plan,
-          ),
+          )}`,
         }),
       );
     } catch {
@@ -7166,7 +8011,7 @@ export class SriWorkspace {
     }
 
     this.showDialog({
-      title: "Edit question",
+      title: "Edit topic",
       submit: "Save",
       body: html`
         <label class="sri-field"
@@ -7393,17 +8238,17 @@ export class SriWorkspace {
       (item) => questionState(view, item) === "open",
     );
     if (open.length === 0) {
-      this.notify("There are no open questions to bundle.");
+      this.notify("There are no open topics to bundle.");
       return;
     }
 
     const dialog = this.showDialog({
-      title: "Bundle open questions",
+      title: "Bundle open topics",
       submit: "Mark as sent",
       body: html`
         <p class="sri-dialog-note">
           Copy the bundle to send it; SRI itself sends nothing. Marking the
-          questions as sent moves them to Sent until an answer is posted.
+          topics as sent moves them to Sent until an answer is posted.
         </p>
         <label class="sri-field"
           >Send to
@@ -7438,7 +8283,7 @@ export class SriWorkspace {
       onSubmit: async (data) => {
         const ids = data.getAll("question").map(String);
         if (ids.length === 0) {
-          throw new Error("Choose at least one question.");
+          throw new Error("Choose at least one topic.");
         }
 
         await this.apply({
@@ -7460,7 +8305,7 @@ export class SriWorkspace {
           field(data, "to") === "swarm" ? "swarm" : "anthropic",
         ),
       );
-      copy.textContent = `Copied ${plural(ids.size, "question")}`;
+      copy.textContent = `Copied ${plural(ids.size, "topic")}`;
     });
   }
 
@@ -7707,10 +8552,19 @@ export class SriWorkspace {
 
     this.navigate("questions");
     const dialog = this.showDialog({
-      title: "Question from a Zulip message",
-      submit: "Add question",
+      title: "Topic from a Zulip message",
+      submit: "Add topic",
       body: html`
         <p class="sri-draft-note" role="status">${draftNotes[draft.muse]}</p>
+        <label class="sri-field"
+          >What it becomes
+          <select class="sri-select" name="as">
+            <option value="topic">A topic, with this thread as its own</option>
+            <option value="link">
+              Only a relevant thread of the project chosen below
+            </option>
+          </select>
+        </label>
         <label class="sri-field"
           >Title <input class="sri-input" name="text" required maxlength="500"
         /></label>
@@ -7755,6 +8609,7 @@ export class SriWorkspace {
         thread: draft.thread,
         askedBy: draft.askedBy,
         askedOn: draft.askedOn ?? toDay(new Date()),
+        as: "topic",
         // The project whose Zulip channel the message is in, if one is
         // linked to that channel.
         projectId:
@@ -7771,6 +8626,28 @@ export class SriWorkspace {
       },
       onSubmit: async (data) => {
         const projectId = field(data, "projectId");
+        // Only linked: the thread goes on the project's list of relevant
+        // threads under the title given, and no topic is made.
+        if (field(data, "as") === "link") {
+          const project = this.library.projects.find(
+            (one) => one.id === projectId,
+          );
+          if (!project) {
+            throw new Error("Choose the project the thread is relevant to.");
+          }
+
+          await this.apply({
+            type: "project-link",
+            id: project.id,
+            url: draft.thread,
+            // A link's name is shorter than a topic's may be.
+            title: field(data, "text").slice(0, 240),
+          });
+          this.navigate("project", project.id);
+          this.notify(`Linked to ${project.title} as a relevant thread.`);
+          return;
+        }
+
         await this.apply({
           type: "ask",
           text: field(data, "text"),
@@ -7781,7 +8658,7 @@ export class SriWorkspace {
           askedOn: dayField(data, "askedOn"),
         });
         this.showNewQuestions();
-        this.notify("Question added.");
+        this.notify("Topic added.");
       },
     });
     this.drafting = {

@@ -1354,7 +1354,7 @@ body {
 
 .sri-member-role {
   flex: none;
-  width: 110px;
+  width: 150px;
 }
 
 .sri-member-google {
@@ -3581,4 +3581,75 @@ summary.sri-brief-heading:hover {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* ---------------------------------------------- to-dos: whose, and by when */
+
+.sri-step-form {
+  flex-wrap: wrap;
+}
+
+.sri-step-form .sri-step-input {
+  flex: 1 1 220px;
+}
+
+.sri-step-by {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sri-muted);
+  font-size: 12px;
+}
+
+/* ------------------------------------------------- the sprint's meetings */
+
+.sri-sprint-meetings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 46vh;
+  overflow-y: auto;
+  margin: 4px 0 8px;
+}
+
+.sri-sprint-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 110px;
+  align-items: center;
+  gap: 8px;
+}
+
+.sri-sprint-type {
+  font-weight: 600;
+}
+
+.sri-sprint-more {
+  margin: 2px 0 4px 18px;
+  color: var(--sri-muted);
+  font-size: 12px;
+}
+
+.sri-sprint-more > summary {
+  cursor: pointer;
+}
+
+/* ----------------------------------- artifacts by project and by meeting */
+
+.sri-file-meeting {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 10px 0 2px;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.sri-tag-by {
+  white-space: nowrap;
+}
+
+.sri-plan-objectives {
+  max-width: 760px;
+  margin-bottom: 18px;
 }

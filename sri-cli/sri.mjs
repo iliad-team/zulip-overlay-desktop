@@ -4607,6 +4607,9 @@ export async function run(argv, world = {}) {
             notes: "",
             tasks: [],
             channel,
+            meetings: "",
+            links: [],
+            seats: [],
             createdAt: now().toISOString(),
           },
         },
@@ -6293,6 +6296,8 @@ export async function run(argv, world = {}) {
         // A plain meeting of no series, with nothing on record yet. It is
         // the person's who has it planned, as one they plan in the app is.
         type: "plain",
+        objectives: "",
+        place: "",
         parts: [],
         decision: "",
         series: null,

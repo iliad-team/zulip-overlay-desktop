@@ -11,7 +11,7 @@ browser engine runs.
 | `build.mjs`         | Writes `dist/chromium`, `dist/firefox` and `dist/firefox-selfhosted` (they differ only in the manifest). `--test` adds builds that run logged out on chat.zulip.org against a service on this machine. |
 | `spectator-shim.js` | Test builds only.                                                                                                                                                                                      |
 | `test-muse.mjs`     | Checks the Ask Muse code of `overlay.js` against a stand-in page and a stand-in Muse: `node extension/test-muse.mjs`.                                                                                  |
-| `test-sri.mjs`      | Checks the "SRI question" item of `overlay.js` (desktop app only) against a stand-in page, app and Muse: `node extension/test-sri.mjs`.                                                                |
+| `test-sri.mjs`      | Checks the "Central Command" item of `overlay.js` (desktop app only) against a stand-in page, app and Muse: `node extension/test-sri.mjs`.                                                             |
 | `test-votes.mjs`    | Checks what `overlay.js` draws on a message (vote, Reply, the hover toolbar, the best-voted message) against a stand-in page: `node extension/test-votes.mjs`.                                         |
 
 The extension asks for no permissions beyond running on the organization's Zulip pages. The

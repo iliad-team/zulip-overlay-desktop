@@ -737,8 +737,18 @@ export class Google {
   }
 
   // Checks that a document saved earlier is still the owner's alone.
+  // Whether this sign-in may use the calendar: one from before the app
+  // asked for that may not. True too where nobody is signed in, since
+  // there is then nothing to add to.
+  calendarGranted(): boolean {
+    const granted = z
+      .looseObject({scopes: z.array(z.string()).catch([])})
+      .safeParse(this.stored());
+    return !granted.success || granted.data.scopes.includes(calendarScope);
+  }
+
   // That this sign-in may change the calendar. One from before the app
-  // asked for that has to be made again.
+  // asked for that is made again, which leaves the earlier one as it is.
   private calendarAllowed(): void {
     const granted = z
       .looseObject({scopes: z.array(z.string()).catch([])})
@@ -751,7 +761,7 @@ export class Google {
 
     if (!granted.data.scopes.includes(calendarScope)) {
       throw new MeetingError(
-        "Google was connected before the app could use your calendar. Disconnect and connect Google again on the Meetings page.",
+        'This sign-in to Google is from before the app asked for your calendar. On the Meetings page, press "Allow the calendar too": Google asks once more, and you stay signed in.',
       );
     }
   }
