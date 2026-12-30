@@ -13054,6 +13054,83 @@ test("a reminder of the memo that could not reach everyone at once is not sent a
   t.assert.strictEqual(written().length, 3);
 });
 
+test("a project made of a Zulip channel says how many people it takes in, and takes in more than forty only when the person says all of them are meant", async (t) => {
+  const channel =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/93-big-room";
+  // A channel with Ada, who makes the project, Noor, the 41 readers the
+  // library knows since channel and project were kept the same people, and
+  // someone it does not know.
+  const readers = store
+    .read()
+    .people.filter((one) => one.name.startsWith("Reader "))
+    .map((one) => one.zulipId);
+  t.assert.strictEqual(readers.length, 41);
+  const draft = (members) => {
+    heard["sri-draft-project"](
+      {},
+      {title: "big room", description: "", channel, members},
+    );
+  };
+
+  const before = store.read().projects.length;
+  await click('[data-workspace="zulip"]');
+  draft([11, 12, 99, ...readers]);
+  await flush();
+  // How many would be put in the project is said, with what that means
+  // for them, and a box asks whether all of them are meant.
+  t.assert.match(
+    text(".sri-draft-note"),
+    /and the 42 people in the channel are put in the project: each of them is given the project, and is sent the direct messages the project sends by itself in your name or another member's \(the reminder of a weekly memo\)\./v,
+  );
+  t.assert.strictEqual(
+    $('dialog [name="manyPeople"]')
+      .closest("label")
+      .textContent.replaceAll(/\s+/gv, " ")
+      .trim(),
+    "Yes, put all 42 people of the channel in the project",
+  );
+  t.assert.strictEqual($('dialog [name="manyPeople"]').checked, false);
+  $('dialog [name="planSprint"]').checked = false;
+  // Create, with the box left as it is: nothing is made, and why is said.
+  await submit("dialog form");
+  t.assert.strictEqual(store.read().projects.length, before);
+  t.assert.strictEqual(
+    text(".sri-dialog-error"),
+    'The channel has 42 people, and every one of them would be in the project and get its reminders. If that is meant, tick "Yes, put all 42 people of the channel in the project". If not, give this up and make the project from New project, with those who belong in it by name.',
+  );
+  // With the box ticked the project is made, with all of them in it.
+  $('dialog [name="manyPeople"]').checked = true;
+  await submit("dialog form");
+  await flush();
+  const made = store.read().projects.at(-1);
+  t.assert.deepStrictEqual(
+    [store.read().projects.length, made.title, made.members.length],
+    [before + 1, "big room", 43],
+  );
+  await click('[data-act="delete-project"]');
+  await click('[data-act="delete-project"]');
+  t.assert.strictEqual(store.read().projects.length, before);
+
+  // Forty or fewer: the number is said, and nothing more is asked.
+  await click('[data-workspace="zulip"]');
+  draft([11, 12, 99, ...readers.slice(0, 39)]);
+  await flush();
+  t.assert.match(
+    text(".sri-draft-note"),
+    /and the 40 people in the channel are put in the project: /v,
+  );
+  t.assert.strictEqual($('dialog [name="manyPeople"]'), null);
+  await click("dialog [data-cancel]");
+  await click('[data-workspace="zulip"]');
+  draft([11, 12]);
+  await flush();
+  t.assert.match(
+    text(".sri-draft-note"),
+    /and the 1 person in the channel is put in the project: /v,
+  );
+  await click("dialog [data-cancel]");
+});
+
 test("a kick-off has the sprint's charter: started from what was noted at it, changed where it stands, approved, and what the round-off is held against", async (t) => {
   const plan = () => memoPlan(0);
   const lastDay = memoPlan(3).date;

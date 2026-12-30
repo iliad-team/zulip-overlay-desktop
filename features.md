@@ -354,7 +354,11 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   switches to the SRI side and shows a dialog with a project to look over:
   the channel's name and description, and a link to the channel. Nothing
   is made until "Create"; the project is then linked to the channel and
-  the people in the channel who are known to SRI are put in it. Like the
+  the people in the channel who are known to SRI are put in it. The
+  dialog says how many people that is, and that each of them is given the
+  project and gets the direct messages it sends by itself; with more than
+  40 of them it makes nothing until a box saying that all of them are
+  meant is ticked. Like the
   dialog of any new project (S5), it also takes more people by name and
   has a box, ticked at first, that goes on to plan the project's sprint
   meetings (S10). A channel that a project is linked to already leads to

@@ -160,6 +160,12 @@ const followDone = {
 // The largest file that is put in Zulip as something to read before a
 // meeting; Zulip itself takes no more than about this.
 const readingLimit = 20_000_000;
+// More people of a channel than this are not put in a project unasked: a
+// channel with that many more was never the project's own. Keeping channel
+// and project the same people stops there and says so; a project made of
+// a channel takes them in only once the person has said that all of them
+// are meant.
+const channelPeopleUnasked = 40;
 
 // What the page asks of the window around it.
 type Hooks = {
@@ -4758,6 +4764,17 @@ export class SriWorkspace {
   // description and link fill the dialog, and its people who are known
   // here are put in the project once it is made.
   private projectDialog(project?: SriProject, from?: SriProjectDraft): void {
+    // Whom a project made of a channel takes in: the channel's people who
+    // are known here, the person making it apart. Each of them is given
+    // the project and is written to by what the project sends by itself.
+    const inChannel = new Set(from?.members);
+    const joining = this.library.people.filter(
+      (person) =>
+        person.zulipId !== null &&
+        person.id !== this.library.me &&
+        inChannel.has(person.zulipId),
+    ).length;
+    const many = joining > channelPeopleUnasked;
     this.showDialog({
       title: project
         ? "Edit project"
@@ -4769,10 +4786,23 @@ export class SriWorkspace {
         ${
           from
             ? html`<p class="sri-draft-note" role="status">
-                From the channel ${threadLabel(from.channel)}. Nothing is made
-                until you choose Create. The project is linked to the channel,
-                and the people in the channel are put in the project.
-              </p>`
+                  From the channel ${threadLabel(from.channel)}. Nothing is made
+                  until you choose Create. The project is linked to the channel,
+                  and the ${plural(joining, "person", "people")} in the channel
+                  ${joining === 1 ? "is" : "are"} put in the project: each of
+                  them is given the project, and is sent the direct messages the
+                  project sends by itself in your name or another member's (the
+                  reminder of a weekly memo).
+                </p>
+                ${
+                  many
+                    ? html`<label class="sri-check">
+                        <input type="checkbox" name="manyPeople" />
+                        Yes, put all ${joining} people of the channel in the
+                        project
+                      </label>`
+                    : none
+                }`
             : none
         }
         <label class="sri-field"
@@ -4886,6 +4916,12 @@ export class SriWorkspace {
           );
         }
 
+        if (many && !data.has("manyPeople")) {
+          throw new Error(
+            `The channel has ${joining} people, and every one of them would be in the project and get its reminders. If that is meant, tick "Yes, put all ${joining} people of the channel in the project". If not, give this up and make the project from New project, with those who belong in it by name.`,
+          );
+        }
+
         if (project) {
           // By now any earlier change to this project has been applied.
           const current =
@@ -4917,7 +4953,6 @@ export class SriWorkspace {
           this.projectId = this.library.projects.at(-1)!.id;
           this.page = "project";
           // Whoever is in the channel and known here is in the project.
-          const inChannel = new Set(from?.members);
           for (const person of this.library.people) {
             if (person.zulipId !== null && inChannel.has(person.zulipId)) {
               // eslint-disable-next-line no-await-in-loop
@@ -6624,7 +6659,7 @@ export class SriWorkspace {
 
     // More than this many at once is a channel that was never the
     // project's own: they are not all put in the project unasked.
-    if (toProject.length > 40) {
+    if (toProject.length > channelPeopleUnasked) {
       said.push(
         `${place} has ${toProject.length} people who are not in ${project.title}: too many to put in the project by itself. Add those who belong in it by name.`,
       );
