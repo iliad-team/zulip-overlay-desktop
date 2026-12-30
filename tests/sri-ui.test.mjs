@@ -8147,11 +8147,61 @@ test("who is in a project and who is in its Zulip channel are kept the same, bot
   t.assert.deepStrictEqual(project().channelPeople, [11, 12, 13]);
   t.assert.deepStrictEqual(inProject(), [11, 12, 13]);
 
+  // Taken out of the project on purpose, where Zulip does not let this
+  // person take her out of the channel: she stays out of the project,
+  // also after the channel's link is pasted again with the name the
+  // channel has since been given. It is the same channel, by its number,
+  // so what was noted of it stays; forgotten, she would be put back in the
+  // project as someone newly in its channel.
+  const firstChannel = project().channel;
+  t.assert.match(firstChannel, /\/channel\/77-/v);
+  const moved = (channel) => {
+    const now = project();
+    store.act({
+      type: "save-project",
+      id,
+      title: now.title,
+      description: now.description,
+      notes: now.notes,
+      tasks: now.tasks,
+      channel,
+    });
+  };
+
+  refuses = "Only channel administrators can do that";
+  await click(out(lena));
+  await compared(async () => click(out(lena)));
+  refuses = "";
+  t.assert.deepStrictEqual(inProject(), [11, 12]);
+  t.assert.ok(inChannel.has(13));
+  t.assert.deepStrictEqual(project().channelPeople, [11, 12, 13]);
+  moved(
+    "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study-renamed",
+  );
+  t.assert.deepStrictEqual(project().channelPeople, [11, 12, 13]);
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  await again();
+  await again();
+  t.assert.deepStrictEqual(inProject(), [11, 12]);
+  t.assert.ok(!project().members.some((one) => one.personId === lena.id));
+  // (As it was, for what follows: the link as it was, and her in both.)
+  moved(firstChannel);
+  await click('[data-workspace="zulip"]');
+  await click('[data-workspace="sri"]');
+  await flush();
+  await compared(async () => {
+    fill(".sri-member-input", "Lena Brandt");
+    await submit('[data-form="add-member"]');
+  });
+  t.assert.deepStrictEqual(inProject(), [11, 12, 13]);
+  t.assert.deepStrictEqual(project().channelPeople, [11, 12, 13]);
+
   // The project is given another channel, one that only this person is in.
   // Who was in the project and in the channel it had before says nothing
   // of this one: it is the first comparison again, so nobody is taken out
   // of the project for not being in the new channel. They are put in it.
-  const firstChannel = project().channel;
   const elsewhere = new Set([11]);
   const zulipBefore = zulipSays;
   zulipSays = (script) => {
@@ -8173,19 +8223,6 @@ test("who is in a project and who is in its Zulip channel are kept the same, bot
     }
 
     return zulipBefore(script);
-  };
-
-  const moved = (channel) => {
-    const now = project();
-    store.act({
-      type: "save-project",
-      id,
-      title: now.title,
-      description: now.description,
-      notes: now.notes,
-      tasks: now.tasks,
-      channel,
-    });
   };
 
   moved(

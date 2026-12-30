@@ -28,6 +28,7 @@ import {
   sriLibrarySchema,
   sriPlanSchema,
   sriViewable,
+  sameChannel,
 } from "../common/sri.ts";
 
 import {sampleRound, sriSamples} from "./sri-samples.ts";
@@ -1256,7 +1257,8 @@ export class SriStore {
         // it would have everyone who is not in the new one taken out of
         // the project (see `syncChannelOf` in the window).
         const moved =
-          action.channel !== undefined && action.channel !== project.channel;
+          action.channel !== undefined &&
+          !sameChannel(action.channel, project.channel);
         Object.assign(project, {
           title: action.title,
           description: action.description,

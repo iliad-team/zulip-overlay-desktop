@@ -25,6 +25,7 @@ import {
   sriProjectSchema,
   sriQuestionSchema,
   sriScheduleSchema,
+  sameChannel,
 } from "./sri.ts";
 
 export type ShareBody = Record<string, unknown>;
@@ -535,7 +536,8 @@ export function applyDocs(
           // owner gave it another channel, and the comparison starts again.
           channelPeople:
             known &&
-            (body?.channel === undefined || body.channel === known.channel)
+            (typeof body?.channel !== "string" ||
+              sameChannel(body.channel, known.channel))
               ? known.channelPeople
               : [],
           ...(known && {openedAt: known.openedAt}),

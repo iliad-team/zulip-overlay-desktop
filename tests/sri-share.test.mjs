@@ -2132,6 +2132,129 @@ test("who was in a project's channel is forgotten on every computer when the pro
   t.assert.deepStrictEqual(projectOf(noor).channelPeople, []);
 });
 
+test("whoever gives a project another channel, a member, an agent, or by way of no channel, what was noted of the old one is forgotten; the same channel under another name keeps it", async (t) => {
+  const {service, ada, noor, sam, all, id, projectOf, kept, everyone, share} =
+    await projectOfThree(t);
+  share();
+  const channel = (number, name) =>
+    `https://alignment-theory.zulipchat.com/#narrow/channel/${number}-${name}`;
+  const save = (one, link) => {
+    const now = projectOf(one);
+    one.store.act({
+      type: "save-project",
+      id,
+      title: now.title,
+      description: now.description,
+      notes: now.notes,
+      tasks: now.tasks,
+      channel: link,
+    });
+  };
+
+  // Every computer compared the project with the channel and noted who
+  // was in both (only an owner's acts on it; Ada is the owner).
+  const noted = () => {
+    for (const one of all) {
+      one.store.act({type: "channel-people", id, people: [11, 12, 13]});
+    }
+  };
+
+  const lists = () => all.map((one) => projectOf(one).channelPeople);
+  const none = [[], [], []];
+  const kept3 = [
+    [11, 12, 13],
+    [11, 12, 13],
+    [11, 12, 13],
+  ];
+  t.assert.deepStrictEqual(service.projects.get(id).members.get(12), "member");
+
+  // The first link of a project that had none: nothing was noted, and
+  // nothing is.
+  save(ada, channel(77, "probe-study"));
+  everyone();
+  t.assert.deepStrictEqual(lists(), none);
+  noted();
+
+  // The channel was renamed in Zulip and its link pasted again: the same
+  // channel, by its number. What was noted stays, where it is pasted and
+  // where it arrives; forgotten, someone taken out of the project whom
+  // Zulip would not take out of the channel would be put back in.
+  save(ada, channel(77, "probe-study-renamed"));
+  t.assert.deepStrictEqual(projectOf(ada).channelPeople, [11, 12, 13]);
+  everyone();
+  t.assert.strictEqual(
+    projectOf(noor).channel,
+    channel(77, "probe-study-renamed"),
+  );
+  t.assert.deepStrictEqual(lists(), kept3);
+  // (The same number in another organization is another channel.)
+  save(
+    ada,
+    "https://elsewhere.zulipchat.com/#narrow/channel/77-probe-study-renamed",
+  );
+  everyone();
+  t.assert.deepStrictEqual(lists(), none);
+  save(ada, channel(77, "probe-study"));
+  everyone();
+  noted();
+
+  // A plain member gives it another channel: forgotten on the member's
+  // computer at once and on the owner's when the change arrives.
+  save(noor, channel(78, "probe-study-two"));
+  t.assert.deepStrictEqual(projectOf(noor).channelPeople, []);
+  everyone();
+  t.assert.strictEqual(projectOf(ada).channel, channel(78, "probe-study-two"));
+  t.assert.deepStrictEqual(lists(), none);
+  noted();
+
+  // A member's agent writes the project's document on the service with
+  // another channel (as `sri project edit --channel` does): the same.
+  const now = kept();
+  t.assert.strictEqual(
+    service.request(
+      13,
+      "POST",
+      `/projects/${id}/docs`,
+      {
+        changes: [
+          {
+            kind: "project",
+            id,
+            base: now.version,
+            body: {
+              ...structuredClone(now.body),
+              channel: channel(79, "probe-study-three"),
+            },
+          },
+        ],
+      },
+      "Claude in a test",
+    ).status,
+    200,
+  );
+  everyone();
+  t.assert.strictEqual(
+    projectOf(sam).channel,
+    channel(79, "probe-study-three"),
+  );
+  t.assert.deepStrictEqual(lists(), none);
+  noted();
+
+  // The link is emptied, and later the project is linked to another
+  // channel: what was noted is forgotten when the link is emptied, so it
+  // is not there to be read against the other channel.
+  save(ada, "");
+  everyone();
+  t.assert.deepStrictEqual(lists(), none);
+  save(ada, channel(80, "probe-study-four"));
+  everyone();
+  t.assert.strictEqual(
+    projectOf(noor).channel,
+    channel(80, "probe-study-four"),
+  );
+  t.assert.deepStrictEqual(lists(), none);
+});
+
 test("a project's document written by an app from before, which knows no meetings thread, links or seats, takes none of them away", async (t) => {
   const {service, ada, all, id, projectOf, seats, kept, everyone, share, as} =
     await projectOfThree(t);

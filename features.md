@@ -1173,7 +1173,8 @@ meets. None of them has a switch.
   done, and what Zulip refused. Nobody is taken out of either the first
   time the two are compared, and a project that is given another channel
   is compared with that one as for the first time, on every manager's
-  computer. More than forty people of a channel who are
+  computer (the same channel under another name, by its number, is not
+  another channel). More than forty people of a channel who are
   not in the project are not put in it unasked; the notice says so.
 - **Where:** Desktop app, SRI side, while it is looked at: once a minute.
 - **Switch:** None. It applies to projects kept on the service (S11) that

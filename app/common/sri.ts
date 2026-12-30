@@ -1829,6 +1829,21 @@ export function zulipChannel(
   };
 }
 
+// Whether two links are to the same channel: the same link, or the same
+// number in the same organization, whatever name the link has (a channel
+// that was renamed keeps its number).
+export function sameChannel(one: string, other: string): boolean {
+  const a = zulipChannel(one);
+  const b = zulipChannel(other);
+  return (
+    one === other ||
+    (a !== undefined &&
+      b !== undefined &&
+      a.origin === b.origin &&
+      a.id === b.id)
+  );
+}
+
 // A link to a channel, as Zulip writes one: its number and its name.
 export function zulipChannelLink(
   origin: string,
