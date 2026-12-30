@@ -9851,6 +9851,11 @@ function formWords(form) {
 	});
 	return [...new Set(words), ...nullable ? ["null"] : []].join(" | ");
 }
+function blankOf(form) {
+	const { of, nullable } = choices(form);
+	if (nullable) return { value: null };
+	return of.some((one) => one.const === "" || one.type === "string" && !one.minLength && one.format === void 0 && one.pattern === void 0 && one.enum === void 0) ? { value: "" } : void 0;
+}
 function actionWords(info) {
 	const lines = [info.type, `  ${info.description}`];
 	for (const field of info.fields) {
@@ -9938,7 +9943,11 @@ function withIds(value, form, resolve, field = "") {
 function checked(action) {
 	const read = sriActionSchema.safeParse(action);
 	if (read.success) return read.data;
-	throw new Fail(`That is not what ${String(action.type)} takes:`, [...read.error.issues.map((issue) => `  ${issue.path.length > 0 ? `${issue.path.join(".")}: ` : ""}${issue.message}`), `sri actions ${String(action.type)} lists the fields.`]);
+	const info = actionNamed(String(action.type));
+	throw new Fail(`That is not what ${String(action.type)} takes:`, [...read.error.issues.map((issue) => {
+		const field = info?.fields.find((one) => one.name === issue.path[0]);
+		return `  ${issue.path.length > 0 ? `${issue.path.join(".")}: ` : ""}${field && issue.path.length === 1 ? `${action[field.name] === void 0 ? "it is needed, and " : ""}it takes ${formWords(field.form)}` : issue.message}`;
+	}), `sri actions ${String(action.type)} lists the fields.`]);
 }
 // sri-cli/src/show.ts
 var shown = {
@@ -9985,7 +9994,7 @@ var brief = (value, most = 90) => {
 	const line = value.replaceAll(/\s+/g, " ").trim();
 	return line.length > most ? `${line.slice(0, most - 1)}…` : line;
 };
-var singular = (key) => key === "people" ? "person" : key.replace(/ies$/, "y").replace(/s$/, "");
+var singular = (key) => key === "people" ? "person" : key === "series" ? key : key.replace(/ies$/, "y").replace(/s$/, "");
 function indexOf(library) {
 	const things = /* @__PURE__ */ new Map();
 	const walk = (value, key, within) => {
@@ -10047,7 +10056,7 @@ function pick(things, word, kinds = [], what = "thing", within) {
 	throw new Fail(`There is no ${what} ${quote(word)}.`, "sri projects lists the projects, and sri show PROJECT what is in one.");
 }
 function lines(value, name, all = false, indent = "") {
-	const empty = (one) => one === null || one === "" || one === void 0 || Array.isArray(one) && one.length === 0 || typeof one === "object" && one !== null && !Array.isArray(one) && Object.keys(one).length === 0;
+	const empty = (one) => one === null || one === "" || one === void 0 || Array.isArray(one) && one.length === 0 || typeof one === "object" && one !== null && !Array.isArray(one) && Object.values(one).every((inner) => empty(inner));
 	const scalar = (one) => {
 		if (isUuid(one)) {
 			const named = name(one);
@@ -10099,7 +10108,7 @@ var labelOf = (raw) => {
 };
 function differences(before, after, name, indent = "  ") {
 	const out = [];
-	const word = (value) => value === null || value === void 0 || value === "" ? "nothing" : isUuid(value) ? `${short(value)}${name(value) === void 0 ? "" : ` (${name(value)})`}` : typeof value === "string" ? quote(brief(value, 70)) : brief(JSON.stringify(value), 70);
+	const word = (value) => value === null || value === void 0 || value === "" ? "nothing" : isUuid(value) ? `${short(value)}${name(value) === void 0 ? "" : ` (${name(value)})`}` : typeof value === "string" ? quote(brief(value, 240)) : brief(JSON.stringify(value), 240);
 	const a = before ?? {};
 	const b = after ?? {};
 	for (const key of /* @__PURE__ */ new Set([...Object.keys(a), ...Object.keys(b)])) {
@@ -10115,7 +10124,7 @@ function differences(before, after, name, indent = "  ") {
 		} else if (identified(was) || identified(is)) {
 			const old = new Map((identified(was) ? was : []).map((one) => [keyOf(one), one]));
 			const now = new Map((identified(is) ? is : []).map((one) => [keyOf(one), one]));
-			const called = (id, one) => typeof one.id === "string" ? labelOf(one) : name(id) ?? short(id);
+			const called = (id, one) => `${typeof one.id === "string" ? labelOf(one) : name(id) ?? short(id)}${typeof one.projectId === "string" && name(one.projectId) ? ` in ${name(one.projectId)}` : ""}`;
 			out.push(`${indent}${key}:`);
 			for (const [id, one] of now) {
 				const earlier = old.get(id);
@@ -10229,7 +10238,9 @@ of them with its fields. The list is read out of the app's own code.
   - @FILE as a value is the text of that file, - the text of standard input.
 --json '{"field": ...}' or --file FILE gives fields as one JSON object
 instead, or as well.
-A field the action needs and you leave out is taken from the thing as it
+A field the action needs and you leave out is nothing or empty where it may
+be and the action makes something new ("sri act ask --text T --projectId P"
+needs no --detail), and otherwise is taken from the thing as it
 stands, where the thing has it: "sri act save-plan --id MEETING --title T"
 changes the title and leaves day, time and length as they are. "by", where
 an action has it, is the person's name unless you say otherwise.
@@ -10239,10 +10250,14 @@ made. If someone else changed the same thing meanwhile the two are brought
 together as the app does it.
 A change to something that is kept only on the person's computer is left
 as a request for their app, which does it when it is open (sri help app);
---wait SECONDS waits for its answer.`,
+--wait SECONDS waits for its answer.
+Nothing is posted in Zulip and nothing is put in a calendar by an action.
+Where the app, after a change a person makes in it, also opens a thread in
+Zulip (for a project's first meeting, for a new topic) or sends a reminder,
+that part does not happen for a change you make here.`,
 	"follow-up": `sri meeting waiting [PROJECT] [--unowned] [--all]
 sri meeting context MEETING
-sri meeting propose MEETING FILE [--replace] [--not-held]
+sri meeting propose MEETING FILE [--check] [--replace] [--not-held]
 sri meeting missing-memos [PROJECT]
 
 After a meeting took place, what follows from it is proposed and a person
@@ -10277,8 +10292,12 @@ their exact form. In short:
   {"kind": "post", "text": T}                       the summary for the thread
 Each may have "source": a few words of your own on what it rests on.
 The whole file is checked first; if one card is wrong nothing is put on the
-meeting. Cards nobody has decided yet are in the way: the tool refuses
-unless you say --replace. The meeting is marked as held unless --not-held.
+meeting, and the tool names the card and says why (a day that is not one,
+someone who is not among the people "context" gives, a topic or to-do that
+is not the project's). --check does only that, and prints the cards as the
+app would keep them. Cards nobody has decided yet are in the way: the tool
+refuses unless you say --replace. The meeting is marked as held unless
+--not-held.
 You do not carry out what you propose, and you do not post in Zulip.
 
 "missing-memos" lists the checkpoints whose memo is due and not written.`,
@@ -10496,14 +10515,14 @@ async function run(argv, world = {}) {
 			seenAt: typeof about.body.seenAt === "string" ? about.body.seenAt : ""
 		};
 	};
-	const needPlace = (library) => {
+	const needPlace = (library, asking = false) => {
 		const found = place(library);
-		if (!found) throw new Fail("The person has not let agents see everything in their SRI, and this is kept only there.", `They switch it on in the app, under Agents: "Everything in my ${workspaceName}, not only my projects".`);
+		if (!found) throw new Fail(asking ? "Only the person's app can do this, and it takes requests from agents only where the person has switched that on." : "This is in no project, and the person has not let agents see what is in none.", asking ? `They switch on two things in the app, under Agents: "Everything in my ${workspaceName}, not only my projects" and "Let them act through this app".` : `They switch it on in the app, under Agents: "Everything in my ${workspaceName}, not only my projects".`);
 		return found;
 	};
 	const log = () => kept("log.json") ?? [];
 	async function askApp(library, request, about, wait) {
-		const where = needPlace(library);
+		const where = needPlace(library, true);
 		if (!where.act) throw new Fail("Only the person's app can do this, and it does not act for agents.", "They switch it on in the app, in SRI under Agents: \"Let them act through this app\".");
 		const id = crypto$1.randomUUID();
 		const body = agentRequestSchema.parse({
@@ -10588,6 +10607,7 @@ async function run(argv, world = {}) {
 			store.change((draft) => {
 				Object.assign(draft, before);
 			});
+			if (!place(before)) throw new Fail("This changes something that is in no project, or that is kept only on the person's computer, and the person has not let agents reach either.", [`What is in no project (events, the sprint, topics outside projects, artifacts) takes "Everything in my ${workspaceName}, not only my projects", in the app under Agents.`, "What is on their computer their app does when asked, which takes \"Let them act through this app\" as well."]);
 			await askApp(before, {
 				do: "act",
 				args: { action }
@@ -10617,12 +10637,24 @@ async function run(argv, world = {}) {
 			of: one.in?.id ?? null,
 			thing: one.raw
 		}));
-		const entries = [...log(), {
+		const around = removed.length === 0 ? [] : sections.flatMap((key) => before[key].flatMap((one) => {
+			const became = acted[key].find((each) => each.id === one.id);
+			return became && JSON.stringify(became) !== JSON.stringify(one) ? [{
+				in: key,
+				before: one,
+				after: became
+			}] : [];
+		}));
+		const entries = [...log().map((entry, at, all) => at < all.length - 40 ? {
+			...entry,
+			around: []
+		} : entry), {
 			at: now().toISOString(),
 			type: action.type,
 			action,
 			said: changed,
-			removed
+			removed,
+			around
 		}].slice(-300);
 		keep("log.json", entries);
 		if (removed.length > 0) say(`To put it back: sri restore ${entries.length}`);
@@ -10656,7 +10688,7 @@ async function run(argv, world = {}) {
 		if (found.kind !== kind) throw new Fail(`${quote(word)} is a ${kindWord(found.kind)}, not a ${kindWord(kind)}: ${naming(found)}.`);
 		return found;
 	};
-	const glance = (thing) => {
+	const glance = (thing, things) => {
 		const { raw } = thing;
 		const marks = [
 			"date",
@@ -10666,6 +10698,8 @@ async function run(argv, world = {}) {
 			"type",
 			"role"
 		].filter((key) => typeof raw[key] === "string" && raw[key] !== "").map((key) => String(raw[key]));
+		const owner = typeof raw.ownerId === "string" ? things?.get(raw.ownerId) : void 0;
+		if (owner) marks.unshift(owner.label);
 		for (const key of [
 			"done",
 			"held",
@@ -10789,7 +10823,8 @@ async function run(argv, world = {}) {
 				then: "sri login --finish"
 			};
 		},
-		async logout() {
+		async logout(words) {
+			parse(words, {});
 			if (session.token) await ask("POST", "/auth/signout");
 			session = session.service === void 0 ? {} : { service: session.service };
 			keep("session.json", session);
@@ -10798,13 +10833,14 @@ async function run(argv, world = {}) {
 			forget("noted.json");
 			say("Signed out: this agent's sign-in is ended.");
 		},
-		async whoami() {
+		async whoami(words) {
+			parse(words, {});
 			const library = await sync();
 			const me = library.people.find((each) => each.id === library.me);
 			const where = place(library);
 			say(`${me?.name ?? "Someone"} (Zulip number ${me?.zulipId ?? "unknown"})${session.agent ? `, as their agent ${quote(session.agent)}` : ""}, at ${serviceAddress()}.`);
 			say(`You see their ${plural(library.projects.length, "project")} and can change them with their app closed.`);
-			say(where ? `You also see what is in no project (events, the sprint, topics outside projects, artifacts, meetings that were held). ${where.act ? "Their app acts for you when asked (sri help app)" : "Their app does not act for you: that is \"Let them act through this app\", under Agents in SRI"}. It last brought things up to date around ${where.seenAt.slice(11, 16)} UTC on ${where.seenAt.slice(0, 10)}.` : `What is in no project you do not see: that is "Everything in my ${workspaceName}, not only my projects", under Agents in the app.`);
+			say(where ? `You also see what is in no project (events, the sprint, topics outside projects, artifacts, meetings that were held). ${where.act ? "Their app acts for you when asked (sri help app)" : "Their app does not act for you: that is \"Let them act through this app\", under Agents in SRI"}. It last brought things up to date around ${where.seenAt.slice(11, 16)} UTC on ${where.seenAt.slice(0, 10)}.` : `What is in no project you do not see, and their app does nothing for you when asked: that takes "Everything in my ${workspaceName}, not only my projects" and "Let them act through this app", under Agents in the app.`);
 			result = {
 				user_id: me?.zulipId ?? null,
 				name: me?.name ?? "",
@@ -10840,12 +10876,18 @@ async function run(argv, world = {}) {
 		async people(words) {
 			const library = await sync();
 			const wanted = words.join(" ").toLowerCase();
-			const found = library.people.filter((each) => each.name.toLowerCase().includes(wanted));
+			const near = new Set(library.projects.flatMap((each) => each.members.map((member) => member.personId)));
+			const found = library.people.filter((each) => wanted === "" ? near.has(each.id) || each.id === library.me : each.name.toLowerCase().includes(wanted));
 			for (const each of found) say(`${short(each.id)}  ${each.name}${each.zulipId === null ? "  (no Zulip account)" : ""}${each.id === library.me ? "  (the person you work for)" : ""}`);
 			if (found.length === 0) say(`Nobody's name has ${quote(words.join(" "))} in it.`);
+			if (wanted === "") {
+				say("");
+				say(`These are in the person's projects. The organization has ${library.people.length}: sri people PART OF A NAME finds one.`);
+			}
 			result = { people: found };
 		},
-		async projects() {
+		async projects(words) {
+			parse(words, {});
 			const library = await sync();
 			if (library.projects.length === 0) say("No project yet. One is made with: sri act create-project --title T --description D");
 			const rows = library.projects.map((project) => ({
@@ -10897,13 +10939,19 @@ async function run(argv, world = {}) {
 			const part = (title, rows) => {
 				say("");
 				say(`${title} (${rows.length}):`);
-				for (const row of rows) say(`  ${glance(row)}`);
+				for (const row of rows) say(`  ${glance(row, things)}`);
 			};
 			say("");
 			say("Notes:");
 			for (const line of notes === "" ? ["(none)"] : notes.split("\n")) say(`  ${line}`);
 			part("To-dos", tasks.map((task) => things.get(task.id)));
-			part("Topics", inIt("question", "projectId"));
+			const topics = inIt("question", "projectId");
+			say("");
+			say(`Topics (${topics.length}):`);
+			for (const topic of topics) {
+				const answers = library.answers.filter((each) => each.questionId === topic.id).length;
+				say(`  ${glance(topic, things)}${answers > 0 ? `  (${plural(answers, "answer")})` : ""}`);
+			}
 			part("Meetings", inIt("plan", "projectId"));
 			const papers = inIt("paper", "projectId");
 			if (papers.length > 0) part("Artifacts", papers);
@@ -10922,36 +10970,42 @@ async function run(argv, world = {}) {
 			const things = indexOf(library);
 			const kind = kindSaid(args[0] ?? "");
 			const within = opts.project === void 0 ? void 0 : one(library, opts.project, "project").id;
-			const rows = [...things.values()].filter((each) => each.kind === kind && (within === void 0 || each.raw.projectId === within || each.in?.id === within || each.id === within));
+			const members = new Set((library.projects.find((each) => each.id === within)?.members ?? []).map((each) => each.personId));
+			const rows = [...things.values()].filter((each) => each.kind === kind && (within === void 0 || each.raw.projectId === within || each.in?.id === within || each.id === within || kind === "person" && members.has(each.id)));
 			if (rows.length === 0 && !(/* @__PURE__ */ new Set([
 				...Object.keys(emptyLibrary()).map((key) => key === "people" ? "person" : key.replace(/s$/, "")),
 				"task",
 				...[...things.values()].map((each) => each.kind)
 			])).has(kind)) throw new Fail(args[0] === void 0 ? "Say what to list: sri list KIND" : `Nothing of the kind ${quote(args[0])} is in the library.`, "Kinds: projects, topics, answers, meetings, todos, events, artifacts, people.");
-			for (const row of rows) say(`${glance(row)}${row.in && within === void 0 ? `  (in ${brief(row.in.label, 40)})` : ""}`);
+			for (const row of rows) say(`${glance(row, things)}${row.in && within === void 0 ? `  (in ${brief(row.in.label, 40)})` : ""}`);
 			if (rows.length === 0) say("None.");
 			result = { [args[0] ?? kind]: rows.map((row) => row.raw) };
 		},
-		async coming() {
+		async coming(words) {
+			const { opts } = parse(words, { project: "value" });
 			const library = await sync();
+			const within = opts.project === void 0 ? void 0 : one(library, opts.project, "project").id;
 			const today = toDay(now());
 			const rows = [];
 			const project = (id) => library.projects.find((each) => each.id === id)?.title ?? "";
-			for (const plan of library.plans) if (!plan.held && plan.date !== null && plan.date >= today) rows.push({
+			for (const plan of library.plans) if (!plan.held && plan.date !== null && plan.date >= today && (within === void 0 || plan.projectId === within)) rows.push({
 				day: `${plan.date} ${plan.time ?? ""}`,
 				line: `meeting  ${short(plan.id)}  ${plan.title}  (${project(plan.projectId)})`,
 				thing: plan
 			});
-			for (const event of upcomingEvents(library.events, today)) rows.push({
+			for (const event of within === void 0 ? upcomingEvents(library.events, today) : []) rows.push({
 				day: event.date,
 				line: `event    ${short(event.id)}  ${event.label}`,
 				thing: event
 			});
-			for (const each of library.projects) for (const task of each.tasks) if (!task.done && task.due !== null) rows.push({
-				day: task.due,
-				line: `to-do    ${short(task.id)}  ${brief(task.text, 80)}  (${each.title})${task.due < today ? "  OVERDUE" : ""}`,
-				thing: task
-			});
+			for (const each of library.projects) {
+				if (within !== void 0 && each.id !== within) continue;
+				for (const task of each.tasks) if (!task.done && task.due !== null) rows.push({
+					day: task.due,
+					line: `to-do    ${short(task.id)}  ${brief(task.text, 80)}  (${each.title})${task.status === "risk" ? "  AT RISK" : ""}${task.due < today ? "  OVERDUE" : ""}`,
+					thing: task
+				});
+			}
 			rows.sort((a, b) => a.day.localeCompare(b.day));
 			for (const row of rows) say(`${row.day.trim().padEnd(16)}  ${row.line}`);
 			if (rows.length === 0) say("Nothing is ahead: no meeting or event with a day, no to-do with one.");
@@ -10960,7 +11014,8 @@ async function run(argv, world = {}) {
 				...thing
 			})) };
 		},
-		async library() {
+		async library(words) {
+			parse(words, {});
 			const library = await sync();
 			const things = [...indexOf(library).values()];
 			for (const kind of [
@@ -11082,10 +11137,16 @@ async function run(argv, world = {}) {
 				if (field.name in action) continue;
 				if (field.name === "by" && me) action.by = me.name;
 				else if (field.required && about && field.name in about.raw) action[field.name] = about.raw[field.name];
+				else if (field.required && field.name === "projectId" && about?.in?.kind === "project") action.projectId = about.in.id;
+				else if (field.required && !info.fields.some((one) => one.name === "id")) {
+					const blank = blankOf(field.form);
+					if (blank !== void 0) action[field.name] = blank.value;
+				}
 			}
 			await perform(checked(action), wait);
 		},
-		async changes() {
+		async changes(words) {
+			parse(words, {});
 			const library = await sync();
 			const view = Object.fromEntries(sections.map((key) => [key, library[key]]));
 			const noted = kept("noted.json");
@@ -11103,17 +11164,20 @@ async function run(argv, world = {}) {
 			if (changed.length === 0) say("Nothing changed since you last asked.");
 			result = { changes: changed };
 		},
-		async log() {
+		async log(words) {
+			parse(words, {});
 			const entries = log();
 			for (const [at, entry] of entries.entries()) {
-				say(`${at + 1}  ${entry.at.slice(0, 16).replace("T", " ")}  ${entry.type}${entry.removed.length > 0 ? "  (sri restore puts back what it removed)" : ""}`);
-				for (const line of entry.said.slice(0, 6)) say(`    ${line}`);
+				say(`${at + 1}  ${entry.at.slice(0, 16).replace("T", " ")}  ${entry.type}${entry.removed.length > 0 ? entry.restored ? "  (put back since)" : "  (sri restore puts back what it removed)" : ""}`);
+				for (const line of entry.said.slice(0, 40)) say(`    ${line}`);
+				if (entry.said.length > 40) say(`    ... and ${entry.said.length - 40} more lines (sri log --json)`);
 			}
 			if (entries.length === 0) say("You have changed nothing yet.");
 			result = { log: entries };
 		},
 		async restore(words) {
-			const entry = log()[Number(words[0]) - 1];
+			const entries = log();
+			const entry = entries[Number(words[0]) - 1];
 			if (!entry || entry.removed.length === 0) throw new Fail(entry ? "That change removed nothing." : "Say which change, by its number in sri log: sri restore N");
 			const before = await sync();
 			sent = 0;
@@ -11135,10 +11199,35 @@ async function run(argv, world = {}) {
 						}
 					}
 				}
+				for (const one of entry.around ?? []) {
+					const list = draft[one.in];
+					const at = list?.findIndex((each) => each.id === one.before.id) ?? -1;
+					if (list && at !== -1) list[at] = merge3(one.after, list[at], one.before);
+				}
 			});
 			await sync(touched(before, restored));
-			say(back === 0 ? "It is there already." : `Put back: ${plural(back, "thing")} that change ${words[0]} removed.`);
-			result = { restored: back };
+			const view = (library) => Object.fromEntries(sections.map((key) => [key, library[key]]));
+			const changed = differences(view(before), view(restored), namer(indexOf(restored)));
+			say(changed.length === 0 ? "It is there already." : `Put back what change ${words[0]} removed:`);
+			for (const line of changed) say(line);
+			if (changed.length > 0) {
+				keep("log.json", [...entries.map((each) => each === entry ? {
+					...each,
+					restored: true
+				} : each), {
+					at: now().toISOString(),
+					type: `restore ${words[0]}`,
+					action: null,
+					said: changed,
+					removed: []
+				}].slice(-300));
+				const noted = kept("noted.json");
+				if (noted) keep("noted.json", merge3(view(before), noted, view(restored)));
+			}
+			result = {
+				restored: back,
+				changed
+			};
 		},
 		async meeting(words) {
 			const verb = words[0];
@@ -11224,7 +11313,8 @@ async function run(argv, world = {}) {
 					const { args, opts } = parse(rest, {
 						replace: "flag",
 						"not-held": "flag",
-						form: "flag"
+						form: "flag",
+						check: "flag"
 					});
 					if (opts.form) {
 						const form = toJSONSchema(followProposalSchema, {
@@ -11247,11 +11337,12 @@ async function run(argv, world = {}) {
 						throw new Fail(`${args[1] === "-" ? "What came on standard input" : args[1]} is not JSON: ${error instanceof Error ? error.message : ""}. Nothing was put on the meeting.`, manual);
 					}
 					const file = strictObject({
-						from: string().max(300).default(""),
+						from: string().trim().min(1).max(300),
 						cards: array(record(string(), unknown())).min(1).max(80)
 					}).safeParse(input);
-					if (!file.success) throw new Fail("The file is {\"from\": \"what was read\", \"cards\": [ ... ]} with at least one card. Nothing was put on the meeting.", manual);
+					if (!file.success) throw new Fail("The file is {\"from\": \"what was read\", \"cards\": [ ... ]}, with \"from\" saying what you read and at least one card. Nothing was put on the meeting.", manual);
 					const wrong = [];
+					const nameable = followRequest(library, plan, "", toDay(now())).people;
 					const proposals = file.data.cards.map((card, index) => {
 						const id = (word, kind) => {
 							try {
@@ -11269,14 +11360,36 @@ async function run(argv, world = {}) {
 							...card.owner === "me" && { owner: library.people.find((each) => each.id === library.me)?.name ?? "" }
 						};
 						const read = followProposalSchema.safeParse(said);
-						if (!read.success) wrong.push(...read.error.issues.map((issue) => `  card ${index + 1} (${String(card.kind)}): ${issue.path.join(".")}${issue.path.length > 0 ? ": " : ""}${issue.message}`));
+						const at = `  card ${index + 1} (${String(card.kind)})`;
+						if (read.success) {
+							const taken = read.data;
+							const plain = (value) => JSON.stringify(typeof value === "string" ? value.trim() : value);
+							for (const [key, value] of Object.entries(said)) if (!(key in taken)) wrong.push(`${at}: it has no ${quote(key)}`);
+							else if (plain(taken[key]) !== plain(value)) wrong.push(`${at}: ${key}: ${brief(JSON.stringify(value), 60)} is not something it takes there (sri meeting propose --form)`);
+							else if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && (/* @__PURE__ */ new Date(`${value}T00:00:00Z`)).toISOString().slice(0, 10) !== value) wrong.push(`${at}: ${key}: there is no day ${value}`);
+							const names = [...typeof taken.owner === "string" ? [taken.owner] : [], ...Array.isArray(taken.people) ? taken.people.map((each) => each.name) : []];
+							for (const name of names) if (name !== "" && !nameable.some((each) => each.toLowerCase() === name.trim().toLowerCase())) wrong.push(`${at}: ${quote(name)} is not one of the people who can be named: ${nameable.join(", ")}`);
+						} else wrong.push(...read.error.issues.map((issue) => `${at}: ${issue.path.join(".")}${issue.path.length > 0 ? ": " : ""}${issue.message}`));
 						return said;
 					});
 					const cards = wrong.length === 0 ? followCards(library, plan, proposals, () => crypto$1.randomUUID()) : [];
 					if (wrong.length === 0 && cards.length < proposals.length) wrong.push(`  the app keeps only ${cards.length} of the ${plural(proposals.length, "card")}: one names a topic or a to-do that is not this meeting's project's (an outcome's topic has to be on its agenda), or is said twice.`);
 					if (wrong.length > 0) throw new Fail("Nothing was put on the meeting:", [...wrong, manual]);
+					if (opts.check) {
+						say(`The file is in order: ${plural(cards.length, "card")}. Nothing was put on the meeting (--check).`);
+						for (const [at, card] of cards.entries()) {
+							say(`card ${at + 1}:`);
+							for (const line of lines(card, namer(things), false, "  ")) say(line);
+						}
+						result = {
+							meeting: plan.id,
+							checked: true,
+							cards
+						};
+						return;
+					}
 					const open = (plan.follow?.cards ?? []).filter((card) => card.state === "proposed").length;
-					if (open > 0 && !opts.replace) throw new Fail(`The meeting has ${plural(open, "card")} nobody has decided yet: a person is at work on them. Nothing was put on the meeting.`, "--replace puts yours in their place; cards that were said yes to stay.");
+					if (open > 0 && !opts.replace) throw new Fail(`The meeting has ${plural(open, "card")} nobody has decided yet, put there by ${plan.follow?.by || "someone"} on ${plan.follow?.draftedAt.slice(0, 10) ?? "an earlier day"}. Nothing was put on the meeting.`, "If a person may be at work on them, leave them. --replace puts yours in their place; cards that were said yes to stay.");
 					if (!plan.held && !opts["not-held"]) await perform({
 						type: "plan-held",
 						id: plan.id,
@@ -11326,7 +11439,7 @@ async function run(argv, world = {}) {
 		async app(words) {
 			const verb = words[0];
 			const library = await sync();
-			const where = needPlace(library);
+			const where = needPlace(library, true);
 			const requests = [...share.seen(where.id)].flatMap(([key, doc]) => {
 				const read = agentRequestSchema.safeParse(doc.body);
 				return key.startsWith("request/") && read.success ? [{

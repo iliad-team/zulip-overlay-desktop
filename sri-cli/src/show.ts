@@ -68,7 +68,11 @@ export const brief = (value: string, most = 90): string => {
 };
 
 const singular = (key: string): string =>
-  key === "people" ? "person" : key.replace(/ies$/, "y").replace(/s$/, "");
+  key === "people"
+    ? "person"
+    : key === "series"
+      ? key
+      : key.replace(/ies$/, "y").replace(/s$/, "");
 
 export function indexOf(library: SriLibrary): Map<string, Thing> {
   const things = new Map<string, Thing>();
@@ -202,10 +206,11 @@ export function lines(
     one === "" ||
     one === undefined ||
     (Array.isArray(one) && one.length === 0) ||
+    // A thing all of whose parts are empty.
     (typeof one === "object" &&
       one !== null &&
       !Array.isArray(one) &&
-      Object.keys(one).length === 0);
+      Object.values(one).every((inner) => empty(inner)));
   const scalar = (one: unknown): string => {
     if (isUuid(one)) {
       const named = name(one);
@@ -301,8 +306,8 @@ export function differences(
       : isUuid(value)
         ? `${short(value)}${name(value) === undefined ? "" : ` (${name(value)})`}`
         : typeof value === "string"
-          ? quote(brief(value, 70))
-          : brief(JSON.stringify(value), 70);
+          ? quote(brief(value, 240))
+          : brief(JSON.stringify(value), 240);
   const a = (before ?? {}) as Record<string, unknown>;
   const b = (after ?? {}) as Record<string, unknown>;
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
@@ -336,7 +341,11 @@ export function differences(
       // A thing with a name of its own by that; one that is about a person
       // or a topic by theirs.
       const called = (id: string, one: Record<string, unknown>): string =>
-        typeof one.id === "string" ? labelOf(one) : (name(id) ?? short(id));
+        `${typeof one.id === "string" ? labelOf(one) : (name(id) ?? short(id))}${
+          typeof one.projectId === "string" && name(one.projectId)
+            ? ` in ${name(one.projectId)}`
+            : ""
+        }`;
       out.push(`${indent}${key}:`);
       for (const [id, one] of now) {
         const earlier = old.get(id);

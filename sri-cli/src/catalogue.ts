@@ -180,6 +180,27 @@ export function formWords(form: Form): string {
   return [...new Set(words), ...(nullable ? ["null"] : [])].join(" | ");
 }
 
+// What a field is when it holds nothing, if it may: null, or an empty
+// text. Undefined for a field that has to be said.
+export function blankOf(form: Form): {value: null | ""} | undefined {
+  const {of, nullable} = choices(form);
+  if (nullable) {
+    return {value: null};
+  }
+
+  return of.some(
+    (one) =>
+      one.const === "" ||
+      (one.type === "string" &&
+        !one.minLength &&
+        one.format === undefined &&
+        one.pattern === undefined &&
+        one.enum === undefined),
+  )
+    ? {value: ""}
+    : undefined;
+}
+
 // An action as lines for a reader: what it is for, then each field.
 export function actionWords(info: ActionInfo): string[] {
   const lines = [info.type, `  ${info.description}`];
@@ -377,11 +398,17 @@ export function checked(action: Record<string, unknown>): SriAction {
     return read.data;
   }
 
+  const info = actionNamed(String(action.type));
   throw new Fail(`That is not what ${String(action.type)} takes:`, [
-    ...read.error.issues.map(
-      (issue) =>
-        `  ${issue.path.length > 0 ? `${issue.path.join(".")}: ` : ""}${issue.message}`,
-    ),
+    ...read.error.issues.map((issue) => {
+      const field = info?.fields.find((one) => one.name === issue.path[0]);
+      // A field of its own is said as the list of actions says it.
+      return `  ${issue.path.length > 0 ? `${issue.path.join(".")}: ` : ""}${
+        field && issue.path.length === 1
+          ? `${action[field.name] === undefined ? "it is needed, and " : ""}it takes ${formWords(field.form)}`
+          : issue.message
+      }`;
+    }),
     `sri actions ${String(action.type)} lists the fields.`,
   ]);
 }

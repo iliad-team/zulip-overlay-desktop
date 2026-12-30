@@ -68,6 +68,7 @@ import {
   actionNamed,
   actionWords,
   actions,
+  blankOf,
   checked,
   typedAction,
   withIds,
@@ -216,7 +217,9 @@ of them with its fields. The list is read out of the app's own code.
   - @FILE as a value is the text of that file, - the text of standard input.
 --json '{"field": ...}' or --file FILE gives fields as one JSON object
 instead, or as well.
-A field the action needs and you leave out is taken from the thing as it
+A field the action needs and you leave out is nothing or empty where it may
+be and the action makes something new ("sri act ask --text T --projectId P"
+needs no --detail), and otherwise is taken from the thing as it
 stands, where the thing has it: "sri act save-plan --id MEETING --title T"
 changes the title and leaves day, time and length as they are. "by", where
 an action has it, is the person's name unless you say otherwise.
@@ -226,10 +229,14 @@ made. If someone else changed the same thing meanwhile the two are brought
 together as the app does it.
 A change to something that is kept only on the person's computer is left
 as a request for their app, which does it when it is open (sri help app);
---wait SECONDS waits for its answer.`,
+--wait SECONDS waits for its answer.
+Nothing is posted in Zulip and nothing is put in a calendar by an action.
+Where the app, after a change a person makes in it, also opens a thread in
+Zulip (for a project's first meeting, for a new topic) or sends a reminder,
+that part does not happen for a change you make here.`,
   "follow-up": `sri meeting waiting [PROJECT] [--unowned] [--all]
 sri meeting context MEETING
-sri meeting propose MEETING FILE [--replace] [--not-held]
+sri meeting propose MEETING FILE [--check] [--replace] [--not-held]
 sri meeting missing-memos [PROJECT]
 
 After a meeting took place, what follows from it is proposed and a person
@@ -264,8 +271,12 @@ their exact form. In short:
   {"kind": "post", "text": T}                       the summary for the thread
 Each may have "source": a few words of your own on what it rests on.
 The whole file is checked first; if one card is wrong nothing is put on the
-meeting. Cards nobody has decided yet are in the way: the tool refuses
-unless you say --replace. The meeting is marked as held unless --not-held.
+meeting, and the tool names the card and says why (a day that is not one,
+someone who is not among the people "context" gives, a topic or to-do that
+is not the project's). --check does only that, and prints the cards as the
+app would keep them. Cards nobody has decided yet are in the way: the tool
+refuses unless you say --replace. The meeting is marked as held unless
+--not-held.
 You do not carry out what you propose, and you do not post in Zulip.
 
 "missing-memos" lists the checkpoints whose memo is due and not written.`,
@@ -325,6 +336,10 @@ type Entry = {
   said: string[];
   // What it took out of the library, for "sri restore".
   removed: Array<{in: string; of: string | null; thing: unknown}>;
+  // What else it changed when it removed something (a topic that is
+  // deleted goes off every agenda): each thing as it was and as it became.
+  around?: Array<{in: string; before: unknown; after: unknown}>;
+  restored?: boolean;
 };
 
 const sections = [
@@ -692,12 +707,21 @@ export async function run(
         };
   };
 
-  const needPlace = (library: SriLibrary): {id: string; act: boolean} => {
+  // `asking`: it is something asked of the person's app, which takes
+  // requests in that place; otherwise it is something kept there.
+  const needPlace = (
+    library: SriLibrary,
+    asking = false,
+  ): {id: string; act: boolean} => {
     const found = place(library);
     if (!found) {
       throw new Fail(
-        "The person has not let agents see everything in their SRI, and this is kept only there.",
-        `They switch it on in the app, under Agents: "Everything in my ${workspaceName}, not only my projects".`,
+        asking
+          ? "Only the person's app can do this, and it takes requests from agents only where the person has switched that on."
+          : "This is in no project, and the person has not let agents see what is in none.",
+        asking
+          ? `They switch on two things in the app, under Agents: "Everything in my ${workspaceName}, not only my projects" and "Let them act through this app".`
+          : `They switch it on in the app, under Agents: "Everything in my ${workspaceName}, not only my projects".`,
       );
     }
 
@@ -716,7 +740,7 @@ export async function run(
     about: string,
     wait: number,
   ): Promise<void> {
-    const where = needPlace(library);
+    const where = needPlace(library, true);
     if (!where.act) {
       throw new Fail(
         "Only the person's app can do this, and it does not act for agents.",
@@ -863,6 +887,16 @@ export async function run(
       store.change((draft) => {
         Object.assign(draft, before);
       });
+      if (!place(before)) {
+        throw new Fail(
+          "This changes something that is in no project, or that is kept only on the person's computer, and the person has not let agents reach either.",
+          [
+            `What is in no project (events, the sprint, topics outside projects, artifacts) takes "Everything in my ${workspaceName}, not only my projects", in the app under Agents.`,
+            'What is on their computer their app does when asked, which takes "Let them act through this app" as well.',
+          ],
+        );
+      }
+
       await askApp(before, {do: "act", args: {action}}, about, wait);
       return;
     }
@@ -908,14 +942,32 @@ export async function run(
         of: one.in?.id ?? null,
         thing: one.raw,
       }));
+    const around =
+      removed.length === 0
+        ? []
+        : sections.flatMap((key) =>
+            (before[key] as Array<{id: string}>).flatMap((one) => {
+              const became = (acted[key] as Array<{id: string}>).find(
+                (each) => each.id === one.id,
+              );
+              return became && JSON.stringify(became) !== JSON.stringify(one)
+                ? [{in: key as string, before: one, after: became}]
+                : [];
+            }),
+          );
     const entries = [
-      ...log(),
+      // Only the newest keep what they changed around a removal: a thing
+      // as it was can be long.
+      ...log().map((entry, at, all) =>
+        at < all.length - 40 ? {...entry, around: []} : entry,
+      ),
       {
         at: now().toISOString(),
         type: action.type,
         action,
         said: changed,
         removed,
+        around,
       },
     ].slice(-300);
     keep("log.json", entries);
@@ -994,11 +1046,18 @@ export async function run(
     return found;
   };
 
-  const glance = (thing: Thing): string => {
+  const glance = (thing: Thing, things?: Map<string, Thing>): string => {
     const {raw} = thing;
     const marks = ["date", "time", "due", "status", "type", "role"]
       .filter((key) => typeof raw[key] === "string" && raw[key] !== "")
       .map((key) => String(raw[key]));
+    // Whose it is, where it is someone's.
+    const owner =
+      typeof raw.ownerId === "string" ? things?.get(raw.ownerId) : undefined;
+    if (owner) {
+      marks.unshift(owner.label);
+    }
+
     for (const key of ["done", "held", "dismissed"]) {
       if (raw[key] === true && !marks.includes(key)) {
         marks.push(key);
@@ -1195,7 +1254,8 @@ export async function run(
       };
     },
 
-    async logout() {
+    async logout(words) {
+      parse(words, {});
       if (session.token) {
         await ask("POST", "/auth/signout");
       }
@@ -1208,7 +1268,8 @@ export async function run(
       say("Signed out: this agent's sign-in is ended.");
     },
 
-    async whoami() {
+    async whoami(words) {
+      parse(words, {});
       const library = await sync();
       const me = library.people.find((each) => each.id === library.me);
       const where = place(library);
@@ -1221,7 +1282,7 @@ export async function run(
       say(
         where
           ? `You also see what is in no project (events, the sprint, topics outside projects, artifacts, meetings that were held). ${where.act ? "Their app acts for you when asked (sri help app)" : 'Their app does not act for you: that is "Let them act through this app", under Agents in SRI'}. It last brought things up to date around ${where.seenAt.slice(11, 16)} UTC on ${where.seenAt.slice(0, 10)}.`
-          : `What is in no project you do not see: that is "Everything in my ${workspaceName}, not only my projects", under Agents in the app.`,
+          : `What is in no project you do not see, and their app does nothing for you when asked: that takes "Everything in my ${workspaceName}, not only my projects" and "Let them act through this app", under Agents in the app.`,
       );
       result = {
         user_id: me?.zulipId ?? null,
@@ -1283,8 +1344,17 @@ export async function run(
     async people(words) {
       const library = await sync();
       const wanted = words.join(" ").toLowerCase();
+      // Without a name: the people of the person's projects, not the whole
+      // organization.
+      const near = new Set(
+        library.projects.flatMap((each) =>
+          each.members.map((member) => member.personId),
+        ),
+      );
       const found = library.people.filter((each) =>
-        each.name.toLowerCase().includes(wanted),
+        wanted === ""
+          ? near.has(each.id) || each.id === library.me
+          : each.name.toLowerCase().includes(wanted),
       );
       for (const each of found) {
         say(
@@ -1296,10 +1366,18 @@ export async function run(
         say(`Nobody's name has ${quote(words.join(" "))} in it.`);
       }
 
+      if (wanted === "") {
+        say("");
+        say(
+          `These are in the person's projects. The organization has ${library.people.length}: sri people PART OF A NAME finds one.`,
+        );
+      }
+
       result = {people: found};
     },
 
-    async projects() {
+    async projects(words) {
+      parse(words, {});
       const library = await sync();
       if (library.projects.length === 0) {
         say(
@@ -1393,7 +1471,7 @@ export async function run(
         say("");
         say(`${title} (${rows.length}):`);
         for (const row of rows) {
-          say(`  ${glance(row)}`);
+          say(`  ${glance(row, things)}`);
         }
       };
 
@@ -1407,7 +1485,18 @@ export async function run(
         "To-dos",
         tasks.map((task) => things.get(task.id)!),
       );
-      part("Topics", inIt("question", "projectId"));
+      const topics = inIt("question", "projectId");
+      say("");
+      say(`Topics (${topics.length}):`);
+      for (const topic of topics) {
+        const answers = library.answers.filter(
+          (each) => each.questionId === topic.id,
+        ).length;
+        say(
+          `  ${glance(topic, things)}${answers > 0 ? `  (${plural(answers, "answer")})` : ""}`,
+        );
+      }
+
       part("Meetings", inIt("plan", "projectId"));
       const papers = inIt("paper", "projectId");
       if (papers.length > 0) {
@@ -1437,13 +1526,20 @@ export async function run(
         opts.project === undefined
           ? undefined
           : one(library, opts.project, "project").id;
+      // The people of a project are those it names as in it.
+      const members = new Set(
+        (
+          library.projects.find((each) => each.id === within)?.members ?? []
+        ).map((each) => each.personId),
+      );
       const rows = [...things.values()].filter(
         (each) =>
           each.kind === kind &&
           (within === undefined ||
             each.raw.projectId === within ||
             each.in?.id === within ||
-            each.id === within),
+            each.id === within ||
+            (kind === "person" && members.has(each.id))),
       );
       if (
         rows.length === 0 &&
@@ -1465,7 +1561,7 @@ export async function run(
 
       for (const row of rows) {
         say(
-          `${glance(row)}${row.in && within === undefined ? `  (in ${brief(row.in.label, 40)})` : ""}`,
+          `${glance(row, things)}${row.in && within === undefined ? `  (in ${brief(row.in.label, 40)})` : ""}`,
         );
       }
 
@@ -1476,14 +1572,24 @@ export async function run(
       result = {[args[0] ?? kind]: rows.map((row) => row.raw)};
     },
 
-    async coming() {
+    async coming(words) {
+      const {opts} = parse(words, {project: "value"});
       const library = await sync();
+      const within =
+        opts.project === undefined
+          ? undefined
+          : one(library, opts.project, "project").id;
       const today = toDay(now());
       const rows: Array<{day: string; line: string; thing: unknown}> = [];
       const project = (id: string | null): string =>
         library.projects.find((each) => each.id === id)?.title ?? "";
       for (const plan of library.plans) {
-        if (!plan.held && plan.date !== null && plan.date >= today) {
+        if (
+          !plan.held &&
+          plan.date !== null &&
+          plan.date >= today &&
+          (within === undefined || plan.projectId === within)
+        ) {
           rows.push({
             day: `${plan.date} ${plan.time ?? ""}`,
             line: `meeting  ${short(plan.id)}  ${plan.title}  (${project(plan.projectId)})`,
@@ -1492,7 +1598,9 @@ export async function run(
         }
       }
 
-      for (const event of upcomingEvents(library.events, today)) {
+      for (const event of within === undefined
+        ? upcomingEvents(library.events, today)
+        : []) {
         rows.push({
           day: event.date,
           line: `event    ${short(event.id)}  ${event.label}`,
@@ -1501,11 +1609,15 @@ export async function run(
       }
 
       for (const each of library.projects) {
+        if (within !== undefined && each.id !== within) {
+          continue;
+        }
+
         for (const task of each.tasks) {
           if (!task.done && task.due !== null) {
             rows.push({
               day: task.due,
-              line: `to-do    ${short(task.id)}  ${brief(task.text, 80)}  (${each.title})${task.due < today ? "  OVERDUE" : ""}`,
+              line: `to-do    ${short(task.id)}  ${brief(task.text, 80)}  (${each.title})${task.status === "risk" ? "  AT RISK" : ""}${task.due < today ? "  OVERDUE" : ""}`,
               thing: task,
             });
           }
@@ -1531,7 +1643,8 @@ export async function run(
       };
     },
 
-    async library() {
+    async library(words) {
+      parse(words, {});
       const library = await sync();
       const things = [...indexOf(library).values()];
       for (const kind of [
@@ -1740,13 +1853,31 @@ export async function run(
           action.by = me.name;
         } else if (field.required && about && field.name in about.raw) {
           action[field.name] = about.raw[field.name];
+        } else if (
+          field.required &&
+          field.name === "projectId" &&
+          about?.in?.kind === "project"
+        ) {
+          // A thing kept inside a project is of that project.
+          action.projectId = about.in.id;
+        } else if (
+          field.required &&
+          !info.fields.some((one) => one.name === "id")
+        ) {
+          // An action that makes something new: what may be nothing or
+          // empty and was not said is that.
+          const blank = blankOf(field.form);
+          if (blank !== undefined) {
+            action[field.name] = blank.value;
+          }
         }
       }
 
       await perform(checked(action), wait);
     },
 
-    async changes() {
+    async changes(words) {
+      parse(words, {});
       const library = await sync();
       const view = Object.fromEntries(
         sections.map((key) => [key, library[key]]),
@@ -1773,14 +1904,21 @@ export async function run(
       result = {changes: changed};
     },
 
-    async log() {
+    async log(words) {
+      parse(words, {});
       const entries = log();
       for (const [at, entry] of entries.entries()) {
         say(
-          `${at + 1}  ${entry.at.slice(0, 16).replace("T", " ")}  ${entry.type}${entry.removed.length > 0 ? "  (sri restore puts back what it removed)" : ""}`,
+          `${at + 1}  ${entry.at.slice(0, 16).replace("T", " ")}  ${entry.type}${entry.removed.length > 0 ? (entry.restored ? "  (put back since)" : "  (sri restore puts back what it removed)") : ""}`,
         );
-        for (const line of entry.said.slice(0, 6)) {
+        for (const line of entry.said.slice(0, 40)) {
           say(`    ${line}`);
+        }
+
+        if (entry.said.length > 40) {
+          say(
+            `    ... and ${entry.said.length - 40} more lines (sri log --json)`,
+          );
         }
       }
 
@@ -1829,14 +1967,65 @@ export async function run(
             }
           }
         }
+
+        // And what went with it elsewhere is set back, around whatever
+        // was changed there since: the change is taken out again as two
+        // people's changes are brought together.
+        for (const one of entry.around ?? []) {
+          const list = (
+            draft as unknown as Record<string, Array<{id: string}>>
+          )[one.in];
+          const at =
+            list?.findIndex(
+              (each) => each.id === (one.before as {id: string}).id,
+            ) ?? -1;
+          if (list && at !== -1) {
+            list[at] = merge3(one.after, list[at], one.before) as {id: string};
+          }
+        }
       });
       await sync(touched(before, restored));
-      say(
-        back === 0
-          ? "It is there already."
-          : `Put back: ${plural(back, "thing")} that change ${words[0]} removed.`,
+      const view = (library: SriLibrary) =>
+        Object.fromEntries(
+          sections.map((key) => [key, library[key]]),
+        ) as Record<string, unknown>;
+      const changed = differences(
+        view(before),
+        view(restored),
+        namer(indexOf(restored)),
       );
-      result = {restored: back};
+      say(
+        changed.length === 0
+          ? "It is there already."
+          : `Put back what change ${words[0]} removed:`,
+      );
+      for (const line of changed) {
+        say(line);
+      }
+
+      if (changed.length > 0) {
+        keep(
+          "log.json",
+          [
+            ...entries.map((each) =>
+              each === entry ? {...each, restored: true} : each,
+            ),
+            {
+              at: now().toISOString(),
+              type: `restore ${words[0]}`,
+              action: null,
+              said: changed,
+              removed: [],
+            },
+          ].slice(-300),
+        );
+        const noted = kept<Record<string, unknown>>("noted.json");
+        if (noted) {
+          keep("noted.json", merge3(view(before), noted, view(restored)));
+        }
+      }
+
+      result = {restored: back, changed};
     },
 
     async meeting(words) {
@@ -1963,6 +2152,7 @@ export async function run(
             replace: "flag",
             "not-held": "flag",
             form: "flag",
+            check: "flag",
           });
           if (opts.form) {
             const form = z.toJSONSchema(followProposalSchema, {
@@ -1997,13 +2187,13 @@ export async function run(
 
           const file = z
             .strictObject({
-              from: z.string().max(300).default(""),
+              from: z.string().trim().min(1).max(300),
               cards: z.array(z.record(z.string(), z.unknown())).min(1).max(80),
             })
             .safeParse(input);
           if (!file.success) {
             throw new Fail(
-              'The file is {"from": "what was read", "cards": [ ... ]} with at least one card. Nothing was put on the meeting.',
+              'The file is {"from": "what was read", "cards": [ ... ]}, with "from" saying what you read and at least one card. Nothing was put on the meeting.',
               manual,
             );
           }
@@ -2011,6 +2201,12 @@ export async function run(
           // Each card is one of the app's proposals, with its ids said as
           // everywhere here.
           const wrong: string[] = [];
+          const nameable = followRequest(
+            library,
+            plan,
+            "",
+            toDay(now()),
+          ).people;
           const proposals = file.data.cards.map((card, index) => {
             const id = (word: unknown, kind: string): unknown => {
               try {
@@ -2041,11 +2237,57 @@ export async function run(
               }),
             };
             const read = followProposalSchema.safeParse(said);
-            if (!read.success) {
+            const at = `  card ${index + 1} (${String(card.kind)})`;
+            if (read.success) {
+              // The app's form lets pass what it cannot read, as nothing
+              // (a day that is not one becomes no day). An agent is told
+              // instead, and so of a field the card does not have, a day
+              // there is not, and someone who cannot be named.
+              const taken = read.data as Record<string, unknown>;
+              const plain = (value: unknown): string =>
+                JSON.stringify(
+                  typeof value === "string" ? value.trim() : value,
+                );
+              for (const [key, value] of Object.entries(said)) {
+                if (!(key in taken)) {
+                  wrong.push(`${at}: it has no ${quote(key)}`);
+                } else if (plain(taken[key]) !== plain(value)) {
+                  wrong.push(
+                    `${at}: ${key}: ${brief(JSON.stringify(value), 60)} is not something it takes there (sri meeting propose --form)`,
+                  );
+                } else if (
+                  typeof value === "string" &&
+                  /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+                  new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !==
+                    value
+                ) {
+                  wrong.push(`${at}: ${key}: there is no day ${value}`);
+                }
+              }
+
+              const names = [
+                ...(typeof taken.owner === "string" ? [taken.owner] : []),
+                ...(Array.isArray(taken.people)
+                  ? taken.people.map((each: {name: string}) => each.name)
+                  : []),
+              ];
+              for (const name of names) {
+                if (
+                  name !== "" &&
+                  !nameable.some(
+                    (each) => each.toLowerCase() === name.trim().toLowerCase(),
+                  )
+                ) {
+                  wrong.push(
+                    `${at}: ${quote(name)} is not one of the people who can be named: ${nameable.join(", ")}`,
+                  );
+                }
+              }
+            } else {
               wrong.push(
                 ...read.error.issues.map(
                   (issue) =>
-                    `  card ${index + 1} (${String(card.kind)}): ${issue.path.join(".")}${issue.path.length > 0 ? ": " : ""}${issue.message}`,
+                    `${at}: ${issue.path.join(".")}${issue.path.length > 0 ? ": " : ""}${issue.message}`,
                 ),
               );
             }
@@ -2072,13 +2314,28 @@ export async function run(
             ]);
           }
 
+          if (opts.check) {
+            say(
+              `The file is in order: ${plural(cards.length, "card")}. Nothing was put on the meeting (--check).`,
+            );
+            for (const [at, card] of cards.entries()) {
+              say(`card ${at + 1}:`);
+              for (const line of lines(card, namer(things), false, "  ")) {
+                say(line);
+              }
+            }
+
+            result = {meeting: plan.id, checked: true, cards};
+            return;
+          }
+
           const open = (plan.follow?.cards ?? []).filter(
             (card) => card.state === "proposed",
           ).length;
           if (open > 0 && !opts.replace) {
             throw new Fail(
-              `The meeting has ${plural(open, "card")} nobody has decided yet: a person is at work on them. Nothing was put on the meeting.`,
-              "--replace puts yours in their place; cards that were said yes to stay.",
+              `The meeting has ${plural(open, "card")} nobody has decided yet, put there by ${plan.follow?.by || "someone"} on ${plan.follow?.draftedAt.slice(0, 10) ?? "an earlier day"}. Nothing was put on the meeting.`,
+              "If a person may be at work on them, leave them. --replace puts yours in their place; cards that were said yes to stay.",
             );
           }
 
@@ -2160,7 +2417,7 @@ export async function run(
     async app(words) {
       const verb = words[0];
       const library = await sync();
-      const where = needPlace(library);
+      const where = needPlace(library, true);
       const requests = [...share.seen(where.id)].flatMap(([key, doc]) => {
         const read = agentRequestSchema.safeParse(doc.body);
         return key.startsWith("request/") && read.success

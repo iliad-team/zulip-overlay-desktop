@@ -24,7 +24,9 @@ says yes or no to each proposal, and only a yes does anything.
 lists the person's meetings that have started and have no proposals yet, each
 with its `id`, `title`, `date`, `time`, `zone`, `start` (UTC), `meet` (its
 Google Meet link) and `eventUrl` (its event in the calendar). If the list is
-empty you are done. If the tool says you are not signed in, stop and say so
+empty you are done. `unowned` beside the list counts meetings that took
+place and are nobody's: leave those, and say in your report how many there
+are (a person makes a meeting theirs in the app). If the tool says you are not signed in, stop and say so
 in your report: only the person can sign you in.
 
 **2. For each meeting, find its transcript.** Google Meet puts a document

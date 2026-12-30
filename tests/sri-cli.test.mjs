@@ -208,9 +208,15 @@ test("what an agent reads is the library as the app keeps it, and things are sai
   const shown = await a.ok("show", "probe");
   assert.match(shown, /^Project "Probe the basis"/);
   assert.match(shown, /First line\.\n {2}2nd line\./);
-  assert.match(shown, /To-dos \(2\):\n.*Write it up {2}\[2027-01-10, risk\]/);
+  assert.match(
+    shown,
+    /To-dos \(2\):\n.*Write it up {2}\[Ada Park, 2027-01-10, risk\]/,
+  );
   assert.match(shown, /Topics \(1\):\n.*Is the basis unique\?/);
-  assert.match(shown, /Meetings \(1\):\n.*Basis sync {2}\[2027-01-12, 15:30/);
+  assert.match(
+    shown,
+    /Meetings \(1\):\n.*Basis sync {2}\[Ada Park, 2027-01-12, 15:30/,
+  );
   const meeting = await a.ok("show", "basis sync");
   assert.match(meeting, /^Meeting "Basis sync"/);
   assert.match(meeting, /in project "Probe the basis"/);
@@ -235,6 +241,39 @@ test("what an agent reads is the library as the app keeps it, and things are sai
   const library = await a.json("library");
   assert.equal(library.plans[0].id, made.meeting);
 
+  // A to-do's project is the one it is in; what may be empty in something
+  // new need not be said; a listing can be of one project.
+  await a.ok("act", "set-task", "--id", "ask noor", "--due", "2027-01-11");
+  const answered = await a.json(
+    "act",
+    "answer",
+    "--questionId",
+    "unique",
+    "--text",
+    "Yes.",
+    "--from",
+    "self",
+  );
+  assert.equal(answered.made[0].kind, "answer");
+  assert.match(
+    await a.ok("show", "probe"),
+    /Is the basis unique\? {2}\(1 answer\)/,
+  );
+  assert.match(
+    await a.ok("show", "probe"),
+    /Ask Noor {2}\[Noor Haddad, 2027-01-11, open\]/,
+  );
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
+  const people = await a.ok("list", "people", "--project", "probe");
+  assert.match(people, /Ada Park/);
+  assert.match(people, /Noor Haddad/);
+  assert.doesNotMatch(people, /Sam/);
+  assert.doesNotMatch(await a.ok("people"), /Sam/);
+  assert.match(await a.ok("people", "sam"), /Sam Okafor/);
+  assert.match(await a.ok("coming", "--project", "probe"), /Ask Noor/);
+  const flag = await a.sri("projects", "--open");
+  assert.match(flag.stderr, /There is no option --open here/);
+
   // What is wrong is said so that it can be put right.
   const cases = [
     [["act", "save-plam", "--id", "x"], /There is no action "save-plam"/],
@@ -242,7 +281,14 @@ test("what an agent reads is the library as the app keeps it, and things are sai
       ["act", "save-plan", "--id", "basis", "--colour", "red"],
       /save-plan has no field "colour"/,
     ],
-    [["act", "save-plan", "--id", "basis", "--minutes", "2"], /minutes: /],
+    [
+      ["act", "save-plan", "--id", "basis", "--minutes", "2"],
+      /minutes: it takes whole number \(from 5 to 1440\)/,
+    ],
+    [
+      ["act", "save-plan", "--id", "basis", "--date", "next Tuesday"],
+      /date: it takes day \(YYYY-MM-DD\) \| null/,
+    ],
     [
       ["act", "save-plan", "--id", "nothing like it"],
       /There is no thing "nothing like it"/,
@@ -370,8 +416,23 @@ test("an agent and a person change the same project, and both changes stand", as
   const entry = /sri restore (\d+)/.exec(removed)[1];
   assert.equal((await mine.sync()).questions.length, 0);
   assert.match(await a.ok("log"), new RegExp(`${entry}  .*delete-question`));
+  assert.equal((await mine.sync()).plans[0].items.length, 0);
+  mine.store.act({type: "plan-decision", id: made.meeting, decision: "stop"});
+  await mine.sync();
   await a.ok("restore", entry);
-  assert.equal((await mine.sync()).questions[0].text, "Is the basis unique?");
+  assert.match(
+    await a.ok("log"),
+    /restore \d+\n.*questions:\n.*added "Is the basis unique\?"/s,
+  );
+  assert.match(await a.ok("log"), /delete-question {2}\(put back since\)/);
+  assert.doesNotMatch(await a.ok("changes"), /Is the basis unique/);
+  // With its place on the meeting's agenda, and around what the person
+  // changed on that meeting since.
+  library = await mine.sync();
+  assert.equal(library.questions[0].text, "Is the basis unique?");
+  assert.equal(library.plans[0].items[0].questionId, made.topic);
+  assert.equal(library.plans[0].decision, "stop");
+  assert.equal(library.plans[0].summary, "The person's summary.");
 
   // Who is in a project is the service's to say, as in the app.
   await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
@@ -407,7 +468,10 @@ test("what is in no project, and what only the person's app can do", async (t) =
     '{"label":"W","start":"2027-01-04","end":"2027-01-29"}',
   );
   assert.equal(early.code, 1);
-  assert.match(early.stderr, /has not let agents see everything/);
+  assert.match(
+    early.stderr,
+    /in no project, or that is kept only on the person's computer/,
+  );
   assert.equal(mine.store.read().schedule, null);
 
   mine.store.act({type: "agents", see: true, act: false});
@@ -649,6 +713,44 @@ test("after a meeting: which wait, what to hold the notes against, and proposals
   );
   assert.equal((await a.json("show", made.meeting)).follow, null);
 
+  // What the app's form would let pass as nothing is said instead.
+  const loose = await a.file({
+    from: "x",
+    cards: [
+      {kind: "todo", text: "A", due: "8 January"},
+      {kind: "todo", text: "B", due: "2027-02-30", owner: "Nobody Atall"},
+      {kind: "todo", text: "C", colour: "red"},
+    ],
+  });
+  const strict = await a.sri("meeting", "propose", made.meeting, loose);
+  assert.equal(strict.code, 1);
+  assert.match(
+    strict.stderr,
+    /card 1 \(todo\): due: "8 January" is not something it takes/,
+  );
+  assert.match(
+    strict.stderr,
+    /card 2 \(todo\): due: there is no day 2027-02-30/,
+  );
+  assert.match(
+    strict.stderr,
+    /card 2 \(todo\): "Nobody Atall" is not one of the people who can be named: /,
+  );
+  assert.match(strict.stderr, /card 3 \(todo\): it has no "colour"/);
+  const nameless = await a.sri(
+    "meeting",
+    "propose",
+    made.meeting,
+    await a.file({cards: [{kind: "decision", text: "D"}]}),
+  );
+  assert.match(nameless.stderr, /with "from" saying what you read/);
+  // A dry run puts nothing on the meeting.
+  assert.match(
+    await a.ok("meeting", "propose", made.meeting, cards, "--check"),
+    /The file is in order: 5 cards/,
+  );
+  assert.equal((await a.json("show", made.meeting)).follow, null);
+
   const put = await a.json("meeting", "propose", "basis sync", cards);
   assert.equal(put.cards.length, 5);
   // A person's app reads the cards and says yes to one, with its own code.
@@ -682,7 +784,10 @@ test("after a meeting: which wait, what to hold the notes against, and proposals
 
   // Cards nobody decided yet are in the way; with cards, it waits no more.
   const again = await a.sri("meeting", "propose", made.meeting, cards);
-  assert.match(again.stderr, /nobody has decided yet/);
+  assert.match(
+    again.stderr,
+    /nobody has decided yet, put there by Claude in a test on /,
+  );
   assert.equal((await a.json("meeting", "waiting")).meetings.length, 0);
   assert.equal(
     (await a.json("meeting", "waiting", "--all")).meetings.length,
