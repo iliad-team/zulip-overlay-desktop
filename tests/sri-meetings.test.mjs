@@ -3789,6 +3789,17 @@ test("a series linked to the person's own repeating event is let go of, one meet
     /so it is not rewritten without asking/v,
   );
   t.assert.deepStrictEqual(cloud.calendar.slice(unasked), []);
+  // Nor where the first meeting's event is one the app made and a later
+  // one was linked to: the series is refused before anything of it is
+  // sent, not part of the way through.
+  const linkedFirst = plan(ids[0]).event;
+  store.setPlanEvent(ids[0], {...linkedFirst, organiser: ""});
+  await t.assert.rejects(
+    sendSeriesEvent(store, google, ids[1], zone),
+    /so it is not rewritten without asking/v,
+  );
+  t.assert.deepStrictEqual(cloud.calendar.slice(unasked), []);
+  store.setPlanEvent(ids[0], linkedFirst);
   await sendSeriesEvent(store, google, ids[1], zone, true);
   t.assert.deepStrictEqual(
     cloud.calendar
