@@ -2135,6 +2135,74 @@ test("a project's document written by an app from before, which knows no meeting
   }
 });
 
+test("a meeting's document written by an app from before, which knows no reminder, does not make its people be reminded of the memo again", async (t) => {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const noor = await computer(t, 12);
+  const [project] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const {id} = project;
+  const [, second] = ada.store.act({
+    type: "plan-sprint",
+    projectId: id,
+    title: "Sprint sync",
+    zone: "Europe/Amsterdam",
+    meetings: [
+      {time: "15:30", minutes: 45, date: "2027-01-05", planType: "kickoff"},
+      {time: "15:30", minutes: 45, date: "2027-01-12", planType: "checkpoint"},
+      {time: "15:30", minutes: 45, date: "2027-01-19", planType: "roundoff"},
+    ],
+  }).plans;
+  const checkpoint = second.id;
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  noor.share.begin(id);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  const planOf = ({store}) =>
+    store.read().plans.find((one) => one.id === checkpoint);
+  t.assert.strictEqual(planOf(ada).type, "checkpoint");
+
+  // Ada's app has reminded the project's people, and the service knows.
+  ada.store.act({type: "plan-reminded", id: checkpoint});
+  const {reminded} = planOf(ada);
+  t.assert.ok(Date.parse(reminded) > 0);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  const kept = () => service.projects.get(id).docs.get(`plan/${checkpoint}`);
+  t.assert.strictEqual(kept().body.reminded, reminded);
+
+  // Noor's app is an earlier one (meetings were shared ten days before
+  // they had reminders): it writes the meeting as it knows it, without
+  // `reminded`, with a word of its name changed.
+  const older = Object.fromEntries(
+    Object.entries(kept().body).filter(([key]) => key !== "reminded"),
+  );
+  t.assert.strictEqual("reminded" in older, false);
+  t.assert.strictEqual(
+    service.request(12, "POST", `/projects/${id}/docs`, {
+      changes: [
+        {
+          kind: "plan",
+          id: checkpoint,
+          body: {...older, title: "Sprint sync, renamed"},
+          base: kept().version,
+        },
+      ],
+    }).body.results[0].accepted,
+    true,
+  );
+  sync(service, ada, id);
+  // The change arrives, and that the people were reminded is still known:
+  // or Ada's app would write to every one of them again a minute later,
+  // and again after each such document.
+  t.assert.strictEqual(planOf(ada).title, "Sprint sync, renamed");
+  t.assert.strictEqual(planOf(ada).reminded, reminded);
+});
+
 test("what a meeting is to bring and where it is held reach the others, as does a meeting that repeats as the same meeting again", async (t) => {
   const service = new FakeShareService();
   const ada = await computer(t, 11);

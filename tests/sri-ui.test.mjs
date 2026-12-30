@@ -12909,6 +12909,83 @@ test("the app of whoever a checkpoint is reminds the project's other people of i
   store.act({type: "add-member", id: memoProject().id, name: "Lena Brandt"});
 });
 
+test("a reminder of the memo that could not reach everyone at once is not sent a second time to those it reached", async (t) => {
+  t.after(() => {
+    zulipSays = () => undefined;
+  });
+  const [ada, noor, lena] = [
+    known("Ada Park"),
+    known("Noor Haddad"),
+    known("Lena Brandt"),
+  ];
+  // A checkpoint of Ada's, who is signed in, three hours from now, with no
+  // memo: Noor and Lena are to be reminded.
+  const made = store
+    .act({
+      type: "plan-meeting",
+      projectId: memoProject().id,
+      questionId: null,
+      title: "Late sync",
+      planType: "checkpoint",
+    })
+    .plans.at(-1);
+  t.after(() => {
+    store.act({type: "delete-plan", id: made.id, scope: "one"});
+  });
+  store.act({
+    type: "save-plan",
+    id: made.id,
+    title: "Late sync",
+    minutes: 45,
+    ...hoursFromNow(3),
+  });
+  const plan = () => store.read().plans.find((one) => one.id === made.id);
+  t.assert.deepStrictEqual(
+    [plan().ownerId, plan().type, plan().reminded],
+    [ada.id, "checkpoint", ""],
+  );
+
+  // Zulip takes the message for Noor; then the Zulip page is gone (it was
+  // loaded again, or the network dropped) before Lena's is sent.
+  let gone = true;
+  zulipSays = (script) => {
+    const {name, argument} = ran(script);
+    if (name !== "zulipDirect") {
+      return undefined;
+    }
+
+    return gone && argument.to === lena.zulipId
+      ? undefined
+      : {ok: true, id: 960};
+  };
+
+  const from = zulipAsked.length;
+  const written = () =>
+    zulipRan("zulipDirect", from).map(([, asked]) => asked.to);
+  await lookAgain();
+  await byItself("remindMemos");
+  t.assert.deepStrictEqual(written(), [noor.zulipId, lena.zulipId]);
+  t.assert.strictEqual(plan().reminded, "");
+
+  // A minute later the page is back: Lena is written to, and Noor, who has
+  // the reminder already, is not written to again.
+  gone = false;
+  await byItself("remindMemos");
+  t.assert.deepStrictEqual(written(), [
+    noor.zulipId,
+    lena.zulipId,
+    lena.zulipId,
+  ]);
+  t.assert.ok(Date.parse(plan().reminded) > 0);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "2 people of Memo study reminded of the memo for Late sync.",
+  );
+  // And nobody after that.
+  await byItself("remindMemos");
+  t.assert.strictEqual(written().length, 3);
+});
+
 test("a kick-off has the sprint's charter: started from what was noted at it, changed where it stands, approved, and what the round-off is held against", async (t) => {
   const plan = () => memoPlan(0);
   const lastDay = memoPlan(3).date;

@@ -500,6 +500,10 @@ export class SriWorkspace {
     Promise<string | undefined>
   >();
   private reminding = false; // The memos' reminders are being sent
+  // Whom this window has reminded of a meeting's memo already, by meeting and
+  // Zulip number, while the meeting is not yet noted as reminded: a reminder
+  // that stopped half-way is finished, not sent again to those who have it.
+  private readonly memoTold = new Map<string, Set<number>>();
   // Meetings whose memo nobody else was there to be reminded of, as said once
   private readonly nobodyToRemind = new Set<string>();
   private announcing = false; // Drafts are being said in their threads
@@ -5472,7 +5476,16 @@ export class SriWorkspace {
     ].join("\n");
     let sent = 0;
     const refused: string[] = [];
+    // A direct message cannot be sent twice as one: whoever Zulip took it
+    // for is remembered, so that trying again writes only to the others.
+    const told = this.memoTold.get(id) ?? new Set<number>();
+    this.memoTold.set(id, told);
     for (const person of people) {
+      if (told.has(person.zulipId!)) {
+        sent += 1;
+        continue;
+      }
+
       let said: unknown;
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -5485,11 +5498,13 @@ export class SriWorkspace {
       }
 
       if (said === undefined) {
-        // No Zulip tab to send from: tried again in a minute.
+        // No Zulip tab to send from: tried again in a minute, for those
+        // who were not written to yet.
         return;
       }
 
       if (zulipPostedSchema.safeParse(said).data?.ok === true) {
+        told.add(person.zulipId!);
         sent += 1;
       } else {
         refused.push(person.name);

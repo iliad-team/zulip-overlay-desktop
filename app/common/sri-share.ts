@@ -650,7 +650,14 @@ export function applyDocs(
         const read = sriPlanSchema.safeParse({
           // As with a project: an app from before these were kept writes
           // the meeting without them, and they stay as they are here.
-          ...(here && {objectives: here.objectives, place: here.place}),
+          // Nor does it say that the meeting's people were reminded of
+          // its memo, which is never taken back: left out, they would be
+          // written to again.
+          ...(here && {
+            objectives: here.objectives,
+            place: here.place,
+            reminded: here.reminded,
+          }),
           ...body,
           id,
           projectId,
