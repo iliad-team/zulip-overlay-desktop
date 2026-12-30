@@ -155,6 +155,7 @@
     messages: new Map(), // Message id -> Promise of {streamId, topic, text}
     signingIn: undefined, // The sign-in in flight, so only one runs at a time
     signInFailed: false, // The service refused us; do not keep asking
+    signInRetries: 0, // Sign-ins tried again after one that may pass by itself
     extraStreams: new Set(), // Private channels the service accepts
     covered: new Map(), // Channel id -> true/false, or a Promise of it
     uncovered: new Set(), // Message ids on the page the service must not see
@@ -164,6 +165,10 @@
     museStock: false, // Whether Zulip's row of compose buttons was found
   };
   const VERSION = "0.3.6-alpha";
+  // A sign-in that failed for a passing reason is tried again this many
+  // times, this far apart.
+  const SIGN_IN_RETRIES = 5;
+  const SIGN_IN_RETRY_MS = 60_000;
   globalThis.__zulipOverlay = {version: VERSION, state};
 
   function element(tag, className, text) {
@@ -579,8 +584,9 @@
       content: started.body.code,
     });
     if (sent === false) {
-      state.signInFailed = true;
-      return false;
+      return again(
+        "could not send the sign-in code to the overlay service's bot in Zulip",
+      );
     }
 
     // The message has done its job once the service has answered, whatever
@@ -612,16 +618,57 @@
     }
 
     tidy();
-    state.signInFailed = true;
-    notice(
-      "could not sign in to the overlay service (its bot did not receive the code); votes and inline reactions are off until the app is restarted",
+    return again(
+      "could not sign in to the overlay service (its bot did not receive the code)",
     );
+  }
+
+  // A sign-in that failed for a reason that may pass by itself: Zulip was
+  // slow to deliver the code or did not take it, or the service could not
+  // ask Zulip who sent it. It is tried again a minute later, a few times;
+  // each try is one more direct message to the bot, so not for ever.
+  function again(text) {
+    state.signInFailed = true;
+    state.token = undefined;
+    if (state.signInRetries >= SIGN_IN_RETRIES) {
+      notice(
+        `${text}; votes, inline reactions and shared projects are off until the Zulip page is reloaded or the app is restarted`,
+      );
+      return false;
+    }
+
+    state.signInRetries += 1;
+    notice(
+      `${text}; trying again in a minute (votes, inline reactions and shared projects are off until then)`,
+    );
+    setTimeout(async () => {
+      state.signInFailed = false;
+      if (await signIn()) {
+        state.signInRetries = 0;
+        setServiceUp(true);
+        document.querySelector(".zo-notice")?.remove();
+      } else {
+        // Unreachable rather than refused: the ten-second retry takes over.
+        setServiceUp(false);
+      }
+    }, SIGN_IN_RETRY_MS);
     return false;
   }
 
   // The service answered and said no. Say why once and stop asking, so a
   // refusal does not turn into a direct message to the bot every ten seconds.
+  // A failure of the service itself (5xx: Zulip did not answer its bot) is
+  // not a no, and is tried again.
   function refused(response) {
+    if (response.status >= 500) {
+      const why = response.body?.detail;
+      return again(
+        typeof why === "string"
+          ? why
+          : `the overlay service could not finish the sign-in (${response.status})`,
+      );
+    }
+
     state.signInFailed = true;
     state.token = undefined;
     const detail = response.body?.detail;
