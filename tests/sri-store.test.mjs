@@ -27,6 +27,7 @@ import {
   parseThreads,
   clockIn,
   isZone,
+  eventLinked,
   personNamed,
   planAgenda,
   planInvited,
@@ -7427,6 +7428,21 @@ test("a meeting that is planned is linked to an event that is in Google Calendar
   );
   // All of it holds after a restart.
   t.assert.deepStrictEqual(new SriStore(library).read(), store.read());
+
+  // An event of the person's own whose organiser the calendar did not say
+  // still says that it was linked to: "" would say that the app made it,
+  // and an event the app made is one the app may delete.
+  const unsaid = planned("Organiser not said");
+  attach(unsaid, "unsaid1", {organiser: ""});
+  t.assert.deepStrictEqual(
+    [
+      plan(unsaid).event.id,
+      plan(unsaid).event.organiser,
+      plan(unsaid).event.foreign,
+      eventLinked(plan(unsaid).event),
+    ],
+    ["unsaid1", "unknown", false, true],
+  );
 });
 
 test("Muse is told what the project is committed to and when the series next meets, and may propose where a to-do stands, a decision and the sprint's charter", async (t) => {
