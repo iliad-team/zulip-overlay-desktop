@@ -1089,6 +1089,11 @@ meets. None of them has a switch.
   the other; where both changed the same name or other single line, the
   one that reached the service first stands. Notes that are being typed
   into take in what someone else added meanwhile, around what is typed.
+  The people in a project need not all run the same version of the app:
+  what a later version wrote into a document that this one has no form for
+  stays there as it is, and a document this one cannot read at all is left
+  alone on the server and shown here as it was before, with a line on the
+  project's page that says how many there are and to update the app.
   Only a manager (an owner, to the service) puts people in or takes them
   out;
   anyone takes themselves out, and deleting a shared project here does
