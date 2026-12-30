@@ -43,6 +43,7 @@ import {
   effectProject,
   effectsOf,
   planEventOf,
+  unownedProposals,
 } from "../../app/common/sri-due.ts";
 import {
   type ServiceAsk,
@@ -273,10 +274,15 @@ project's meetings are posted in, opens a topic's own thread, reminds a
 project's people a day before a checkpoint that its memo is due, says in a
 meeting's thread that proposals are ready, and puts a meeting in Google
 Calendar. With the person's app closed, the first four are posted by the
-overlay's bot, as "For NAME, via their Claude". A post you bring about by a
+overlay's bot, under a first line of the bot's own: "For NAME, via their
+Claude (YOUR NAME)." A topic's thread is named after the topic's first 60
+characters. A post you bring about by a
 change is made at once; what is due by the clock (the reminder, the note
 about proposals, for the meetings the person owns) is made by "sri due",
-which is worth running whenever you work and on a schedule.
+which is worth running whenever you work and on a schedule. It also lists,
+apart, the meetings nobody owns that have proposals nobody has decided:
+nothing is posted for those, since the note is the owner's, so tell the
+person.
 What could not be done is kept on its project as owed, with why and since
 when (sri show PROJECT lists it under "owed"). "sri due" tries each again,
 and the person's app does it when it is next open. --list only lists.
@@ -881,10 +887,31 @@ export async function run(
         : undefined;
     const about = `${action.type}${subject ? ` of ${naming(subject)}` : ""}`;
     if (sriApprovals.includes(action.type) && !place(before)?.approve) {
+      // Where there is nothing to say yes to (no charter, no such
+      // proposal, one decided already), that is what is said: the app's
+      // store is asked on the library here, and what it did is undone.
+      try {
+        store.act(action);
+      } catch (error) {
+        throw new Fail(
+          `${error instanceof Error ? error.message : String(error)} (And ${action.type} is the person's own yes, which they have not said an agent may give.)`,
+        );
+      }
+
+      const would = store.read();
+      store.change((draft) => {
+        Object.assign(draft, before);
+      });
+      if (JSON.stringify(would) === JSON.stringify(before)) {
+        throw new Fail(
+          `There is nothing there to say yes to: ${action.type} would change nothing. (It is also the person's own yes, which they have not said an agent may give.)`,
+        );
+      }
+
       throw new Fail(
         `${action.type} is the person's own yes, and they have not said that an agent may give it.`,
         [
-          "You propose and they decide: if something waits for their yes, tell them what and where (the meeting's page in the app).",
+          "You propose and they decide: this waits for their yes, on the meeting's page in the app. Tell them.",
           `If they want you to say yes for them, they tick "Let them say yes for me" in the app, under Agents (it takes "Everything in my ${workspaceName}, not only my projects" too). sri whoami says how it stands.`,
         ],
       );
@@ -1227,7 +1254,7 @@ export async function run(
             ? ""
             : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`
         }`,
-        "  Under the bot's own first line, which says for whom it is and through which agent, it says:",
+        `  ${post.to === "channel" ? `In the topic ${quote(post.topic)}, under` : "Under"} the bot's own first line ("For ${library.people.find((one) => one.id === library.me)?.name ?? "the person"}, via their Claude (${session.agent ?? ""})."), it says:`,
         // As it was posted: with what the bot made silent written so.
         ...(posted.data.silenced ?? [])
           .reduce(
@@ -2119,6 +2146,13 @@ export async function run(
           say(line);
         }
 
+        if (sriApprovals.includes(info.type as SriAction["type"])) {
+          say("");
+          say(
+            `This is the person's own yes: sri act refuses it to an agent unless the person ticked "Let them say yes for me" in the app, under Agents (sri whoami says how it stands).`,
+          );
+        }
+
         const follows = effectAfter[info.type as keyof typeof effectAfter];
         if (follows) {
           say("");
@@ -2790,7 +2824,7 @@ export async function run(
             what: "calendar",
             about: plan.id,
             reason:
-              "it is to be made in the person's own calendar, by their agent or their app",
+              "an event is made in the person's own calendar, which this tool does not reach",
             via: session.agent ?? "",
           });
           result = event;
@@ -3122,7 +3156,37 @@ export async function run(
         say("Nothing is due or owed.");
       }
 
-      result = {due: rows};
+      // Apart: proposals that wait on meetings nobody owns. That they are
+      // ready is said in Zulip by the owner's app or for the owner, so of
+      // these nobody is told, and nothing here is the person's to post.
+      const nobodys = unownedProposals(library, now()).map((plan) => ({
+        meeting: plan.id,
+        title: plan.title,
+        project:
+          library.projects.find((each) => each.id === plan.projectId)?.title ??
+          "",
+        proposals: (plan.follow?.cards ?? []).filter(
+          (card) => card.state === "proposed",
+        ).length,
+        from: plan.follow?.from ?? "",
+      }));
+      if (nobodys.length > 0) {
+        say("");
+        say(
+          "Nobody owns these meetings, so nobody is told that proposals wait on them:",
+        );
+        for (const one of nobodys) {
+          say(
+            `  ${short(one.meeting)}  ${one.title}  (${one.project}): ${plural(one.proposals, "proposal")} nobody has decided`,
+          );
+        }
+
+        say(
+          "  Tell the person. A meeting is made someone's in the app, or with sri act plan-owner --id MEETING --ownerId me; its owner is then the one for whom it is said in the meeting's thread that proposals are ready.",
+        );
+      }
+
+      result = {due: rows, unowned: nobodys};
     },
 
     async vote(words) {

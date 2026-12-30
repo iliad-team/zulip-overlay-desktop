@@ -341,6 +341,18 @@ export function owedFor(library: SriLibrary, now: Date): SriOwed[] {
       );
 }
 
+// The meetings that have proposals nobody has decided and that are
+// nobody's: the note that proposals are ready is its owner's app's to
+// post, so for these nobody is told. Whoever looks at what is due is shown
+// them apart, since they are due of nobody.
+export function unownedProposals(library: SriLibrary, now: Date): SriPlan[] {
+  return library.plans.filter(
+    (plan) =>
+      plan.ownerId === null &&
+      effectOpen(library, {what: "proposals-ready", about: plan.id}, now),
+  );
+}
+
 // Everything that is the person's to do now: what is owed for them, and
 // what the clock has made due for the meetings that are theirs (a
 // checkpoint's reminder from a day before it, proposals that are not yet

@@ -834,6 +834,22 @@ test("after a meeting: which wait, what to hold the notes against, and proposals
     '{"state": "On track."}',
   );
   assert.equal((await a.json("meeting", "missing-memos")).meetings.length, 0);
+
+  // Proposals that wait on a meeting nobody owns: nobody is told of them,
+  // so what is due lists them apart for the agent to tell its person.
+  assert.doesNotMatch(await a.ok("due"), /Nobody owns/);
+  await a.ok("act", "plan-owner", "--id", made.meeting, "--ownerId", "null");
+  const due = await a.ok("due");
+  assert.match(
+    due,
+    /Nothing is due or owed\.\n\nNobody owns these meetings, so nobody is told that proposals wait on them:\n {2}[\da-f]{8} {2}Basis sync {2}\(Probe the basis\): 4 proposals nobody has decided\n {2}Tell the person\./,
+  );
+  assert.deepEqual(
+    (await a.json("due")).unowned.map((one) => [one.title, one.proposals]),
+    [["Basis sync", 4]],
+  );
+  await a.ok("act", "plan-owner", "--id", made.meeting, "--ownerId", "me");
+  assert.doesNotMatch(await a.ok("due"), /Nobody owns/);
 });
 
 test("the built file runs on its own and lists the app's actions", async () => {
@@ -964,7 +980,7 @@ test("what a change brings with it outside the library is posted by the bot, or 
   // The agent is told what was posted and where, and its log has it.
   assert.match(
     await a.ok("log"),
-    /plan-meeting\n(?:.*\n)*.*Posted in Zulip by the overlay's bot.*the thread for the project's meetings, at https:\/\/chat\.invalid\/#narrow\/channel\/5-probe\/topic\/Meetings\/near\/9000\.\n.*it says:\n.*\*\*The meetings of Probe the basis\*\*/,
+    /plan-meeting\n(?:.*\n)*.*Posted in Zulip by the overlay's bot.*the thread for the project's meetings, at https:\/\/chat\.invalid\/#narrow\/channel\/5-probe\/topic\/Meetings\/near\/9000\.\n.*In the topic "Meetings", under the bot's own first line \("For Ada Park, via their Claude \(Claude in a test\)\."\), it says:\n.*\*\*The meetings of Probe the basis\*\*/,
   );
   assert.match(
     await a.ok("actions", "plan-meeting"),
@@ -1240,6 +1256,36 @@ test("what an agent does is marked as done through it, and it casts the person's
     assert.match(refused.stderr, /"Let them say yes for me"/);
   }
 
+  // Where there is nothing to say yes to, that is what is said.
+  const none = await a.sri(
+    "act",
+    "plan-charter-approve",
+    "--id",
+    made.meeting,
+    "--json",
+    "{}",
+  );
+  assert.match(none.stderr, /is the person's own yes/);
+  const other = (
+    await a.json(
+      "act",
+      "plan-meeting",
+      "--projectId",
+      "probe",
+      "--questionId",
+      "null",
+      "--title",
+      "No charter here",
+    )
+  ).made.find((one) => one.kind === "meeting").id;
+  const nothing = await a.sri("act", "plan-charter-approve", "--id", other);
+  assert.equal(nothing.code, 1);
+  assert.doesNotMatch(nothing.stderr, /this waits for their yes/);
+  assert.match(nothing.stderr, /charter|nothing there to say yes to/i);
+  assert.match(
+    await a.ok("actions", "follow-accept"),
+    /This is the person's own yes: sri act refuses it to an agent unless/,
+  );
   let stands = await a.json("show", made.meeting);
   assert.equal(stands.follow.cards[0].state, "proposed");
   assert.equal(stands.charter.approvedBy ?? "", "");

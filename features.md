@@ -1414,7 +1414,9 @@ actions` prints that list, each action with its fields and what it is
   cannot be posted (the bot is not in a private channel) is noted on the
   project as owed, with why and since when, said in the tool's answer,
   and done by the person's app as the person when it is next open; `sri
-due` lists what is owed and tries it again. A meeting's calendar event
+due` lists what is owed and tries it again, and lists apart the
+  meetings nobody owns that have proposals nobody has decided, of which
+  nobody is told. A meeting's calendar event
   is handed to the agent as the exact event to make in the person's own
   calendar (`sri meeting event`) and owed until it is linked or the app
   makes it.

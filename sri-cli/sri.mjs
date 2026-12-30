@@ -7545,6 +7545,12 @@ function owedFor(library, now) {
 	const me = library.people.find((one) => one.id === library.me);
 	return me?.zulipId === null || me === void 0 ? [] : library.projects.flatMap((project) => project.owed.filter((one) => one.for === me.zulipId && effectOpen(library, one, now)));
 }
+function unownedProposals(library, now) {
+	return library.plans.filter((plan) => plan.ownerId === null && effectOpen(library, {
+		what: "proposals-ready",
+		about: plan.id
+	}, now));
+}
 function dueNow(library, now) {
 	const owed = owedFor(library, now);
 	const due = owed.map((one) => ({
@@ -10625,10 +10631,15 @@ project's meetings are posted in, opens a topic's own thread, reminds a
 project's people a day before a checkpoint that its memo is due, says in a
 meeting's thread that proposals are ready, and puts a meeting in Google
 Calendar. With the person's app closed, the first four are posted by the
-overlay's bot, as "For NAME, via their Claude". A post you bring about by a
+overlay's bot, under a first line of the bot's own: "For NAME, via their
+Claude (YOUR NAME)." A topic's thread is named after the topic's first 60
+characters. A post you bring about by a
 change is made at once; what is due by the clock (the reminder, the note
 about proposals, for the meetings the person owns) is made by "sri due",
-which is worth running whenever you work and on a schedule.
+which is worth running whenever you work and on a schedule. It also lists,
+apart, the meetings nobody owns that have proposals nobody has decided:
+nothing is posted for those, since the note is the owner's, so tell the
+person.
 What could not be done is kept on its project as owed, with why and since
 when (sri show PROJECT lists it under "owed"). "sri due" tries each again,
 and the person's app does it when it is next open. --list only lists.
@@ -10976,7 +10987,19 @@ async function run(argv, world = {}) {
 		const things = indexOf(before);
 		const subject = "id" in action && typeof action.id === "string" ? things.get(action.id) : void 0;
 		const about = `${action.type}${subject ? ` of ${naming(subject)}` : ""}`;
-		if (sriApprovals.includes(action.type) && !place(before)?.approve) throw new Fail(`${action.type} is the person's own yes, and they have not said that an agent may give it.`, ["You propose and they decide: if something waits for their yes, tell them what and where (the meeting's page in the app).", `If they want you to say yes for them, they tick "Let them say yes for me" in the app, under Agents (it takes "Everything in my ${workspaceName}, not only my projects" too). sri whoami says how it stands.`]);
+		if (sriApprovals.includes(action.type) && !place(before)?.approve) {
+			try {
+				store.act(action);
+			} catch (error) {
+				throw new Fail(`${error instanceof Error ? error.message : String(error)} (And ${action.type} is the person's own yes, which they have not said an agent may give.)`);
+			}
+			const would = store.read();
+			store.change((draft) => {
+				Object.assign(draft, before);
+			});
+			if (JSON.stringify(would) === JSON.stringify(before)) throw new Fail(`There is nothing there to say yes to: ${action.type} would change nothing. (It is also the person's own yes, which they have not said an agent may give.)`);
+			throw new Fail(`${action.type} is the person's own yes, and they have not said that an agent may give it.`, ["You propose and they decide: this waits for their yes, on the meeting's page in the app. Tell them.", `If they want you to say yes for them, they tick "Let them say yes for me" in the app, under Agents (it takes "Everything in my ${workspaceName}, not only my projects" too). sri whoami says how it stands.`]);
+		}
 		if (action.type === "plan-follow" && action.follow?.cards.some((card) => card.state !== "proposed" || card.decidedBy !== "" || card.decidedAt !== "")) throw new Fail("A proposal is put on a meeting as proposed, with nobody's decision on it.", "Yes is said to one with follow-accept, no with follow-card.");
 		const only = appDoes[action.type];
 		if (only) {
@@ -11157,7 +11180,7 @@ async function run(argv, world = {}) {
 			const refused = posted.data.refused ?? [];
 			const told = [
 				`Posted in Zulip by the overlay's bot, for the person and marked as through you: ${what}, ${post.to === "channel" ? `at ${zulipTopicLink(post.channel, post.topic, posted.data.message_id)}` : `as a direct message to ${post.people.filter((one) => (posted.data.sent ?? []).some((sent) => sent.user_id === one.zulipId)).map((one) => one.name).join(", ")}`}.${refused.length === 0 ? "" : ` Not delivered to ${plural(refused.length, "person", "people")}: ${refused.map((one) => one.detail).join("; ")}.`}`,
-				"  Under the bot's own first line, which says for whom it is and through which agent, it says:",
+				`  ${post.to === "channel" ? `In the topic ${quote(post.topic)}, under` : "Under"} the bot's own first line ("For ${library.people.find((one) => one.id === library.me)?.name ?? "the person"}, via their Claude (${session.agent ?? ""})."), it says:`,
 				...(posted.data.silenced ?? []).reduce((text, one) => text.replaceAll(one, `@_${one.slice(1)}`), post.content).split("\n").map((line) => `    ${line}`),
 				...(posted.data.silenced ?? []).length > 0 ? [`  The bot notifies nobody in bulk for an agent: ${posted.data.silenced.join(", ")} ${posted.data.silenced.length === 1 ? "was" : "were"} made silent in it (the words stand, nobody is notified by them).`] : []
 			];
@@ -11640,6 +11663,10 @@ async function run(argv, world = {}) {
 					throw new Fail(`There is no action ${quote(args[0])}.${near ? ` Did you mean ${near}?` : ""}`, "sri actions lists them.");
 				}
 				for (const line of actionWords(info, writtenByTool)) say(line);
+				if (sriApprovals.includes(info.type)) {
+					say("");
+					say(`This is the person's own yes: sri act refuses it to an agent unless the person ticked "Let them say yes for me" in the app, under Agents (sri whoami says how it stands).`);
+				}
 				const follows = effectAfter[info.type];
 				if (follows) {
 					say("");
@@ -11998,7 +12025,7 @@ async function run(argv, world = {}) {
 						projectId: plan.projectId,
 						what: "calendar",
 						about: plan.id,
-						reason: "it is to be made in the person's own calendar, by their agent or their app",
+						reason: "an event is made in the person's own calendar, which this tool does not reach",
 						via: session.agent ?? ""
 					});
 					result = event;
@@ -12186,7 +12213,23 @@ async function run(argv, world = {}) {
 				});
 			}
 			if (due.length === 0) say("Nothing is due or owed.");
-			result = { due: rows };
+			const nobodys = unownedProposals(library, now()).map((plan) => ({
+				meeting: plan.id,
+				title: plan.title,
+				project: library.projects.find((each) => each.id === plan.projectId)?.title ?? "",
+				proposals: (plan.follow?.cards ?? []).filter((card) => card.state === "proposed").length,
+				from: plan.follow?.from ?? ""
+			}));
+			if (nobodys.length > 0) {
+				say("");
+				say("Nobody owns these meetings, so nobody is told that proposals wait on them:");
+				for (const one of nobodys) say(`  ${short(one.meeting)}  ${one.title}  (${one.project}): ${plural(one.proposals, "proposal")} nobody has decided`);
+				say("  Tell the person. A meeting is made someone's in the app, or with sri act plan-owner --id MEETING --ownerId me; its owner is then the one for whom it is said in the meeting's thread that proposals are ready.");
+			}
+			result = {
+				due: rows,
+				unowned: nobodys
+			};
 		},
 		async vote(words) {
 			const { args } = parse(words, {});
