@@ -112,7 +112,13 @@ export type MainCall = {
   // series, the one repeating event its meetings are occurrences of.
   "sri-plan-event": (
     id: string,
-    what: "send" | "cancel" | "send-series" | "cancel-series",
+    what:
+      | "send"
+      | "cancel"
+      | "send-series"
+      | "cancel-series"
+      | "unlink"
+      | "unlink-series",
   ) => SriLibrary;
   "sri-google-sign-in": (what: "again" | "copy" | "cancel") => boolean;
   "sri-share": (step: ShareStepAsked) => ShareStepDone;

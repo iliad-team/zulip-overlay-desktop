@@ -40,6 +40,8 @@ import {
   askedDay,
   emptyLibrary,
   daysBetween,
+  eventCancelAsk,
+  eventLinked,
   eventText,
   isZone,
   knownPeople,
@@ -895,6 +897,13 @@ export class SriWorkspace {
     },
     "plan-event-cancel-series": (id) => {
       void this.planEvent(id, "cancel-series");
+    },
+    // Lets go of the event: Google is asked nothing, and the event stays.
+    "plan-event-unlink": (id) => {
+      void this.planEvent(id, "unlink");
+    },
+    "plan-event-unlink-series": (id) => {
+      void this.planEvent(id, "unlink-series");
     },
     "plan-drop-part": (id) => {
       if (this.planId !== undefined) {
@@ -2160,6 +2169,22 @@ export class SriWorkspace {
   // themselves out, so that it does not come back; the others keep it.
   private async deleteProject(id: string): Promise<void> {
     const project = this.library.projects.find((one) => one.id === id);
+    // What the library would refuse (see "delete-project" in SriStore) is
+    // refused here first, before the server is asked anything: taking
+    // oneself out of a shared project there cannot be taken back, and
+    // where one is its last person it deletes the project there for good.
+    if (
+      this.library.plans.some(
+        (plan) => plan.projectId === id && plan.event !== null,
+      )
+    ) {
+      this.notify(
+        "Not deleted, and nothing was changed: a meeting of this project is in Google Calendar. Unlink or cancel its event first.",
+        true,
+      );
+      return;
+    }
+
     if (project?.shared && this.library.me !== null) {
       if (!(await this.shareMember(id, this.library.me, null))) {
         return;
@@ -5135,16 +5160,36 @@ export class SriWorkspace {
   // date, or cancels the event. True if Google did it.
   private async planEvent(
     id: string,
-    what: "send" | "cancel" | "send-series" | "cancel-series",
+    what:
+      | "send"
+      | "cancel"
+      | "send-series"
+      | "cancel-series"
+      | "unlink"
+      | "unlink-series",
   ): Promise<boolean> {
     if (this.planBusy) {
       return false;
     }
 
-    // An event that was only linked to, and is someone else's, is let go
-    // of: nothing is cancelled, and nobody is told.
+    // An event that was only linked to, the person's own or someone
+    // else's, is let go of: nothing is cancelled, and nobody is told. So
+    // is any event that is unlinked.
+    const before = this.library.plans.find((one) => one.id === id)?.event;
+    const series = what === "cancel-series" || what === "unlink-series";
     const foreign =
-      this.library.plans.find((one) => one.id === id)?.event?.foreign === true;
+      what === "unlink" ||
+      what === "unlink-series" ||
+      ((what === "cancel" || what === "cancel-series") &&
+        (series &&
+        before !== null &&
+        before !== undefined &&
+        before.master !== ""
+          ? this.library.plans.some(
+              (one) =>
+                one.event?.master === before.master && eventLinked(one.event),
+            )
+          : eventLinked(before)));
     this.planBusy = true;
     this.render();
     const done = await this.run(async () => {
@@ -5152,13 +5197,16 @@ export class SriWorkspace {
     });
     this.planBusy = false;
     this.changed();
-    if (done && foreign && (what === "cancel" || what === "cancel-series")) {
+    if (done && foreign) {
       this.notify(
-        what === "cancel"
+        !series ||
+          before === null ||
+          before === undefined ||
+          before.master === ""
           ? "Unlinked. The event stays in the calendar as it is, and nobody is told."
           : "The series is unlinked. Its event stays in the calendar as it is, and nobody is told.",
       );
-    } else if (done) {
+    } else if (done && what !== "unlink" && what !== "unlink-series") {
       this.notify(
         {
           send: "In Google Calendar. Google tells those invited.",
@@ -5223,6 +5271,12 @@ export class SriWorkspace {
   // Which meetings of a series are deleted with one of them.
   private deleteSeriesDialog(plan: SriPlan): void {
     let chosen: "one" | "following" | "all" | undefined;
+    // What deleting every meeting of it would delete from the calendar.
+    const asks = eventCancelAsk(
+      this.library,
+      seriesOf(this.library, plan),
+      "delete",
+    );
     const dialog = this.showDialog({
       title: "Delete meeting",
       submit: "Delete",
@@ -5232,6 +5286,22 @@ export class SriWorkspace {
           unless they are the one deleted here. A meeting's to-dos stay in the
           project.
         </p>
+        ${
+          asks === ""
+            ? none
+            : html`<p class="sri-dialog-note sri-delete-cancels">
+                Events the app put in Google Calendar for the meetings deleted
+                are cancelled there. For all of them that asks: ${asks}
+              </p>`
+        }
+        ${
+          seriesOf(this.library, plan).some((one) => eventLinked(one.event))
+            ? html`<p class="sri-dialog-note sri-delete-unlinks">
+                Events that were only linked to stay in Google Calendar as they
+                are: nothing of them is deleted, and nobody is told.
+              </p>`
+            : none
+        }
         ${scopeChoice("Delete")}
       `,
       values: {scope: "one"},
@@ -5688,6 +5758,7 @@ export class SriWorkspace {
         <label class="sri-field"
           >The event
           <select class="sri-select" name="event" required>
+            <option value="">Choose the event…</option>
             ${eventOptions(groups)}
           </select>
         </label>
@@ -5704,7 +5775,8 @@ export class SriWorkspace {
         </label>
       `,
       values: {
-        event: [...groups.keys()][0]!,
+        // None is chosen for the person: they pick the event themselves.
+        event: "",
         projectId:
           projects.find((one) => one.id === projectId)?.id ??
           (this.project() ?? projects[0])!.id,
@@ -5750,6 +5822,7 @@ export class SriWorkspace {
         <label class="sri-field"
           >The event
           <select class="sri-select" name="event" required>
+            <option value="">Choose the event…</option>
             ${join(
               choices.map(
                 (one) =>
@@ -5762,7 +5835,8 @@ export class SriWorkspace {
           </select>
         </label>
       `,
-      values: {event: choices[0]!.id},
+      // None is chosen for the person: they pick the event themselves.
+      values: {event: ""},
       onSubmit: async (data) => {
         const one = choices.find((each) => each.id === field(data, "event"));
         if (!one) {
@@ -6249,8 +6323,13 @@ export class SriWorkspace {
           ${eventOptions(connected)}`.html;
         events.hidden = false;
         connect.hidden = true;
-        events.value = [...connected.keys()][0] ?? "";
+        // None is connected until the person chooses one: the first that
+        // the calendar happens to list is not theirs by a press of a button.
+        events.value = "";
         showConnected();
+        says.hidden = false;
+        says.textContent =
+          "Not connected yet: choose the event above. Nothing is connected until you choose one.";
         events.focus();
       });
     });

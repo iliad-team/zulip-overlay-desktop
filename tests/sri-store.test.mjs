@@ -6630,7 +6630,10 @@ test("an event that is in Google Calendar already becomes a meeting, and one tha
       plans().at(-1).event.invited,
       plans().at(-1).ownerId,
     ],
-    [9, "plain", null, "rec1_6", "", "", [], ada.id],
+    // Whose it is was not said, and it is the person's own: it still says
+    // that it was linked to ("" would say the app made it, and an event
+    // the app made is one the app may delete).
+    [9, "plain", null, "rec1_6", "", "unknown", [], ada.id],
   );
   // With all of them linked there is nothing to make.
   t.assert.throws(

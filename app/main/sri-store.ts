@@ -1663,7 +1663,12 @@ export class SriStore {
               invited: action.people,
               sentAt: now,
               by: action.mine ? library.me : (organiser?.id ?? null),
-              organiser: action.organiser,
+              // Never "": that is what says the app made the event, and
+              // an event the app made may be deleted by it.
+              organiser:
+                action.mine && action.organiser === ""
+                  ? "unknown"
+                  : action.organiser,
               foreign: !action.mine,
             },
           }).event,
@@ -1764,7 +1769,11 @@ export class SriStore {
                 sentAt: now,
                 by: owner,
                 master: seriesId === null ? "" : action.master,
-                organiser: action.organiser,
+                // Never "": see plan-attach.
+                organiser:
+                  action.mine && action.organiser === ""
+                    ? "unknown"
+                    : action.organiser,
                 foreign: !action.mine,
               },
               createdAt: now,

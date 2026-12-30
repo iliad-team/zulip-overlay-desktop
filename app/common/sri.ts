@@ -1329,6 +1329,51 @@ export function planPeople(
   });
 }
 
+// Whether a meeting's calendar event is one the app only linked to: it was
+// in Google Calendar before the meeting was, whoever organises it there. The
+// app made none of it, so nothing the app does may delete it: a meeting
+// lets go of such an event, and the event stays as it is. (`organiser` is
+// "" only for an event the app made itself.)
+export function eventLinked(
+  event: {organiser: string; foreign: boolean} | null | undefined,
+): boolean {
+  return (
+    event !== null &&
+    event !== undefined &&
+    (event.foreign || event.organiser !== "")
+  );
+}
+
+// What is asked before events the app made are deleted from Google
+// Calendar, by cancelling them or by deleting their meetings: it names the
+// event as the calendar shows it and says how many guests Google will tell.
+// "" where none of these meetings has an event the app made, so that
+// nothing would be deleted there.
+export function eventCancelAsk(
+  library: SriLibrary,
+  plans: SriPlan[],
+  doing: "cancel" | "delete",
+): string {
+  const made = plans.filter(
+    (one) => one.event !== null && !eventLinked(one.event),
+  );
+  const first = made[0];
+  if (!first) {
+    return "";
+  }
+
+  const guests = new Set(made.flatMap((one) => one.event!.invited)).size;
+  const name =
+    made.length === 1
+      ? `“${planName(library, first)}”`
+      : `“${planName(library, first)}” and ${made.length - 1} more of its series`;
+  return `Really ${doing === "delete" ? "delete, and cancel" : "cancel"} ${name} in Google Calendar? ${
+    guests === 0
+      ? "Nobody is invited to it."
+      : `Google tells the ${guests === 1 ? "1 guest" : `${guests} guests`} invited.`
+  }`;
+}
+
 // Who is invited when a planned meeting is put in the calendar: everyone
 // in it who has a Google account linked. The others in it are `unlinked`.
 export function planInvited(

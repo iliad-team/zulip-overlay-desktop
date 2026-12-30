@@ -27,6 +27,8 @@ import {
   askedDay,
   clockIn,
   daysBetween,
+  eventCancelAsk,
+  eventLinked,
   eventWhen,
   planInvited,
   localZone,
@@ -3715,16 +3717,41 @@ function planCalendar(view: View, plan: SriPlan): Html {
               >
                 ${view.planBusy ? "Asking Google…" : "Update the invitation"}
               </button>
+              ${
+                // An event that was only linked to is never deleted from
+                // here: it is let go of. One the app made is cancelled only
+                // once what goes, and whom Google tells, was said.
+                eventLinked(event)
+                  ? none
+                  : html`<button
+                      class="sri-button sri-danger"
+                      data-act="plan-event-cancel"
+                      data-id="${plan.id}"
+                      data-confirm="${eventCancelAsk(view.library, [plan], "cancel")}"
+                      ${view.planBusy ? html`disabled` : none}
+                    >
+                      ${event.master === "" ? "Cancel the event" : "Cancel this meeting's event"}
+                    </button>`
+              }
               <button
-                class="sri-button sri-danger"
-                data-act="plan-event-cancel"
+                class="sri-link"
+                data-act="plan-event-unlink"
                 data-id="${plan.id}"
-                data-confirm="Really cancel?"
+                title="The meeting stays here with no event, and the event stays in Google Calendar as it is: nothing is deleted and nobody is told"
                 ${view.planBusy ? html`disabled` : none}
               >
-                ${event.master === "" ? "Cancel the event" : "Cancel this meeting's event"}
+                Unlink it
               </button>
             </div>
+            ${
+              eventLinked(event)
+                ? html`<p class="sri-row-meta sri-plan-linked-event">
+                    This event was in your Google Calendar before it was linked
+                    here, so it is not cancelled or deleted from here: do that
+                    in Google Calendar. Deleting this meeting only unlinks it.
+                  </p>`
+                : none
+            }
             ${
               event.master === ""
                 ? none
@@ -3740,14 +3767,33 @@ function planCalendar(view: View, plan: SriPlan): Html {
                       >
                         Update the whole series
                       </button>
+                      ${
+                        eventLinked(event)
+                          ? none
+                          : html`<button
+                              class="sri-button sri-danger"
+                              data-act="plan-event-cancel-series"
+                              data-id="${plan.id}"
+                              data-confirm="${eventCancelAsk(
+                                view.library,
+                                view.library.plans.filter(
+                                  (one) => one.event?.master === event.master,
+                                ),
+                                "cancel",
+                              )}"
+                              ${view.planBusy ? html`disabled` : none}
+                            >
+                              Cancel the whole series' event
+                            </button>`
+                      }
                       <button
-                        class="sri-button sri-danger"
-                        data-act="plan-event-cancel-series"
+                        class="sri-link"
+                        data-act="plan-event-unlink-series"
                         data-id="${plan.id}"
-                        data-confirm="Really cancel all?"
+                        title="The meetings stay here with no event, and the repeating event stays in Google Calendar as it is: nothing is deleted and nobody is told"
                         ${view.planBusy ? html`disabled` : none}
                       >
-                        Cancel the whole series' event
+                        Unlink the whole series
                       </button>
                     </div>`
             }`
@@ -4125,7 +4171,16 @@ function planPanel(view: View): Html {
                 class="sri-button sri-danger"
                 data-act="delete-plan"
                 data-id="${plan.id}"
-                data-confirm="Really delete?"
+                data-confirm="${
+                  // Deleting a meeting deletes the event the app made for
+                  // it, which is said first; an event that was only linked
+                  // to stays in the calendar.
+                  plan.event === null
+                    ? "Really delete?"
+                    : eventLinked(plan.event)
+                      ? "Really delete? Its calendar event stays as it is."
+                      : eventCancelAsk(view.library, [plan], "delete")
+                }"
               >
                 Delete
               </button>`

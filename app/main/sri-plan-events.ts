@@ -5,6 +5,7 @@
 import {
   type SriLibrary,
   type SriPlan,
+  eventLinked,
   planAgenda,
   planInvited,
   planMarkdown,
@@ -322,8 +323,62 @@ export async function sendSeriesEvent(
   return library;
 }
 
+// Lets go of the whole repeating event a meeting is an occurrence of:
+// every meeting that was linked to it has no event any more. Nothing is
+// asked of Google, so the event stays in the calendar as it is and nobody
+// is told.
+export function unlinkSeriesEvent(store: SriStore, id: string): SriLibrary {
+  let library = store.read();
+  const plan = library.plans.find((one) => one.id === id);
+  const master = plan?.event?.master ?? "";
+  if (!plan || master === "") {
+    return unlinkPlanEvent(store, id);
+  }
+
+  mayLetGo(library, plan);
+  for (const one of library.plans) {
+    if (one.event?.master === master) {
+      library = store.setPlanEvent(one.id, null);
+    }
+  }
+
+  return library;
+}
+
+// Lets go of a planned meeting's event without touching Google Calendar:
+// the meeting stays planned with no event, and the event stays in the
+// calendar as it is, with everyone who is invited to it.
+export function unlinkPlanEvent(store: SriStore, id: string): SriLibrary {
+  const library = store.read();
+  const plan = library.plans.find((one) => one.id === id);
+  if (!plan) {
+    throw new MeetingError("Meeting not found.");
+  }
+
+  mayLetGo(library, plan);
+  return store.setPlanEvent(id, null);
+}
+
+// An event that someone else put in the calendar from the app is theirs to
+// let go of, as it is theirs to cancel; one that was only linked to is
+// anyone's to let go of.
+function mayLetGo(library: SriLibrary, plan: SriPlan): void {
+  if (
+    plan.event !== null &&
+    !eventLinked(plan.event) &&
+    plan.event.by !== null &&
+    plan.event.by !== library.me
+  ) {
+    throw new MeetingError(
+      "This event is in the calendar of whoever put it there. Only they can unlink or cancel it.",
+    );
+  }
+}
+
 // Cancels the whole repeating event a meeting is an occurrence of; the
-// meetings themselves stay planned.
+// meetings themselves stay planned. An event the app did not make (one
+// that was linked to, the person's own or someone else's) is never
+// deleted from the calendar: it is only let go of.
 export async function cancelSeriesEvent(
   store: SriStore,
   google: Google,
@@ -336,9 +391,13 @@ export async function cancelSeriesEvent(
     return cancelPlanEvent(store, google, id);
   }
 
-  if (plan.event?.foreign) {
-    // Only linked to, and someone else's: let go of, nothing is cancelled
-    // in their calendar.
+  // Linked to, whoever's it is: let go of, nothing is deleted. That one
+  // meeting of it says so is enough, so that no doubt deletes a series.
+  if (
+    library.plans.some(
+      (one) => one.event?.master === master && eventLinked(one.event),
+    )
+  ) {
     for (const one of library.plans) {
       if (one.event?.master === master) {
         library = store.setPlanEvent(one.id, null);
@@ -364,7 +423,8 @@ export async function cancelSeriesEvent(
   return library;
 }
 
-// Cancels a planned meeting's event; the meeting itself stays planned.
+// Cancels a planned meeting's event; the meeting itself stays planned. An
+// event the app did not make is never deleted: it is only let go of.
 export async function cancelPlanEvent(
   store: SriStore,
   google: Google,
@@ -377,9 +437,10 @@ export async function cancelPlanEvent(
 
   if (plan.event !== null) {
     const {me} = store.read();
-    // One that was only linked to, and is someone else's, is let go of:
-    // nothing is cancelled in their calendar.
-    if (plan.event.foreign) {
+    // One that was only linked to is let go of, the person's own as much
+    // as someone else's: nothing is deleted from any calendar, and nobody
+    // is told.
+    if (eventLinked(plan.event)) {
       return store.setPlanEvent(id, null);
     }
 

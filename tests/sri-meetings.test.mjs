@@ -35,6 +35,8 @@ import {
   cancelSeriesEvent,
   sendPlanEvent,
   sendSeriesEvent,
+  unlinkPlanEvent,
+  unlinkSeriesEvent,
 } from "../app/main/sri-plan-events.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 
@@ -2345,10 +2347,30 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
     cancelPlanEvent(store, google, plan.id),
     /Only they can cancel it/v,
   );
+  // Nor do they let go of it: it is not theirs, and was not linked to.
+  t.assert.throws(
+    () => unlinkPlanEvent(store, plan.id),
+    /Only they can unlink or cancel it/v,
+  );
+  t.assert.strictEqual(now().event.id, "event1");
   t.assert.strictEqual(cloud.calendar.length, asked);
   store.change((draft) => {
     draft.me = ada.id;
   });
+
+  // Whoever put it there can let go of it: the meeting has no event any
+  // more, Google is asked nothing, and the event stays in the calendar
+  // with those invited to it. (Put back as it was, for what follows.)
+  const itsEvent = now().event;
+  t.assert.strictEqual(
+    unlinkPlanEvent(store, plan.id).plans.find((one) => one.id === plan.id)
+      .event,
+    null,
+  );
+  t.assert.strictEqual(cloud.calendar.length, asked);
+  t.assert.notStrictEqual(cloud.events.event1, undefined);
+  store.setPlanEvent(plan.id, itsEvent);
+  t.assert.deepStrictEqual(now().event, itsEvent);
 
   // While it is in the calendar, neither it nor its project is deleted,
   // which would leave the event behind.
@@ -3433,7 +3455,7 @@ function libraryForLinking(name) {
   return {store, project, ada, noor, zone, occurrence, link, plan};
 }
 
-test("an event that was linked to is brought up to date and cancelled if it is the person's own; someone else's is never sent to, and only let go of", async (t) => {
+test("an event that was linked to is brought up to date if it is the person's own, and someone else's is never sent to; neither is ever deleted from the calendar, only let go of", async (t) => {
   const {store, ada, noor, zone, occurrence, link, plan} =
     libraryForLinking("library-of-linked");
   // The person's own Google account is known by their being signed in.
@@ -3591,16 +3613,159 @@ test("an event that was linked to is brought up to date and cancelled if it is t
   store.act({type: "delete-plan", id: theirs});
   store.act({type: "delete-plan", id: strangers});
 
-  // The person's own event is cancelled in the calendar like one the app
-  // made, and those invited are told.
+  // The person's own event was in the calendar before the app knew of
+  // it (a series a research manager sent to their group, say): cancelled
+  // from here, it is let go of like someone else's. Nothing is deleted,
+  // though the person organises it and Google would do it, and nobody is
+  // told. It was brought up to date from here meanwhile, and is still the
+  // event that was linked to.
   from = cloud.calendar.length;
-  await cancelPlanEvent(store, google, own);
   t.assert.deepStrictEqual(
-    cloud.calendar.slice(from).map((one) => one.slice(0, 3)),
-    [["DELETE", "own1", {sendUpdates: "all"}]],
+    [plan(own).event.organiser, plan(own).event.foreign],
+    ["ada@iliad.test", false],
   );
-  t.assert.strictEqual(cloud.events.own1, undefined);
+  await cancelPlanEvent(store, google, own);
+  t.assert.deepStrictEqual(askedSince(), []);
+  t.assert.notStrictEqual(cloud.events.own1, undefined);
   t.assert.strictEqual(plan(own).event, null);
+
+  // Unlinking says the same outright, and asks nothing of Google either.
+  const [ownAgain] = link(
+    "Widths, again",
+    {mine: true, organiser: "ada@iliad.test", people: everyone},
+    occurrence("own1", "2027-01-12"),
+  );
+  t.assert.strictEqual(
+    unlinkPlanEvent(store, ownAgain).plans.find((one) => one.id === ownAgain)
+      .event,
+    null,
+  );
+  t.assert.deepStrictEqual(askedSince(), []);
+  t.assert.notStrictEqual(cloud.events.own1, undefined);
+
+  // An event whose organiser the calendar did not say, and which is the
+  // person's own, still counts as linked to: it is not taken for one the
+  // app made, which the app may delete.
+  const [unsaid] = link(
+    "Widths, organiser not said",
+    {mine: true, organiser: "", people: everyone},
+    occurrence("own1", "2027-01-12"),
+  );
+  t.assert.deepStrictEqual(
+    [plan(unsaid).event.organiser, plan(unsaid).event.foreign],
+    ["unknown", false],
+  );
+  await cancelPlanEvent(store, google, unsaid);
+  t.assert.deepStrictEqual(askedSince(), []);
+  t.assert.notStrictEqual(cloud.events.own1, undefined);
+  t.assert.strictEqual(plan(unsaid).event, null);
+});
+
+test("a series linked to the person's own repeating event is let go of, one meeting or all: the repeating event is never deleted", async (t) => {
+  const {store, zone, occurrence, link, plan} = libraryForLinking(
+    "library-of-an-own-linked-series",
+  );
+  store.linkOwnGoogle(await google.account());
+  // A repeating event Ada organises, made in Google Calendar, with guests.
+  cloud.events.rec7 = {
+    summary: "Group sync",
+    attendees: [{email: "ada@iliad.test"}, {email: "noor@iliad.ac"}],
+    organizer: {email: "ada@iliad.test"},
+  };
+  const days = ["2027-01-05", "2027-01-12", "2027-01-19"];
+  for (const at of days.keys()) {
+    cloud.occurrences[`rec7_${at}`] = {
+      attendees: [{email: "ada@iliad.test"}, {email: "noor@iliad.ac"}],
+    };
+  }
+
+  t.after(() => {
+    delete cloud.events.rec7;
+    for (const at of days.keys()) {
+      delete cloud.occurrences[`rec7_${at}`];
+    }
+  });
+  const linkAll = () =>
+    link(
+      "Group sync",
+      {
+        mine: true,
+        organiser: "ada@iliad.test",
+        master: "rec7",
+        people: ["ada@iliad.test", "noor@iliad.ac"],
+      },
+      ...days.map((day, at) => occurrence(`rec7_${at}`, day)),
+    );
+  const there = () => [
+    cloud.events.rec7 !== undefined,
+    Object.keys(cloud.occurrences).filter((one) => one.startsWith("rec7_")),
+  ];
+  const whole = [true, ["rec7_0", "rec7_1", "rec7_2"]];
+  let ids = linkAll();
+  t.assert.deepStrictEqual(
+    ids.map((id) => [plan(id).event.master, plan(id).event.foreign]),
+    [
+      ["rec7", false],
+      ["rec7", false],
+      ["rec7", false],
+    ],
+  );
+  const from = cloud.calendar.length;
+  const deleted = () =>
+    cloud.calendar.slice(from).filter(([how]) => how === "DELETE");
+
+  // One meeting's event cancelled: that meeting has no event any more,
+  // and its occurrence is still in the calendar.
+  await cancelPlanEvent(store, google, ids[0]);
+  t.assert.deepStrictEqual(
+    ids.map((id) => plan(id).event?.id ?? null),
+    [null, "rec7_1", "rec7_2"],
+  );
+  // The whole series' event cancelled, as when all its meetings are
+  // deleted at once: every meeting is let go of, and the repeating event
+  // with all its occurrences is as it was.
+  await cancelSeriesEvent(store, google, ids[1]);
+  t.assert.deepStrictEqual(
+    ids.map((id) => plan(id).event),
+    [null, null, null],
+  );
+  t.assert.deepStrictEqual(deleted(), []);
+  t.assert.deepStrictEqual(there(), whole);
+  for (const id of ids) {
+    store.act({type: "delete-plan", id});
+  }
+
+  // Brought up to date from here in between, it is still not the app's
+  // to delete.
+  ids = linkAll();
+  await sendPlanEvent(store, google, ids[1], zone);
+  t.assert.deepStrictEqual(
+    [plan(ids[1]).event.organiser, plan(ids[1]).event.master],
+    ["ada@iliad.test", "rec7"],
+  );
+  await cancelSeriesEvent(store, google, ids[1]);
+  t.assert.deepStrictEqual(deleted(), []);
+  t.assert.deepStrictEqual(there(), whole);
+
+  // Unlinked as a series: the same, and Google is asked nothing at all.
+  for (const id of ids) {
+    store.act({type: "delete-plan", id});
+  }
+
+  ids = linkAll();
+  const askedBefore = cloud.calendar.length;
+  const after = unlinkSeriesEvent(store, ids[2]);
+  t.assert.deepStrictEqual(after, store.read());
+  t.assert.deepStrictEqual(
+    ids.map((id) => [plan(id).event, plan(id).series !== null]),
+    [
+      [null, true],
+      [null, true],
+      [null, true],
+    ],
+  );
+  t.assert.deepStrictEqual(cloud.calendar.slice(askedBefore), []);
+  t.assert.deepStrictEqual(there(), whole);
 });
 
 test("bringing a linked event of the person's own up to date uninvites nobody who was invited to it in the calendar", async (t) => {

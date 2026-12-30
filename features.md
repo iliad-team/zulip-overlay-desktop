@@ -956,11 +956,19 @@ meets. None of them has a switch.
   and on a project's page for that project), and one that repeats a
   series, one meeting for each time it is held in the coming ten weeks:
   nobody is invited again. "New meeting" can be connected to such an
-  event while it is planned: the dialog then says what it is connected
-  to and fills in its name, and the meeting takes the event's day, time,
-  length and people. A meeting that is planned already is linked to one
-  from its page, and keeps everything else it has. Such an event that is
-  someone else's stays theirs to change, and is only unlinked from here.
+  event while it is planned: the dialog lists the events and connects
+  none until one is chosen, then says what it is connected to and fills
+  in its name, and the meeting takes the event's day, time, length and
+  people. A meeting that is planned already is linked to one from its
+  page, and keeps everything else it has. In each of these dialogs no
+  event is chosen until the person chooses one. Such an event that is
+  someone else's stays theirs to change. An event that was linked to,
+  the person's own as much as someone else's, is never deleted from
+  Google Calendar by the app: "Unlink it" lets go of it and asks Google
+  nothing, and cancelling it or deleting its meeting does the same. Only
+  an event the app made is cancelled from here, and the button says
+  first which event goes and how many guests Google tells; such an event
+  can be unlinked too, which leaves it in the calendar.
 - **Where:** Desktop app, SRI side: a page of its own for each meeting, and
   lists on the Meetings page, a project's page and a topic's page.
 - **Switch:** None. A meeting is posted, and put in the calendar, only
@@ -1043,7 +1051,8 @@ meets. None of them has a switch.
   `planMarkdown`, `planName`, `planAgenda`, `planTopic`, `planLead`,
   `planSteps`, `planTemplate`, `seriesOf`, `seriesScope`); `app/main/sri-store.ts`
   (`plan-meeting`, `save-plan`, `plan-repeat`, `plan-sprint`); `app/main/sri-plan-events.ts`
-  (`sendPlanEvent`, `sendSeriesEvent`, `cancelSeriesEvent`);
+  (`sendPlanEvent`, `sendSeriesEvent`, `cancelSeriesEvent`,
+  `unlinkPlanEvent`, `unlinkSeriesEvent`);
   `app/main/sri-meetings-google.ts` (`saveEvent`, `instances`,
   `cancelEvent`);
   `app/renderer/js/pages/sri-zulip.ts` (`zulipPost`, `zulipUpload`);

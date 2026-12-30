@@ -27,6 +27,8 @@ import {
   cancelSeriesEvent,
   sendPlanEvent,
   sendSeriesEvent,
+  unlinkPlanEvent,
+  unlinkSeriesEvent,
 } from "../app/main/sri-plan-events.ts";
 import {SriAccounts} from "../app/main/sri-accounts.ts";
 import {SriShare} from "../app/main/sri-share.ts";
@@ -760,6 +762,14 @@ Object.defineProperties(globalThis, {
 
             case "cancel-series": {
               return cancelSeriesEvent(store, calendar, argument);
+            }
+
+            case "unlink": {
+              return unlinkPlanEvent(store, argument);
+            }
+
+            case "unlink-series": {
+              return unlinkSeriesEvent(store, argument);
             }
 
             default: {
@@ -11953,12 +11963,15 @@ test("a series is put in Google Calendar as one event that repeats, and its meet
   t.assert.deepStrictEqual(offered(), [
     ["plan-event", "Update the invitation", sprintIds[1]],
     ["plan-event-cancel", "Cancel this meeting's event", sprintIds[1]],
+    // Letting go of it asks nothing of Google and leaves the event there.
+    ["plan-event-unlink", "Unlink it", sprintIds[1]],
     ["plan-event-series", "Update the whole series", sprintIds[1]],
     [
       "plan-event-cancel-series",
       "Cancel the whole series' event",
       sprintIds[1],
     ],
+    ["plan-event-unlink-series", "Unlink the whole series", sprintIds[1]],
   ]);
   t.assert.deepStrictEqual(
     $$(".sri-plan-calendar [data-act='open-thread']").map(
@@ -11999,9 +12012,11 @@ test("a series is put in Google Calendar as one event that repeats, and its meet
   // This meeting's event alone is cancelled, on a second click: the
   // others stay in the calendar.
   await click(button("plan-event-cancel"));
-  t.assert.strictEqual(
+  // What is asked first names the event as the calendar shows it, and
+  // says how many guests Google will tell.
+  t.assert.match(
     button("plan-event-cancel").textContent.trim(),
-    "Really cancel?",
+    /^Really cancel “Sprint study: Sprint, checkpoint 2 of 4 · led by Noor Haddad” in Google Calendar\? Google tells the 2 guests invited\.$/v,
   );
   t.assert.strictEqual(sprintPlan(1).event.id, "series1_2");
   await click(button("plan-event-cancel"));
@@ -12032,9 +12047,9 @@ test("a series is put in Google Calendar as one event that repeats, and its meet
   // that is in it, on a second click; every meeting stays planned.
   await openSprint(2);
   await click(button("plan-event-cancel-series"));
-  t.assert.strictEqual(
+  t.assert.match(
     button("plan-event-cancel-series").textContent.trim(),
-    "Really cancel all?",
+    /^Really cancel “Sprint study: [^”]*” and 2 more of its series in Google Calendar\? Google tells the 2 guests invited\.$/v,
   );
   t.assert.strictEqual(calendarAsked.length, from);
   await click(button("plan-event-cancel-series"));
@@ -13882,11 +13897,15 @@ const linkedTo = (eventId) =>
   store.read().plans.find((one) => one.event?.id === eventId);
 // What "From Google Calendar…" on the Meetings page offers, once it is open:
 // each event with what it says of it.
+// The events a dialog offers: after the choice that is none of them, which
+// is what stands there until the person chooses (see the test of that).
 const offered = () =>
-  choicesOf($('dialog select[name="event"]')).map(([value, words]) => [
-    value,
-    words.replaceAll(/\s+/gv, " "),
-  ]);
+  choicesOf($('dialog select[name="event"]'))
+    .filter(([value, words]) => !(value === "" && words === chooseEvent))
+    .map(([value, words]) => [value, words.replaceAll(/\s+/gv, " ")]);
+const chooseEvent = "Choose the event…";
+const notConnectedYet =
+  "Not connected yet: choose the event above. Nothing is connected until you choose one.";
 const fromCalendar = async () => {
   await click('.sri-nav-item[data-go="meetings"]');
   await click('.sri-planned .sri-head-links [data-act="link-event"]');
@@ -14073,8 +14092,23 @@ test("an event that is in Google Calendar already is made a meeting of, and one 
   // checkpoint and a round-off, every two weeks, each at its own time in
   // this computer's time zone, with the people invited whom the app knows.
   // They are Noor's meetings, whose event it is, and each is linked to its
-  // own occurrence of that event, which is hers alone to change.
+  // own occurrence of that event, which is hers alone to change. She is
+  // the only one offered, and still not chosen until the person does: a
+  // press of Link with none chosen makes nothing.
+  t.assert.deepStrictEqual(
+    [
+      $('dialog select[name="event"]').value,
+      choicesOf($('dialog select[name="event"]'))[0],
+    ],
+    ["", ["", chooseEvent]],
+  );
   $('dialog select[name="projectId"]').value = memoProject().id;
+  await submit("dialog form");
+  t.assert.deepStrictEqual(
+    [text("dialog .sri-dialog-error"), library().plans.length],
+    ["Choose the event.", plans + 1],
+  );
+  $('dialog select[name="event"]').value = "rec1";
   await submit("dialog form");
   t.assert.strictEqual($("dialog"), null);
   t.assert.strictEqual(
@@ -14348,6 +14382,186 @@ test("letting go of someone else's event does not say that an event was cancelle
   t.assert.doesNotMatch(text(".sri-status"), /cancelled|Google tells/v);
 });
 
+test("an event of the person's own that was linked to is never deleted from the calendar: not by cancelling, and not by deleting its meeting; one the app made is, once what goes was said", async (t) => {
+  // An event that Ada organises, made in Google Calendar itself, with two
+  // guests: as a research manager's series is that was sent before the
+  // app was there.
+  const guests = ["ada@iliad.ac", "noor@iliad.ac", "guest@example.org"];
+  const link = () =>
+    store
+      .act({
+        type: "plan-link",
+        projectId: memoProject().id,
+        title: "Group seminar",
+        mine: true,
+        organiser: "ada@iliad.ac",
+        people: guests,
+        occurrences: [
+          {
+            id: "mine1",
+            ...hoursFromNow(96),
+            minutes: 60,
+            url: "https://calendar.google.com/event?eid=mine1",
+            meet: "",
+          },
+        ],
+      })
+      .plans.at(-1).id;
+  const plan = (id) => store.read().plans.find((one) => one.id === id);
+  const button = (act) => $(`.sri-plan-calendar [data-act="${act}"]`);
+  const remove = () => $('.sri-head-actions [data-act="delete-plan"]');
+  let id = link();
+  t.after(async () => {
+    for (const one of store.read().plans) {
+      if (one.title === "Group seminar") {
+        store.setPlanEvent(one.id, null);
+        store.act({type: "delete-plan", id: one.id});
+      }
+    }
+
+    await lookAgain();
+  });
+  await lookAgain();
+  await openPlan(id);
+  t.assert.deepStrictEqual(
+    [plan(id).event.foreign, plan(id).event.organiser],
+    [false, "ada@iliad.ac"],
+  );
+  const asked = calendarAsked.length;
+
+  // Its page offers no cancelling of it, only to let go of it; and to
+  // delete the meeting, which says first that the event stays.
+  t.assert.strictEqual(button("plan-event-cancel"), null);
+  t.assert.strictEqual(squashed(button("plan-event-unlink")), "Unlink it");
+  await click(remove());
+  t.assert.strictEqual(
+    remove().textContent.trim(),
+    "Really delete? Its calendar event stays as it is.",
+  );
+  remove().dispatchEvent(new dom.window.Event("blur"));
+
+  // Let go of: Google is asked nothing, the meeting stays, and the page
+  // says that the event stays and nobody is told.
+  await click(button("plan-event-unlink"));
+  await flush();
+  t.assert.deepStrictEqual(
+    [plan(id).event, plan(id).title, calendarAsked.slice(asked)],
+    [null, "Group seminar", []],
+  );
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Unlinked. The event stays in the calendar as it is, and nobody is told.",
+  );
+  store.act({type: "delete-plan", id});
+
+  // The meeting deleted while it is linked: it goes, and Google is asked
+  // nothing, so the event and its guests are as they were.
+  id = link();
+  await lookAgain();
+  await openPlan(id);
+  await click(remove());
+  await click(remove());
+  await flush();
+  t.assert.deepStrictEqual(
+    [plan(id), calendarAsked.slice(asked)],
+    [undefined, []],
+  );
+  t.assert.match(text(".sri-status"), /Meeting deleted\./v);
+
+  // What the main process is asked decides it, whatever a page offers:
+  // "cancel" of a linked event deletes nothing either.
+  id = link();
+  await cancelPlanEvent(store, calendar, id);
+  t.assert.deepStrictEqual(
+    [plan(id).event, calendarAsked.slice(asked)],
+    [null, []],
+  );
+
+  // Put in the calendar from here, the event is one the app made: that
+  // one is cancelled with its meeting, and the button says so first, by
+  // the event's name and the number of its guests.
+  await lookAgain();
+  await openPlan(id);
+  await click(button("plan-event"));
+  await flush();
+  t.assert.deepStrictEqual(
+    [plan(id).event.id, plan(id).event.organiser],
+    ["event1", ""],
+  );
+  const invited = plan(id).event.invited.length;
+  t.assert.ok(invited > 0);
+  await click(remove());
+  t.assert.strictEqual(
+    remove().textContent.trim(),
+    `Really delete, and cancel “${planName(store.read(), plan(id))}” in Google Calendar? Google tells the ${
+      invited === 1 ? "1 guest" : `${invited} guests`
+    } invited.`,
+  );
+  // Until the second press nothing is asked of Google.
+  t.assert.deepStrictEqual(
+    calendarAsked.slice(asked).map(([what]) => what),
+    ["save"],
+  );
+  await click(remove());
+  await flush();
+  t.assert.deepStrictEqual(calendarAsked.at(-1), ["cancel", "event1"]);
+  t.assert.strictEqual(plan(id), undefined);
+});
+
+test("a project that is not deleted, because a meeting of it is in Google Calendar, is not taken off Iliad's server either", async (t) => {
+  const service = overlay;
+  const before = serviceSays;
+  serviceSays = asAda;
+  const project = memoProject();
+  const id = store
+    .act({
+      type: "plan-link",
+      projectId: project.id,
+      title: "Kept by its event",
+      mine: true,
+      organiser: "ada@iliad.ac",
+      occurrences: [{id: "kept1", ...hoursFromNow(120), minutes: 30}],
+    })
+    .plans.at(-1).id;
+  t.after(async () => {
+    serviceSays = before;
+    store.setPlanEvent(id, null);
+    store.act({type: "delete-plan", id});
+    await lookAgain();
+  });
+  await lookAgain();
+  await click('.sri-nav-item[data-go="projects"]');
+  await click(`[data-act="show-project"][data-id="${project.id}"]`);
+  await flush();
+  // The project is on the server, which is what there is to lose.
+  t.assert.strictEqual(memoProject().shared, true);
+  const members = [...service.projects.get(project.id).members];
+  const from = service.asked.length;
+  await click('[data-act="delete-project"]');
+  await click('[data-act="delete-project"]');
+  await flush();
+  await flush();
+  // Refused, and said so; nobody was taken out of it on the server, which
+  // was asked to change nothing; the project is as it was here.
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Not deleted, and nothing was changed: a meeting of this project is in Google Calendar. Unlink or cancel its event first.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
+  t.assert.deepStrictEqual(
+    service.asked.slice(from).filter(([, method]) => method !== "GET"),
+    [],
+  );
+  t.assert.deepStrictEqual(
+    [...service.projects.get(project.id).members],
+    members,
+  );
+  t.assert.deepStrictEqual(
+    [memoProject().shared, memoProject().left, memoProject().title],
+    [true, false, project.title],
+  );
+});
+
 test("an event of the person's own that was linked to does not say that who is invited has changed, when nobody was put in the meeting or taken out of it", async (t) => {
   // Ada's own event, to which someone the app does not know is invited as
   // well: linked to a moment ago, and nothing was changed since.
@@ -14613,6 +14827,8 @@ test("a project's page leads to the events in Google Calendar as well, and the m
   await click(link());
   await flush();
   t.assert.strictEqual($('dialog select[name="projectId"]').value, project.id);
+  t.assert.strictEqual($('dialog select[name="event"]').value, "");
+  $('dialog select[name="event"]').value = "proj1";
   await submit("dialog form");
   t.assert.strictEqual($("dialog"), null);
   t.assert.strictEqual(
@@ -14720,9 +14936,10 @@ test("a new meeting is connected to an event that is in Google Calendar already:
 
   // With events there, the button makes way for the choice of them: not
   // connected, or one of the events that no meeting is linked to yet, an
-  // event that repeats once, with how often it is held. The first event is
-  // chosen, the note says what the meeting takes from it, and the Name box
-  // is filled with its name.
+  // event that repeats once, with how often it is held. None of them is
+  // connected by the press of the button: the choice stands at "not
+  // connected", the note says to choose, and the Name box stays empty.
+  // (The first event the calendar lists may be anyone's seminar.)
   calendarUpcoming.push(
     events.own,
     ...events.theirs,
@@ -14734,9 +14951,9 @@ test("a new meeting is connected to an event that is in Google Calendar already:
   t.assert.deepStrictEqual(connectedTo(), [
     true,
     false,
-    "con1",
-    notes.own,
-    "Probe hour",
+    "",
+    notConnectedYet,
+    "",
   ]);
   t.assert.deepStrictEqual(offered(), [
     ["", "Not connected to an event"],
@@ -14760,6 +14977,16 @@ test("a new meeting is connected to an event that is in Google Calendar already:
   // is someone else's, one with no Meet link, one to which one person or
   // nobody is invited.
   const choose = async (value) => change('dialog select[name="event"]', value);
+  // Chosen, the note says what the meeting takes from it, and the Name box
+  // is filled with its name.
+  await choose("con1");
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
+    "con1",
+    notes.own,
+    "Probe hour",
+  ]);
   await choose("conrec");
   t.assert.deepStrictEqual(connectedTo(), [
     true,
@@ -14866,6 +15093,14 @@ test("a new meeting is connected to an event that is in Google Calendar already:
   t.assert.deepStrictEqual(connectedTo(), [
     true,
     false,
+    "",
+    notConnectedYet,
+    "Typed first",
+  ]);
+  await change('dialog select[name="event"]', "con1");
+  t.assert.deepStrictEqual(connectedTo(), [
+    true,
+    false,
     "con1",
     notes.own,
     "Typed first",
@@ -14883,6 +15118,7 @@ test("a new meeting is connected to an event that is in Google Calendar already:
   // no name is.
   await newMeeting();
   await click("dialog [data-connect]");
+  await change('dialog select[name="event"]', "con1");
   t.assert.strictEqual($('dialog [name="title"]').value, "Probe hour");
   await change('dialog select[name="event"]', "");
   $('dialog [name="projectId"]').value = memoProject().id;
@@ -14951,7 +15187,8 @@ test("a new meeting that is connected to an event is made of it when it is plann
   // those invited to it, and linked to it. Its page is shown, and the
   // page says that nobody was invited again.
   await connected();
-  t.assert.strictEqual($('dialog select[name="event"]').value, "new1");
+  t.assert.strictEqual($('dialog select[name="event"]').value, "");
+  await choose("new1");
   fill('dialog [name="title"]', "Probe check");
   $('dialog [name="planType"]').value = "checkpoint";
   $('dialog [name="projectId"]').value = memoProject().id;
@@ -15009,7 +15246,7 @@ test("a new meeting that is connected to an event is made of it when it is plann
     offered().map(([value]) => value),
     ["", "newrec", "new2", "new3"],
   );
-  t.assert.strictEqual($('dialog select[name="event"]').value, "newrec");
+  t.assert.strictEqual($('dialog select[name="event"]').value, "");
   await choose("new3");
   t.assert.strictEqual($('dialog [name="title"]').value, "Writing time");
   $('dialog [name="planType"]').value = "kickoff";
@@ -15107,7 +15344,8 @@ test("a new meeting that is connected to an event is made of it when it is plann
     offered().map(([value]) => value),
     ["", "newrec"],
   );
-  t.assert.strictEqual($('dialog select[name="event"]').value, "newrec");
+  t.assert.strictEqual($('dialog select[name="event"]').value, "");
+  await choose("newrec");
   fill('dialog [name="title"]', "Sprint sync");
   $('dialog [name="planType"]').value = "roundoff";
   await change('dialog [name="projectId"]', "");
@@ -15306,7 +15544,8 @@ test("a meeting that is planned is linked from its page to an event that is in G
     ["attrec_2", sync(theirs[1])],
     ["attrec_3", sync(theirs[2])],
   ]);
-  t.assert.strictEqual($('dialog select[name="event"]').value, "att1");
+  // None of them is chosen until the person chooses.
+  t.assert.strictEqual($('dialog select[name="event"]').value, "");
   // Given up, nothing is linked.
   await click("dialog [data-cancel]");
   t.assert.deepStrictEqual([$("dialog"), plan(unnamed)], [null, was]);
@@ -15319,6 +15558,14 @@ test("a meeting that is planned is linked from its page to an event that is in G
   await click(attach());
   await flush();
   const began = Date.now();
+  // With none chosen nothing is linked, and the dialog says to choose.
+  await submit("dialog form");
+  await flush();
+  t.assert.deepStrictEqual(
+    [text("dialog .sri-dialog-error"), plan(unnamed)],
+    ["Choose the event.", was],
+  );
+  $('dialog select[name="event"]').value = "att1";
   await submit("dialog form");
   await flush();
   t.assert.strictEqual($("dialog"), null);
@@ -15383,8 +15630,14 @@ test("a meeting that is planned is linked from its page to an event that is in G
   );
   t.assert.deepStrictEqual(acts(), [
     ["Update the invitation", "plan-event", unnamed],
-    ["Cancel the event", "plan-event-cancel", unnamed],
+    // It was in the calendar before it was linked here, so the page does
+    // not offer to cancel it: only to let go of it.
+    ["Unlink it", "plan-event-unlink", unnamed],
   ]);
+  t.assert.strictEqual(
+    squashed($(".sri-plan-linked-event")),
+    "This event was in your Google Calendar before it was linked here, so it is not cancelled or deleted from here: do that in Google Calendar. Deleting this meeting only unlinks it.",
+  );
   t.assert.strictEqual(attach(), null);
   t.assert.deepStrictEqual(calendarAsked.slice(asked), []);
 
@@ -15404,7 +15657,7 @@ test("a meeting that is planned is linked from its page to an event that is in G
     ["attrec_3", sync(theirs[2])],
     ["attrec_1", sync(theirs[0])],
   ]);
-  t.assert.strictEqual($('dialog select[name="event"]').value, "attrec_2");
+  t.assert.strictEqual($('dialog select[name="event"]').value, "");
   // Linked to another of them than the nearest, the third time Noor's
   // event is held: the meeting moves to that day, at its time as this
   // computer says it, and Noor is put in it; Sam and the guest stay, who
@@ -15515,7 +15768,8 @@ test("a new meeting that could not be made of its event leaves no second project
   calendarUpcoming.push(inCalendar("raced1", "Raced", 4, 10, 40));
   await newMeeting();
   await click("dialog [data-connect]");
-  t.assert.strictEqual($('dialog select[name="event"]').value, "raced1");
+  t.assert.strictEqual($('dialog select[name="event"]').value, "");
+  await change('dialog select[name="event"]', "raced1");
   await change('dialog [name="projectId"]', "");
   fill('dialog [name="project"]', "Made once");
   // Meanwhile a meeting is made of that event elsewhere, which this page

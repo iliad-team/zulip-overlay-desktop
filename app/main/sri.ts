@@ -40,6 +40,8 @@ import {
   cancelSeriesEvent,
   sendPlanEvent,
   sendSeriesEvent,
+  unlinkPlanEvent,
+  unlinkSeriesEvent,
 } from "./sri-plan-events.ts";
 import {SriAccounts} from "./sri-accounts.ts";
 import {SriShare} from "./sri-share.ts";
@@ -853,8 +855,25 @@ export function registerSri(window: BrowserWindow): void {
     const planId = z.uuid().parse(id);
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     switch (
-      z.enum(["send", "cancel", "send-series", "cancel-series"]).parse(what)
+      z
+        .enum([
+          "send",
+          "cancel",
+          "send-series",
+          "cancel-series",
+          "unlink",
+          "unlink-series",
+        ])
+        .parse(what)
     ) {
+      case "unlink": {
+        return unlinkPlanEvent(store, planId);
+      }
+
+      case "unlink-series": {
+        return unlinkSeriesEvent(store, planId);
+      }
+
       case "send": {
         return sendPlanEvent(store, google, planId, zone);
       }
