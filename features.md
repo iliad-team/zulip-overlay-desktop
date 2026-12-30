@@ -1377,78 +1377,103 @@ meets. None of them has a switch.
   and in as another was not tried by hand.
 - **Since:** Not released.
 
-### S13 · An agent in a person's shared projects (`sri-cli`)
+### S13 · An agent in a person's Central Command (`sri-cli`)
 
 - **Does:** A person lets an agent (a Claude with a shell, such as a
-  Claude Code session, anywhere) read and change their shared projects
-  for them, with the command-line tool `sri-cli/sri.mjs`: projects with
-  their notes and next steps, questions, answers, planned meetings and
-  who is in a project. The agent signs in by giving the person one
-  sentence, which says what it allows and what the agent calls itself;
-  the person sends it to the overlay's bot in Zulip as a direct message.
-  What the agent changes shows in the app of everyone in the project like
-  any other change, and what they change the agent sees at its next
-  command. By itself the agent reaches shared projects only, cannot delete
-  a project, and cannot put a meeting in Google Calendar or change its
-  event there (the tool says when a changed meeting is in someone's
-  calendar and who has to update the invitation). Where the person
-  switches it on in the app (S14), it also reaches everything else in
-  their SRI (events, the sprint, questions outside projects, artifacts and answers' files, which it fetches and adds, held meetings with what was said) and asks the app to do what only the app can, up to approving and publishing a research meeting's shared notes. It reaches nothing of the person's on
-  the service but that.
+  Claude Code session, anywhere) work in their SRI for them with the
+  command-line tool `sri-cli/sri.mjs`, **with their app closed**: their
+  projects with notes and to-dos, topics and answers, planned meetings
+  with agenda, people, record, memo and charter, sprints laid out as
+  meetings, links, who is in a project and as what. The agent signs in by
+  giving the person one sentence, which says what it allows and what the
+  agent calls itself; the person sends it to the overlay's bot in Zulip as
+  a direct message. What the agent changes shows in the app of everyone in
+  the project like any other change, and what they change the agent sees
+  at its next command.
+  The tool is built from the app's own code and makes every change by
+  running one of the app's actions, the list the app's buttons use: `sri
+actions` prints that list, each action with its fields and what it is
+  for, read out of the code, and `sri act TYPE --field value` runs one. A
+  thing is said by its id or its name. `sri show` prints a project or any
+  one thing as the app keeps it. Reading writes nothing to the service,
+  and a change sends only the documents it changed.
+  By itself the agent reaches the projects the person is in. Where the
+  person switches it on in the app (S14), it also reaches what is in no
+  project (events, the sprint, topics outside projects, artifacts and
+  their files, held meetings with what was said), and asks the app to do
+  what only the app can, which then needs the app open: a meeting into
+  Google Calendar, a post in Zulip, deleting a project, adding or
+  removing an artifact's file, the review of a held meeting. **What the
+  app does by itself after a change made in it is not done for a change
+  an agent makes with the app closed:** the project's Meetings thread,
+  a topic's own thread, the memo reminder, the note that proposals are
+  ready.
   `sri changes` tells the agent what the others changed since it last
-  asked, thing by thing; `sri log` what it changed itself; `sri restore`
-  puts back what it removed. `sri agents` lists the agents signed in as
-  the person and ends a sign-in.
+  asked; `sri log` what it changed itself; `sri restore` puts back what it
+  removed. `sri agents` lists the agents signed in as the person and ends
+  a sign-in.
   For the follow-up of a meeting it lists the person's meetings that wait
-  for it, gives everything a draft needs in one read (agenda, the
-  commitments of the meeting before, memo, charter), and writes proposals
-  onto a meeting as cards for a person to decide in the app (S16); it sets
-  where a next step stands, its day and whose it is, and writes a memo and
-  a charter (S17). `sri-cli/after-a-meeting.md` is what a scheduled agent
-  is told to do with these.
+  for it, gives what the app itself would send a drafter (agenda, the
+  commitments of the meeting before, charter), and writes proposals onto
+  a meeting as cards for a person to decide in the app (S16), in the
+  app's own form of a proposal. `sri-cli/after-a-meeting.md` is what a
+  scheduled agent is told to do with these.
 - **Where:** Not in the app or the extension: a file of this repository
-  that is fetched and run with Node wherever the agent runs.
+  that is fetched and run with Node 20 wherever the agent runs.
   `sri-cli/README.md` is what a person gives their agent; `sri help` is
   the manual.
 - **Switch:** Nothing happens until a person sends the sentence. A
   sign-in ends after 90 days, with `sri logout`, or when the person or
-  any agent of theirs revokes it (`sri agents revoke`). The app has no
-  page for this yet.
+  any agent of theirs revokes it (`sri agents revoke`, or the Agents page
+  of S14).
 - **Data:** Reads and writes, on the overlay service, the same documents
   as S11 for the projects the person is in, and asks it for the names of
-  the organization's people (`/people`). On the agent's machine it keeps
-  its sign-in (the service's address, a token, the person's Zulip number,
-  its own name) and a digest of each project's notes as last read, in
-  `~/.config/sri-cli/session.json`; and beside it, each project's
-  documents as the agent last knew them (for `sri changes`), what it
-  removed (for `sri restore`) and what it changed (for `sri log`). All of
-  it is readable by that account only and holds what the projects hold. The service records which agent made a
-  document's last change (`updated_via`) and when each agent last asked
-  anything. The sentence the person sent stays in their Zulip direct
-  messages with the bot. Nothing is sent anywhere else.
-- **Meets:** S11: it is a second writer of the same documents, so it
-  writes them in the app's forms (`app/common/sri-share.ts`,
-  `app/common/sri.ts`) and checks them before sending, because the app
-  leaves out a document it cannot read; when a form changes in the app it
-  has to change in the tool, and `tests/sri-cli.test.mjs` says whether
-  they agree. Every change is made on the document as the service has it
-  and sent from its version, so the tool and an app at work in the same
-  project write over nothing of each other's; only `sri notes set`
-  replaces a whole text, and it refuses when the notes changed since the
-  agent read them. S10: a meeting the tool plans is not in any calendar
-  until someone presses the button in the app, and one that is there is
-  not removed by the tool. S9: people are named by Zulip number and name,
-  as the app does. S14: without its switches, meetings with a transcript,
-  artifacts and their files, events and the sprint are out of its reach. It needs a version of the overlay service with agents (its
-  `/health` says `"agents": true`); against one without, it says so.
-- **Code:** `sri-cli/sri.mjs`, one file without dependencies;
-  `sri-cli/README.md`. The service's side (the sign-in, the mark, what an
-  agent's token may do) is in the service's own repository.
-- **Checked by:** `tests/sri-cli.test.mjs`, run by the pull-request
-  checks: against the stand-in for the service, reading the result back
-  with the app's own code, and beside a library kept up to date as the
-  window does. Tried by hand against the service's test copy, with the app
-  open on the same project, and by Claudes that knew only the README.
+  the organization's people (`/people`). On the agent's machine it keeps,
+  in `~/.config/sri-cli`, its sign-in (the service's address, a token, the
+  person's Zulip number, its own name) and a library as the app keeps one:
+  everything the agent may see of the person's SRI, with what was last
+  seen of the service, what the agent changed (for `sri log` and `sri
+restore`) and the library as it was when it last asked what changed.
+  All of it is readable by that account only, and `sri logout` removes
+  the library. The service records which agent made a document's last
+  change (`updated_via`) and when each agent last asked anything. The
+  sentence the person sent stays in their Zulip direct messages with the
+  bot. Nothing is sent anywhere else.
+- **Meets:** S11: it runs the app's own round with the service
+  (`shareRound`), so what it and an app at work in the same project
+  change is brought together as between two apps. It is on the agent's
+  side of that: it sends back what it does not know of a document as it
+  found it, so a tool older than the app loses nothing; it does not write
+  whose Google account is whose unless that is said already. S9: who is
+  in a project is asked of the service, as the window does. S10: a
+  meeting the tool plans is not in any calendar until the app puts it
+  there, and one that is there is not changed or removed by the tool.
+  S14: without its switches, what is in no project is out of its reach,
+  and nothing is asked of the app. S16, S17: proposals, memos and
+  charters are the app's actions and forms. Every action of
+  `sriActionSchema` has to say what it does and be shown to be reached
+  by the tool, or the pull-request checks fail. It needs a version of the
+  overlay service with projects and agents (its `/health` says so);
+  against one without, it says so.
+- **Code:** `sri-cli/src/` (`main.ts`, the commands; `catalogue.ts`, the
+  actions read out of the schema; `show.ts`, printing; `service.ts`, the
+  transport), built into `sri-cli/sri.mjs` by `tools/build-sri-cli.mjs`;
+  `app/common/sri-round.ts` (`shareRound`, `putOnService`,
+  `memberOnService`, run by the window too); `app/main/sri-share.ts` (the
+  agent's side: `step`, `seen`, `forget`); `app/common/sri-share.ts`
+  (`spaceBothWays`, `withUnknown`, `applySpaceDocs` for an agent);
+  `app/common/sri.ts` (each action's description). The service's side
+  (the sign-in, the mark, what an agent's token may do) is in the
+  service's own repository.
+- **Checked by:** `tests/sri-cli-actions.test.mjs` (every action
+  described, every action run through the tool against the stand-in for
+  the service with no app there, the built file current) and
+  `tests/sri-cli.test.mjs` (signing in, reading, an agent and a person's
+  own computer changing the same project, what is in no project, requests
+  to the app, the follow-up of a meeting, reading writes nothing, an
+  older tool loses nothing), run by the pull-request checks. Tried by
+  hand against the service's test copy with a real sign-in: a project
+  made, changed and read with no app open.
 - **Since:** Not released. Needs a version of the overlay service that
   lets agents sign in.
 

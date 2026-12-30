@@ -835,8 +835,9 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
   - **Cards from a transcript.** Muse's service does not draft yet, and
     the meeting's owner may run an agent instead (`sri-cli/`,
     `after-a-meeting.md`): it reads the Meet transcript in the owner's
-    Drive and writes the cards with `sri meeting propose`, straight onto
-    the plan's document. The kinds `status` (a to-do's `stepId` and where
+    Drive and writes the cards with `sri meeting propose`, which reads
+    them as `followProposalSchema` and makes them cards with
+    `followCards`, as the app does with Muse's answer. The kinds `status` (a to-do's `stepId` and where
     it would stand), `decision` and `charter` came with that; a card a
     tool wrote that does not parse is left out when the document is taken
     in (`applyDocs`), the rest stand. The owner's app says in the
@@ -919,50 +920,88 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     with `OVERLAY_DEV_AUTH=1` and start two copies of the app with
     `ZULIP_OVERLAY_SERVICE` set to it, each with its own
     `--user-data-dir` and signed in to Zulip as a different account.
-- **An agent in shared projects** (`sri-cli/`, feature S13). `sri.mjs` is
-  a command-line tool for an agent that works for a person without being
-  at their computer; `sri-cli/README.md` is what the person gives the
-  agent, and `node sri-cli/sri.mjs help` is its manual. It is one file
-  with no dependencies, so that it can be fetched and run anywhere with
-  Node 18, and it is not part of the app's build.
-  - **It is a second writer of the shared documents.** It writes the
-    kinds of `sharedDocs` in the forms of `app/common/sri.ts`, with its
-    own copy of the limits (`text`, `dayOf`, `zoneOf` and so on), and
-    checks before it sends, because `applyDocs` leaves out what it cannot
-    read and the agent would never learn of it. A change to a form in the
-    app has to be made there too. `tests/sri-cli.test.mjs` runs the tool,
-    reads the result with `applyDocs` and the library's schema, and
-    checks that `sharedDocs` would send back exactly what the tool wrote
-    (so the app does not rewrite the tool's documents, which would also
-    take the agent's mark off them).
-  - **Changes** (`commit`): a command reads the project, makes its change
-    on the document as it stands, and sends it from that version. If the
-    service refuses because someone was first, the project is read again
-    and the change made again, up to six times. A change to one document
-    may be anything; one that touches several (removing a question takes
-    its answers and its place on meetings) must come out the same when
-    made twice. `sri notes set` alone replaces a whole text, so it
-    compares the notes with a digest of what the agent last read
-    (`seen` in its session file) and refuses when they differ.
+- **An agent in a person's Central Command** (`sri-cli/`, feature S13).
+  `sri.mjs` is a command-line tool for an agent that works for a person
+  without being at their computer and without their app being open;
+  `sri-cli/README.md` is what the person gives the agent, and
+  `node sri-cli/sri.mjs help` is its manual.
+  - **It is the app's own code, not a second writer.** The file is built
+    (`node --run build-sri-cli`, `tools/build-sri-cli.mjs`: vite bundles
+    `sri-cli/src/main.ts` with everything it imports and zod into one
+    file for Node 20) and committed, so that an agent fetches one file.
+    It keeps a library in `SRI_HOME` with `SriStore`, brings it up to
+    date with `shareRound` (`app/common/sri-round.ts`, which the window
+    runs too, each with its own way to ask the service and to step:
+    `SriShare.step`), and makes every change with `store.act`. So the
+    forms, the limits, the merging and what an action does are the
+    app's, and `pnpm exec tsc` checks `sri-cli/src` against them.
+  - **The list of actions is read out of the code.** `catalogue.ts`
+    turns `sriActionSchema` into JSON Schema (`z.toJSONSchema`, for the
+    input), from which come `sri actions`, the reading of
+    `--field value` at the command line, and which fields take an id (those are
+    said by name or by the start of an id; `pick` in `show.ts`). Each
+    action and each field whose meaning is not plain carries a
+    `.describe("...")` in `app/common/sri.ts`: **write one for every new
+    action.** `show.ts` prints any thing of the library field by field,
+    with each id followed by what it is the id of, so a field the app
+    gains shows without a change to the tool.
+  - **The gate** is `tests/sri-cli-actions.test.mjs`: every action has
+    a description; every action is either run through the tool against
+    the stand-in for the service, with no app there, and changes what
+    the service keeps (a list of steps in the test), or is named in
+    `appDoes` (only the person's app can carry it out: the tool leaves a
+    request) or `notForAgents` (with why) in `src/main.ts`; and the
+    committed `sri.mjs` is what the sources give. A new action fails it
+    until it has a description and a step, and any change to code the
+    tool runs fails it until the tool is built again.
+  - **The agent's side of `SriShare`** (`new SriShare(store, "agent")`).
+    A project the person is in is brought together exactly as in the
+    app. Of the library's own place the agent's library takes in what
+    the app wrote (`applySpaceDocs` with `agent`: an artifact is known by
+    what is said about it alone) and sends only the kinds that go both
+    ways (`spaceBothWays`), never an artifact made or removed; meetings
+    that were held and requests are read from what was last seen
+    (`seen`). It keeps nothing of a project or place the person is no
+    longer in (`forget`), and does not say whose Google account is whose
+    unless that is said already. What it sends keeps whatever the
+    document had that its forms do not know (`withUnknown`), so a tool
+    built from an older state of the code than the app that wrote a
+    document loses nothing of it.
+  - **Reading sends nothing.** The app's code, reading a document an
+    older app wrote, writes it back in today's form; the tool holds
+    that back (`sync(send)` in `main.ts` lets through only the documents
+    a change of the agent's made different, `touched`). A change that
+    could not be sent stays owed (`owed.json`) and goes with the next
+    command.
+  - **What is the service's to do**, as in the window: a project made
+    here is put there (`putOnService`), and who is in a project is asked
+    of the service (`memberOnService`), not written into the library.
+  - **What only the app can do.** An action that changes nothing the
+    service keeps is of the person's computer: the tool undoes it in its
+    own library and leaves a request for the app (`askApp`; `act`, or
+    for deleting a project the request of that name, since the app first
+    takes the person out of it on the service). The calendar, a post in
+    Zulip, files and held meetings are requests too (`sri app`).
+  - **Not built: what the window does after an action.** The Meetings
+    thread of a project, a topic's own thread, the memo reminder, the
+    note that proposals are ready and the calendar event are done by the
+    window (`apply`, `remindMemos`, `announceDrafts`, `planEvent` in
+    `sri.ts`), so they do not happen for a change an agent makes with
+    the app closed.
   - **Signing in** is the service's code-by-direct-message, with the
     person sending the code, which for an agent is a sentence of consent
     (the service's `SPEC.md`, "Agents"). The token is kept in
-    `~/.config/sri-cli/session.json` (`SRI_HOME`), mode 600. The tool
-    talks HTTPS through `HTTPS_PROXY` where one is set, since that is how
-    a sandboxed agent reaches anything, and plain HTTP to a
-    `unix:/path/to/socket` address, which the tests and a session on the
-    service's own machine use.
-  - **What the others changed** (`sri changes`). The tool keeps, beside
-    the sign-in, each project's documents as they were when the agent
-    last asked (`known-<project>.json`), and takes the agent's own
-    changes into that as it makes them (`absorb`), so that the
-    difference from the project as it stands is what others did; it is
-    said thing by thing (`describe`). The service keeps no history, only
-    who changed a document last, so where the agent and someone else
-    changed the same document the other's part is "by someone else".
-  - **What it removed** is kept there too (`removed-<id>.json`) until
-    `sri restore` puts it back, and what it changed is written down as it
-    was said (`log.json`, `sri log`).
+    `~/.config/sri-cli/session.json` (`SRI_HOME`), mode 600, and the
+    library beside it is one person's at one service: signed in as
+    another, it starts empty. The tool talks HTTPS through `HTTPS_PROXY`
+    where one is set, and plain HTTP to a `unix:/path/to/socket`
+    address, which a session on the service's own machine uses.
+  - **What the others changed** (`sri changes`) is the difference
+    between the library as it was when the agent last asked
+    (`noted.json`) and now, said thing by thing (`differences`); the
+    agent's own changes are taken into that as it makes them (`merge3`).
+    **What it removed** is kept in `log.json` until `sri restore` puts
+    it back.
   - **Everything else, and the app acting** (feature S14). Where the
     person ticks "Everything in my Central Command, not only my
     projects" on the Agents page
@@ -986,10 +1025,7 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     at least once: if the app stops between doing and answering, it does
     it again. It says in words what is asked (`about`) and which agent
     asks (`by`), since after the app's answer the service names the
-    person as who wrote the document last. The tool keeps what a deleted
-    project held and can make the project again under its id (`sri
-restore`), which the app then receives like any project the person
-    was put in. With "Let them act through this app" unticked every request
+    person as who wrote the document last. With "Let them act through this app" unticked every request
     is refused in words. Unticking the first box leaves the place and the
     projects kept for agents alone (`setAgents`), which deletes them on
     the service.
@@ -1006,12 +1042,6 @@ restore`), which the app then receives like any project the person
     copies it into the library with `importFiles` (so the kinds of file
     are the app's own) and removes the upload; one never asked for is
     removed after a day.
-  - **What it cannot do**, and says so: delete a project by itself (the
-    service refuses an agent that; it asks the app); put a meeting in
-    Google Calendar by itself; anything that needs the app while the app
-    is closed; a file larger than the service takes. An answer's file is on the
-    person's computer and goes when the answer is removed; restoring the
-    answer does not bring the file back.
   - To try it: `OVERLAY_DEV_AUTH=1 ... uv run python overlay_service.py`
     in the service's repository, a token from `POST /dev/login` with
     `{"user_id": N, "agent": "name"}`, and
