@@ -12596,12 +12596,13 @@ async function run(argv, world = {}) {
 				date: plan.date,
 				time: plan.time,
 				scheduled: plan.scheduled?.ids.length ?? 0,
-				scheduledFor: plan.scheduled?.at ?? null
+				scheduledFor: plan.scheduled?.at ?? null,
+				scheduledByPerson: plan.scheduled !== null && plan.scheduled.by === library.people.find((each) => each.id === library.me)?.zulipId
 			}));
 			if (reminders.length > 0) {
 				say("");
 				say("The memo of these checkpoints of the person's is due and not written. Reminding the project's people of it is their app's alone, not yours and not the bot's:");
-				for (const one of reminders) say(`  ${short(one.meeting)}  ${one.title}  (${one.project}), ${one.date ?? ""} ${one.time ?? ""}: ${one.scheduled > 0 ? `${plural(one.scheduled, "reminder")} ${one.scheduled === 1 ? "was" : "were"} put in Zulip ahead of time, from the person's own account, for ${(one.scheduledFor ?? "").slice(0, 16).replace("T", " ")} UTC: Zulip sends ${one.scheduled === 1 ? "it" : "them"} whether or not an app is open.` : "no reminder waits in Zulip. The person's app sends it when it is next open before the meeting, and only where the project's Zulip channel is private."}`);
+				for (const one of reminders) say(`  ${short(one.meeting)}  ${one.title}  (${one.project}), ${one.date ?? ""} ${one.time ?? ""}: ${one.scheduled > 0 ? `${plural(one.scheduled, "reminder")} ${one.scheduled === 1 ? "was" : "were"} put in Zulip ahead of time, from ${one.scheduledByPerson ? "the person's own account" : "the account of whoever the meeting was before"}, for ${(one.scheduledFor ?? "").slice(0, 16).replace("T", " ")} UTC: Zulip sends ${one.scheduled === 1 ? "it" : "them"} whether or not an app is open.` : "no reminder waits in Zulip. The person's app sends it when it is next open before the meeting, and only where the project's Zulip channel is private."}`);
 				say("  Nothing is posted for these and nothing is noted as owed. Write the memo if you have what it takes (sri act plan-memo --id MEETING --memo JSON), or tell the person.");
 			}
 			const nobodys = unownedProposals(library, now()).map((plan) => ({

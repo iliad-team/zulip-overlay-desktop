@@ -3340,6 +3340,12 @@ export async function run(
         // the person's own account, and for when.
         scheduled: plan.scheduled?.ids.length ?? 0,
         scheduledFor: plan.scheduled?.at ?? null,
+        // Whether that account is the person's own: what waits from the
+        // account of whoever the meeting was before is theirs to take back.
+        scheduledByPerson:
+          plan.scheduled !== null &&
+          plan.scheduled.by ===
+            library.people.find((each) => each.id === library.me)?.zulipId,
       }));
       if (reminders.length > 0) {
         say("");
@@ -3350,7 +3356,7 @@ export async function run(
           say(
             `  ${short(one.meeting)}  ${one.title}  (${one.project}), ${one.date ?? ""} ${one.time ?? ""}: ${
               one.scheduled > 0
-                ? `${plural(one.scheduled, "reminder")} ${one.scheduled === 1 ? "was" : "were"} put in Zulip ahead of time, from the person's own account, for ${(one.scheduledFor ?? "").slice(0, 16).replace("T", " ")} UTC: Zulip sends ${one.scheduled === 1 ? "it" : "them"} whether or not an app is open.`
+                ? `${plural(one.scheduled, "reminder")} ${one.scheduled === 1 ? "was" : "were"} put in Zulip ahead of time, from ${one.scheduledByPerson ? "the person's own account" : "the account of whoever the meeting was before"}, for ${(one.scheduledFor ?? "").slice(0, 16).replace("T", " ")} UTC: Zulip sends ${one.scheduled === 1 ? "it" : "them"} whether or not an app is open.`
                 : "no reminder waits in Zulip. The person's app sends it when it is next open before the meeting, and only where the project's Zulip channel is private."
             }`,
           );
