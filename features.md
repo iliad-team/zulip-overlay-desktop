@@ -84,7 +84,14 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   threshold and the six one-click emoji. Signs in to the overlay service.
   Says in a notice at the bottom left when the service cannot be reached
   (it is then asked again every ten seconds), when it refuses the sign-in,
-  and, in the desktop app, when the service names a newer version. If
+  and, in the desktop app, when the service names a newer version. A
+  sign-in that fails for a reason that may pass by itself (the bot has not
+  received the code after eight tries, Zulip did not take the message, or
+  the service answered with a failure of its own, 500 and above) is tried
+  again a minute later with a new code, up to five times; after that the
+  notice says to reload the Zulip page or restart the app. A refusal in
+  words (not on the list of users, not an active human account) is said
+  once and not tried again. If
   Zulip's page no longer has the parts a feature needs, that feature turns
   itself off and a notice says so; if a message no longer has its box or its
   text, the whole overlay does.
@@ -114,8 +121,9 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   (puts the script into the page); `app/main/index.ts`, `overlay-request`,
   and `app/renderer/js/preload.ts` (the way to the service, which only a
   page of the organization may use).
-- **Checked by:** Nothing automated. The sign-in has only been tried by
-  hand.
+- **Checked by:** `extension/test-sign-in.mjs` (the first sign-in and
+  what follows when it fails, against stand-ins for Zulip and the service).
+  That Zulip delivers the message to the bot has only been tried by hand.
 - **Since:** 0.3.0.
 
 ### F1 · Votes
