@@ -3,3 +3,4 @@
 /pnpm-lock.yaml
 /pnpm-workspace.yaml
 /public/translations/*.json
+/sri-cli/sri.mjs

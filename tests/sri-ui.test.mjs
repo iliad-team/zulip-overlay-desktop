@@ -35,6 +35,8 @@ import {fetchPaperFile, sendProjectFiles} from "../app/main/sri-files.ts";
 import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 
+import {run as runSri} from "../sri-cli/src/main.ts";
+
 import {FakeShareService} from "./share-service.mjs";
 
 registerHooks({
@@ -9638,6 +9640,7 @@ test("agents: who is signed in as you, what they see, and what the app does for 
   t.assert.deepStrictEqual(library().agents, {
     see: false,
     act: false,
+    approve: false,
     space: null,
     kept: [],
   });
@@ -9840,8 +9843,10 @@ test("agents: who is signed in as you, what they see, and what the app does for 
     tags: ["agent"],
   });
   // And the review of a research meeting's shared notes is done as asked:
-  // a passage kept, the approval under the person's name through the
-  // agent, and the saving.
+  // a passage kept, and, since the person has ticked that an agent may say
+  // yes for them, the approval under the person's name through the agent,
+  // and the saving.
+  await tick("agents-approve", true);
   const calls = meetingCalls.length;
   ask("r-keep", "held", {meeting: meetingNotes.id, what: "keep", passage: 1});
   ask("r-approve", "held", {meeting: meetingNotes.id, what: "approve"});
@@ -21806,6 +21811,432 @@ test("a project's meetings are posted in one conversation of its channel: it is 
   }
 
   await lookAgain();
+});
+
+test("what a person's agent left owed while no app of theirs was open, the app does at its next bringing up to date", async (t) => {
+  const service = serviceSays;
+  serviceSays = asAda;
+  zulipSays = zulipTakesAll;
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "sri-ui-agent-"));
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    overlay.refusePosts = undefined;
+    await fs.rm(home, {recursive: true, force: true});
+  });
+  // The round is asked for from the project's own page.
+  const sync = async () => {
+    await openProject("Coordination study");
+    await click('[data-act="sync-shared"]');
+    await flush();
+    await flush();
+  };
+
+  const project = () => projectNamed("Coordination study");
+  const posts = () => zulipRan("zulipPost").length;
+  // The project is on the service, where Ada's agent works in it with the
+  // tool, signed in as her, from somewhere else.
+  await sync();
+  await until(() => project().shared);
+  const agent = "Claude in a test";
+  await fs.writeFile(
+    path.join(home, "session.json"),
+    JSON.stringify({
+      service: "https://service.invalid",
+      token: "t",
+      user_id: 11,
+      agent,
+    }),
+  );
+  const sri = async (...words) =>
+    runSri(words, {
+      home,
+      environ: {},
+      async sleep() {},
+      async request(method, address, body) {
+        if (address === "/people") {
+          return {
+            status: 200,
+            body: {
+              people: store
+                .read()
+                .people.filter((one) => one.zulipId !== null)
+                .map((one) => ({user_id: one.zulipId, name: one.name})),
+            },
+          };
+        }
+
+        return address === "/auth/me"
+          ? {status: 200, body: {user_id: 11, agent}}
+          : overlay.request(11, method, address, body, agent);
+      },
+    });
+
+  // It opens a topic in the project. The app would give the topic its
+  // thread; the overlay's bot, asked to in its place, is not in the
+  // channel. So the tool says that, and the thread is owed.
+  overlay.refusePosts = "the bot is not in that channel";
+  const before = posts();
+  const asked = await sri(
+    "act",
+    "ask",
+    "--projectId",
+    project().id,
+    "--text",
+    "Left by an agent overnight",
+  );
+  t.assert.strictEqual(asked.code, 0, asked.stderr);
+  t.assert.match(
+    asked.stdout,
+    /Not posted: the topic's own thread, because the bot is not in that channel\. It is noted on the project as owed/v,
+  );
+  t.assert.strictEqual(posts(), before);
+
+  // The app, at its next bringing up to date, has the topic and what is
+  // owed for it, opens the thread as Ada from her own Zulip, and nothing
+  // is owed any more, here or on the service.
+  await sync();
+  await until(() => topicCalled("Left by an agent overnight")?.threads.length);
+  t.assert.deepStrictEqual(postsSince(before), [
+    [
+      96,
+      "Left by an agent overnight",
+      "**Left by an agent overnight**\nA topic of Coordination study, opened in Central Command by Ada Park.",
+    ],
+  ]);
+  t.assert.deepStrictEqual(project().owed, []);
+  await sync();
+  const kept = overlay
+    .request(11, "GET", `/projects/${project().id}`)
+    .body.docs.find((doc) => doc.kind === "project").body;
+  t.assert.deepStrictEqual(kept.owed, []);
+  // And it is not posted a second time by the tool.
+  const due = await sri("due");
+  t.assert.match(due.stdout, /Nothing is due or owed/v);
+  t.assert.strictEqual(posts(), before + 1);
+});
+
+test("an agent says yes for the person only where the person has ticked that it may", async (t) => {
+  const service = serviceSays;
+  serviceSays = asAda;
+  zulipSays = zulipTakesAll;
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "sri-ui-agent-"));
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    await fs.rm(home, {recursive: true, force: true});
+  });
+  const sync = async () => {
+    await openProject("Coordination study");
+    await click('[data-act="sync-shared"]');
+    await flush();
+    await flush();
+  };
+
+  const tick = async (name, on) => {
+    await click('.sri-nav-item[data-go="agents"]');
+    const box = $(`[data-change="${name}"]`);
+    box.checked = on;
+    box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+    await flush();
+    await flush();
+  };
+
+  const agent = "Claude in a test";
+  await fs.writeFile(
+    path.join(home, "session.json"),
+    JSON.stringify({
+      service: "https://service.invalid",
+      token: "t",
+      user_id: 11,
+      agent,
+    }),
+  );
+  const sri = async (...words) =>
+    runSri(words, {
+      home,
+      environ: {},
+      async sleep() {},
+      async request(method, address, body) {
+        if (address === "/people") {
+          return {
+            status: 200,
+            body: {
+              people: store
+                .read()
+                .people.filter((one) => one.zulipId !== null)
+                .map((one) => ({user_id: one.zulipId, name: one.name})),
+            },
+          };
+        }
+
+        return address === "/auth/me"
+          ? {status: 200, body: {user_id: 11, agent}}
+          : overlay.request(11, method, address, body, agent);
+      },
+    });
+
+  // The Agents page has a third box, unticked, which waits for the first
+  // as the second does.
+  await click('.sri-nav-item[data-go="agents"]');
+  const box = () => $('[data-change="agents-approve"]');
+  t.assert.strictEqual(
+    squashed(box().closest("label")),
+    "Let them say yes for me",
+  );
+  t.assert.deepStrictEqual([box().checked, box().disabled], [false, true]);
+  t.assert.strictEqual(store.read().agents.approve, false);
+
+  // Ada's agent plans a meeting and puts a proposal on it. Its yes to the
+  // proposal is refused: saying yes is hers.
+  await sync();
+  const project = projectNamed("Coordination study");
+  const planned = await sri(
+    "act",
+    "plan-meeting",
+    "--projectId",
+    project.id,
+    "--questionId",
+    "null",
+    "--title",
+    "Approval check",
+    "--json",
+  );
+  t.assert.strictEqual(planned.code, 0, planned.stderr);
+  const meeting = JSON.parse(planned.stdout).made.find(
+    (one) => one.kind === "meeting",
+  ).id;
+  const cards = path.join(home, "cards.json");
+  await fs.writeFile(
+    cards,
+    JSON.stringify({
+      from: "the notes",
+      cards: [{kind: "decision", text: "Keep the probe."}],
+    }),
+  );
+  const put = await sri("meeting", "propose", meeting, cards, "--json");
+  t.assert.strictEqual(put.code, 0, put.stderr);
+  const card = JSON.parse(put.stdout).cards[0].id;
+  const yes = ["act", "follow-accept", "--id", meeting, "--cardId", card];
+  const refused = await sri(...yes);
+  t.assert.strictEqual(refused.code, 1);
+  t.assert.match(
+    refused.stderr,
+    /follow-accept is the person's own yes, and they have not said that an agent may give it/v,
+  );
+
+  // She ticks the first box and then the third: the app says what that
+  // lets her agents do, and its next round tells them.
+  await tick("agents-see", true);
+  t.assert.deepStrictEqual([box().checked, box().disabled], [false, false]);
+  await tick("agents-approve", true);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Your agents can now say yes to proposals and approve charters for you.",
+  );
+  t.assert.deepStrictEqual(
+    [store.read().agents.approve, store.read().agents.act],
+    [true, false],
+  );
+  await sync();
+  await flush();
+  const accepted = await sri(...yes);
+  t.assert.strictEqual(accepted.code, 0, accepted.stderr);
+  await sync();
+  await until(
+    () =>
+      store.read().plans.find((one) => one.id === meeting)?.follow?.cards[0]
+        .state === "accepted",
+  );
+  const plan = store.read().plans.find((one) => one.id === meeting);
+  t.assert.strictEqual(
+    plan.follow.cards[0].decidedBy,
+    `Ada Park, through their agent ${agent}`,
+  );
+  t.assert.strictEqual(plan.decisions[0].text, "Keep the probe.");
+
+  // Unticked again, an agent's yes is refused again; and with the first
+  // box unticked nothing of it is left.
+  await tick("agents-approve", false);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "Saying yes to proposals and approving charters is yours alone again.",
+  );
+  await sync();
+  await flush();
+  const again = await sri("act", "plan-charter-approve", "--id", meeting);
+  t.assert.strictEqual(again.code, 1);
+  t.assert.match(again.stderr, /is the person's own yes/v);
+  await tick("agents-approve", true);
+  await tick("agents-see", false);
+  t.assert.deepStrictEqual(
+    [store.read().agents.see, store.read().agents.approve],
+    [false, false],
+  );
+  // As it was for the tests after this one: the meeting gone, and the
+  // project without the meetings thread that came with it.
+  store.act({type: "delete-plan", id: meeting});
+  store.act({type: "project-meetings", id: project.id, thread: ""});
+  await lookAgain();
+  await sync();
+});
+
+test("the Agents page says what each agent was let in for and what the boxes do not govern, lists the votes agents cast with a way to take each back, and keeps a yes to a held meeting's notes for the person", async (t) => {
+  const service = serviceSays;
+  const agent = "Claude in a test";
+  serviceSays = (request) =>
+    request.path === "/auth/agents"
+      ? {
+          status: 200,
+          body: {
+            agents: [
+              {
+                id: 1,
+                agent,
+                created: 1_790_000_000,
+                last_used: 1_790_000_100,
+                consent: 2,
+                reach: "projects, votes and posts",
+              },
+              {
+                id: 2,
+                agent: "An older Claude",
+                created: 1_780_000_000,
+                last_used: 1_780_000_100,
+                consent: 1,
+                reach: "projects only",
+              },
+            ],
+          },
+        }
+      : asAda(request);
+  t.after(() => {
+    serviceSays = service;
+    overlay.votes.clear();
+  });
+  const open = async () => {
+    await click('.sri-nav-item[data-go="agents"]');
+    await flush();
+    await flush();
+  };
+
+  const tick = async (name, on) => {
+    await open();
+    const box = $(`[data-change="${name}"]`);
+    box.checked = on;
+    box.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+    await flush();
+    await flush();
+  };
+
+  // Each agent with the sentence it was let in under, and beside each the
+  // way to take it out. (What agents asked of the app is listed in rows of
+  // the same kind, further down.)
+  const signedInRows = () =>
+    $$(".sri-agent").filter((row) =>
+      row.querySelector('[data-act="agent-revoke"]'),
+    );
+  overlay.request(11, "PUT", "/votes/topic/4242", {value: 1}, agent);
+  overlay.request(11, "PUT", "/votes/message/4243", {value: -1});
+  await open();
+  t.assert.deepStrictEqual(
+    signedInRows().map((row) => [
+      row.querySelector(".sri-row-title").textContent,
+      /let in for: (?<reach>.*)$/v.exec(
+        squashed(row.querySelector(".sri-row-meta")),
+      )?.groups.reach,
+      squashed(row.querySelector('[data-act="agent-revoke"]')),
+    ]),
+    [
+      [agent, "projects, votes and posts", "Sign out"],
+      ["An older Claude", "projects only", "Sign out"],
+    ],
+  );
+  // The box about this app says that it is not about the bot.
+  t.assert.match(
+    $$(".sri-agents-about")
+      .map((one) => squashed(one))
+      .join(" "),
+    /This box is about what this app does\. It does not govern the overlay's bot: an agent that you let in with the sentence that speaks of votes and posts has the bot post in Zulip for you, marked as for you and through it, whatever is ticked here, and casts your votes\./v,
+  );
+
+  // The one vote an agent cast for the person is listed, the one they
+  // cast themselves is not; withdrawn, it is the person's vote that goes.
+  t.assert.deepStrictEqual(
+    $$(".sri-agent-vote").map((row) => [
+      squashed(row.querySelector(".sri-row-title")),
+      squashed(row.querySelector(".sri-row-meta")).replace(/ · .*$/v, ""),
+      row.querySelector('[data-act="agent-vote-withdraw"]').dataset.id,
+    ]),
+    [["Up on a topic", `through ${agent}`, "topic/4242"]],
+  );
+  await click('[data-act="agent-vote-withdraw"]');
+  await flush();
+  await flush();
+  t.assert.strictEqual(text(".sri-status"), "Vote withdrawn.");
+  t.assert.strictEqual(overlay.votes.get("topic/4242").size, 0);
+  t.assert.strictEqual(overlay.votes.get("message/4243").size, 1);
+  t.assert.strictEqual($$(".sri-agent-vote").length, 0);
+
+  // An agent asks the app to approve a held meeting's shared notes. The
+  // app acts for agents, but a yes is the person's: refused, with why,
+  // until the third box is ticked.
+  await tick("agents-see", true);
+  await tick("agents-act", true);
+  const sync = async () => {
+    await openProject("Coordination study");
+    await click('[data-act="sync-shared"]');
+    await flush();
+    await flush();
+  };
+
+  await sync();
+  const {space} = store.read().agents;
+  const ask = (id) =>
+    overlay.request(
+      11,
+      "POST",
+      `/projects/${space}/docs`,
+      {
+        changes: [
+          {
+            kind: "request",
+            id,
+            body: {
+              do: "held",
+              about: "approve the notes",
+              by: agent,
+              args: {meeting: "no-such-meeting", what: "approve"},
+              state: "asked",
+              askedAt: "2026-12-30T12:00:00.000Z",
+              result: "",
+              doneAt: "",
+            },
+            base: 0,
+          },
+        ],
+      },
+      agent,
+    );
+  const answered = (id) =>
+    overlay.projects.get(space).docs.get(`request/${id}`).body;
+  ask("approve-1");
+  await sync();
+  await sync();
+  await until(() => answered("approve-1").state !== "asked");
+  t.assert.strictEqual(answered("approve-1").state, "refused");
+  t.assert.match(
+    answered("approve-1").result,
+    /are the person's own yes, and they have not said that an agent may give it.*"Let them say yes for me"/v,
+  );
+  // Ticked, the app goes on to do it (and here finds no such meeting).
+  await tick("agents-approve", true);
+  ask("approve-2");
+  await sync();
+  await sync();
+  await until(() => answered("approve-2").state !== "asked");
+  t.assert.notStrictEqual(answered("approve-2").state, "refused");
+  await tick("agents-see", false);
 });
 
 test("a meeting posted twice in a row, while the project's meetings thread is still being made, goes into that thread and into no thread of its own", async (t) => {

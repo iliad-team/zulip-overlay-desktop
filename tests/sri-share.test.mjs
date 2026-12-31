@@ -1114,6 +1114,7 @@ test("the whole library is kept on the service for the person's agents, and what
   t.assert.deepStrictEqual(library().agents, {
     see: false,
     act: false,
+    approve: false,
     space: null,
     kept: [],
   });
@@ -1407,6 +1408,7 @@ test("the whole library is kept on the service for the person's agents, and what
   t.assert.deepStrictEqual(library().agents, {
     see: false,
     act: false,
+    approve: false,
     space,
     kept: [],
   });
@@ -4256,6 +4258,7 @@ test("the library's own place for agents does not leave the computer when the se
   t.assert.deepStrictEqual(store.read().agents, {
     see: true,
     act: true,
+    approve: false,
     space,
     kept: [],
   });
