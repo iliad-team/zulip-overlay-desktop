@@ -17,8 +17,10 @@ import {z} from "zod";
 import {
   type SriLibrary,
   type SriPerson,
+  paperProjects,
   sriAnswerSchema,
   sriEventSchema,
+  sriFollowCardSchema,
   sriPaperSchema,
   sriPlanSchema,
   sriProjectSchema,
@@ -71,6 +73,14 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
       return {...task, owner: who(ownerId)};
     }),
     channel: project.channel,
+    meetings: project.meetings,
+    links: project.links,
+    // What a member is beside manager or member: the scientific lead, an
+    // observer. Who is in the project at all is the service's to say.
+    seats: project.members.flatMap((member) => {
+      const person = who(member.personId);
+      return person && member.as !== "" ? [{who: person, as: member.as}] : [];
+    }),
     createdAt: project.createdAt,
   });
   const questions = new Set<string>();
@@ -95,13 +105,27 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
       continue;
     }
 
-    const {id, projectId: _, people, items, event, reading, ...rest} = plan;
+    const {
+      id,
+      projectId: _,
+      people,
+      items,
+      event,
+      reading,
+      ownerId,
+      ...rest
+    } = plan;
+    if (ownerId !== null) {
+      named.add(ownerId);
+    }
+
     for (const one of people) {
       named.add(one.personId);
     }
 
     docs.set(shareKey("plan", id), {
       ...rest,
+      owner: who(ownerId),
       people: people.flatMap((one) => {
         const person = who(one.personId);
         return person ? [{who: person, role: one.role}] : [];
@@ -114,10 +138,40 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
         return {...item, owner: who(ownerId)};
       }),
       event: event === null ? null : {...event, by: who(event.by)},
-      // Which artifact of this library something to read is, is this
-      // computer's own; its name and where it is in Zulip are shared.
-      reading: reading.map(({paperId: _paper, ...one}) => one),
+      // What is to be read: its name and where it is in Zulip, and which
+      // artifact it is where that artifact is shared in this project (it
+      // is then the same one on every computer). Otherwise which artifact
+      // of this library it is, is this computer's own.
+      reading: reading.map(({paperId, ...one}) => ({
+        ...one,
+        ...(paperId !== null &&
+          library.papers.some(
+            (paper) =>
+              paper.id === paperId &&
+              !paper.ofAnswer &&
+              paperProjects(paper).includes(project.id),
+          ) && {paper: paperId}),
+      })),
     });
+  }
+
+  // The artifacts shared in it: what is said of each. The file itself is
+  // kept with the project on the service, under the artifact's id
+  // (app/main/sri-files.ts).
+  for (const paper of library.papers) {
+    if (!paper.ofAnswer && paperProjects(paper).includes(project.id)) {
+      docs.set(shareKey("paper", paper.id), {
+        title: paper.title,
+        fileName: paper.fileName,
+        size: paper.size,
+        tags: paper.tags,
+        kind: paper.kind,
+        description: paper.description,
+        by: paper.by,
+        sha256: paper.sha256,
+        createdAt: paper.createdAt,
+      });
+    }
   }
 
   // The Google account linked to each person of the project who has a Zulip
@@ -170,6 +224,13 @@ function identity(item: unknown): string | undefined {
 
   if (typeof item.questionId === "string") {
     return item.questionId;
+  }
+
+  // A change of where a next step stands: told apart by when it was made,
+  // by whom and to what, so that two made at once on two computers are
+  // both kept.
+  if (typeof item.at === "string" && typeof item.status === "string") {
+    return `${item.at}/${String(item.by)}/${item.status}`;
   }
 
   const who = whoSchema.safeParse(item.who);
@@ -451,6 +512,109 @@ function personOf(library: SriLibrary, who: unknown): SriPerson | undefined {
   return person;
 }
 
+// The kinds of document this version of the app writes, in a project and
+// in the library's own place. Any other kind is a later version's.
+export const shareKinds = new Set([
+  "project",
+  "question",
+  "answer",
+  "plan",
+  "person",
+  "paper",
+  "space",
+  "event",
+  "sprint",
+  "held",
+  "transcript",
+  "transcript-shared",
+  "request",
+]);
+
+// Takes a project out of a library with what is the project's: its
+// meetings, its topics and their answers. The person's own artifacts stay,
+// in no project; those that came from it go.
+export function forgetProject(library: SriLibrary, projectId: string): void {
+  library.projects = library.projects.filter((one) => one.id !== projectId);
+  library.plans = library.plans.filter((one) => one.projectId !== projectId);
+  const topics = new Set(
+    library.questions
+      .filter((one) => one.projectId === projectId)
+      .map((one) => one.id),
+  );
+  library.questions = library.questions.filter((one) => !topics.has(one.id));
+  const files = new Set(
+    library.answers
+      .filter((one) => topics.has(one.questionId))
+      .flatMap((one) => (one.paperId === null ? [] : [one.paperId])),
+  );
+  library.answers = library.answers.filter(
+    (one) => !topics.has(one.questionId),
+  );
+  // An answer's own file goes with its answer.
+  library.papers = library.papers.filter(
+    (one) => !(one.ofAnswer && files.has(one.id)),
+  );
+  for (const paper of [...library.papers]) {
+    unshare(library, paper.id, projectId);
+  }
+}
+
+// Takes an artifact out of a project, as the project's documents say: one
+// that came from a project and is in none any more goes; the person's own
+// stays, filed under another project it is shared in or under none.
+// Returns whether the artifact itself went.
+export function unshare(
+  library: SriLibrary,
+  id: string,
+  projectId: string,
+): boolean {
+  const paper = library.papers.find((one) => one.id === id);
+  if (!paper || !paperProjects(paper).includes(projectId)) {
+    return false;
+  }
+
+  paper.shares = paper.shares.filter((one) => one !== projectId);
+  if (paper.projectId === projectId) {
+    paper.projectId = paper.shares.shift() ?? null;
+  }
+
+  offReading(library, id, projectId);
+  if (paper.origin !== "shared" || paper.projectId !== null) {
+    return false;
+  }
+
+  library.papers = library.papers.filter((one) => one.id !== id);
+  for (const answer of library.answers) {
+    if (answer.paperId === id) {
+      answer.paperId = null;
+    }
+  }
+
+  offReading(library, id);
+  return true;
+}
+
+// Takes an artifact off what is to be read before the meetings of a
+// project, or of every project: unless its file is in Zulip for the
+// others, in which case its name and that place stay.
+export function offReading(
+  library: SriLibrary,
+  id: string,
+  projectId?: string,
+): void {
+  for (const plan of library.plans) {
+    if (projectId === undefined || plan.projectId === projectId) {
+      plan.reading = plan.reading.flatMap((one) =>
+        one.paperId === id
+          ? one.url === ""
+            ? []
+            : [{...one, paperId: null}]
+          : [one],
+      );
+    }
+  }
+}
+
 function put<Item extends {id: string}>(items: Item[], item: Item): void {
   const at = items.findIndex((one) => one.id === item.id);
   if (at === -1) {
@@ -474,7 +638,7 @@ export function applyDocs(
   const ordered = [...docs].toSorted(([a], [b]) => {
     // The project before what is in it, people before what names them,
     // questions before their answers and meetings.
-    const rank = ["project", "person", "question", "answer", "plan"];
+    const rank = ["project", "person", "paper", "question", "answer", "plan"];
     return rank.indexOf(splitKey(a).kind) - rank.indexOf(splitKey(b).kind);
   });
   for (const [key, body] of ordered) {
@@ -489,6 +653,9 @@ export function applyDocs(
         const read = sriProjectSchema.safeParse({
           openedAt: null,
           createdAt: new Date().toISOString(),
+          // A document written by an app from before these were kept says
+          // nothing of them, which is not to say that they are gone.
+          ...(known && {meetings: known.meetings, links: known.links}),
           ...body,
           tasks: tasks.map(({owner, ...task}) => ({
             ...task,
@@ -502,6 +669,13 @@ export function applyDocs(
           ...(known && {openedAt: known.openedAt}),
         });
         if (body !== undefined && id === projectId && read.success) {
+          // The same link put there on two computers at once is one link.
+          const urls = new Set<string>();
+          read.data.links = read.data.links.filter((link) => {
+            const first = !urls.has(link.url);
+            urls.add(link.url);
+            return first;
+          });
           put(library.projects, read.data);
         }
 
@@ -595,14 +769,65 @@ export function applyDocs(
           .array(z.looseObject({id: z.string()}))
           .catch([])
           .parse(body.reading);
+        // A card of what follows that cannot be read (written by a tool, or
+        // by a later version) is left out; the meeting and its other cards
+        // stand.
+        const follow = z
+          .looseObject({
+            cards: z.array(z.unknown()).catch([]),
+            by: z.string().catch(""),
+            from: z.string().catch(""),
+          })
+          .nullable()
+          .catch(null)
+          .parse(body.follow);
         const read = sriPlanSchema.safeParse({
+          // As with a project: an app from before these were kept writes
+          // the meeting without them, and they stay as they are here.
+          ...(here && {
+            objectives: here.objectives,
+            place: here.place,
+          }),
           ...body,
+          // That the meeting's people were reminded of its memo is never
+          // taken back: not by a document that leaves it out (an app from
+          // before reminders), nor by one that says nobody was (a service
+          // put back to an earlier day). Either way they would be written
+          // to again. Of two times, the later stands.
+          reminded:
+            [here?.reminded, body.reminded]
+              .filter(
+                (one): one is string => typeof one === "string" && one !== "",
+              )
+              .toSorted()
+              .at(-1) ?? "",
           id,
           projectId,
+          ownerId: personOf(library, body.owner)?.id ?? null,
+          follow:
+            follow === null
+              ? null
+              : {
+                  ...follow,
+                  // Longer than is kept, they are cut, not refused.
+                  by: follow.by.slice(0, 120),
+                  from: follow.from.slice(0, 300),
+                  cards: follow.cards
+                    .filter(
+                      (card) => sriFollowCardSchema.safeParse(card).success,
+                    )
+                    .slice(0, 80),
+                },
           reading: reading.map((one) => ({
             ...one,
+            // The artifact it is here; failing that the shared artifact
+            // the document names, which is the same one everywhere.
             paperId:
-              here?.reading.find((mine) => mine.id === one.id)?.paperId ?? null,
+              here?.reading.find((mine) => mine.id === one.id)?.paperId ??
+              (typeof one.paper === "string" &&
+              library.papers.some((paper) => paper.id === one.paper)
+                ? one.paper
+                : null),
           })),
           people: people.flatMap((one) => {
             const person = personOf(library, one.who);
@@ -624,6 +849,51 @@ export function applyDocs(
         break;
       }
 
+      // An artifact shared in the project. What is said of it is the
+      // same for everyone; whether its file is on this computer, when it
+      // was last opened here and which other projects it is in are this
+      // library's own.
+      case "paper": {
+        const known = library.papers.find((one) => one.id === id);
+        if (body === undefined) {
+          if (known) {
+            unshare(library, known.id, projectId);
+          }
+
+          break;
+        }
+
+        const read = sriPaperSchema.safeParse({
+          openedAt: null,
+          ...body,
+          id,
+          // Filed where it is filed here, or under this project if it is
+          // filed nowhere; a further project only where it is filed under
+          // another one.
+          projectId: known?.projectId ?? projectId,
+          shares: [
+            ...new Set([
+              ...(known?.shares ?? []),
+              ...(known && known.projectId !== null ? [projectId] : []),
+            ]),
+          ].filter((one) => one !== (known?.projectId ?? projectId)),
+          ofAnswer: false,
+          here: known?.here ?? false,
+          origin: known?.origin ?? "shared",
+          ...(known && {openedAt: known.openedAt}),
+          // The hash worked out here stands over none said there.
+          ...(known &&
+            known.sha256 !== "" &&
+            body.sha256 === "" && {sha256: known.sha256}),
+        });
+        // The file is named after the artifact, wherever it is kept.
+        if (read.success && read.data.fileName.startsWith(`${id}.`)) {
+          put(library.papers, read.data);
+        }
+
+        break;
+      }
+
       default: {
         // A kind a later version of the app shares: not this one's to keep.
         break;
@@ -633,10 +903,44 @@ export function applyDocs(
 
   const project = library.projects.find((one) => one.id === projectId);
   if (project && members) {
+    const had = new Map(project.members.map((one) => [one.personId, one.as]));
     project.members = members.flatMap((member) => {
       const person = personOf(library, {z: member.user_id, n: ""});
-      return person ? [{personId: person.id, role: member.role}] : [];
+      return person
+        ? [
+            {
+              personId: person.id,
+              role: member.role,
+              as: member.role === "owner" ? "" : (had.get(person.id) ?? ""),
+            },
+          ]
+        : [];
     });
+  }
+
+  // What each is beside manager or member, as the project's document says.
+  const seats = z
+    .array(z.object({who: z.unknown(), as: z.enum(["lead", "observer"])}))
+    .safeParse(docs.get(shareKey("project", projectId))?.seats);
+  if (project && seats.success) {
+    // Two made the scientific lead on two computers at once: the first the
+    // document names is the lead, the same one on every computer.
+    let led = false;
+    const said = new Map(
+      seats.data.flatMap((seat) => {
+        const person = personOf(library, seat.who);
+        if (!person || (seat.as === "lead" && led)) {
+          return [];
+        }
+
+        led ||= seat.as === "lead";
+        return [[person.id, seat.as] as const];
+      }),
+    );
+    for (const member of project.members) {
+      member.as =
+        member.role === "owner" ? "" : (said.get(member.personId) ?? "");
+    }
   }
 
   // Answers of questions that are gone go with them, and a meeting is about
@@ -868,7 +1172,25 @@ export function applySpaceDocs(
             : null,
         });
         if (read.success) {
-          put(library.papers, read.data);
+          // Filed anew by an agent, it follows what holds when a person
+          // files it: in the project it is filed under once, filed under
+          // another it is shared in where it is filed under none, and one
+          // that came from a project and is in none any more goes.
+          const filed = read.data;
+          filed.shares = filed.shares.filter((one) => one !== filed.projectId);
+          filed.projectId ??= filed.shares.shift() ?? null;
+          if (filed.origin === "shared" && filed.projectId === null) {
+            library.papers = library.papers.filter((one) => one.id !== id);
+            offReading(library, id);
+          } else {
+            put(library.papers, filed);
+            if (
+              known?.projectId != null &&
+              !paperProjects(filed).includes(known.projectId)
+            ) {
+              offReading(library, id, known.projectId);
+            }
+          }
         }
 
         break;
@@ -1024,6 +1346,7 @@ export const shareStepSchema = z.discriminatedUnion("step", [
   z.object({step: z.literal("revs")}),
   z.object({step: z.literal("begin"), id: z.uuid()}),
   z.object({step: z.literal("end"), id: z.uuid()}),
+  z.object({step: z.literal("gone"), id: z.uuid()}),
   z.object({
     step: z.literal("pulled"),
     id: z.uuid(),

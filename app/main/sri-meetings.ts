@@ -1201,6 +1201,7 @@ export class Meetings {
       return {
         state: "ready",
         connected: this.options.google.connected(),
+        calendar: this.options.google.calendarGranted?.() ?? true,
         account: this.options.google.signedInAs(),
         meetings: this.list(),
         problem: this.problem,

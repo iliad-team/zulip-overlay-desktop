@@ -364,6 +364,161 @@ const sources = {
   swarm: "from our swarm",
 };
 
+// Where a next step stands (`sriStepStatuses` in app/common/sri.ts), the
+// types of a meeting, the kinds of card that say what follows from one,
+// and the parts of a sprint's charter and of a checkpoint's memo.
+const stepStatuses = {
+  open: "open",
+  done: "done",
+  risk: "at risk",
+  renegotiated: "renegotiated",
+};
+const planTypes = {
+  plain: "meeting",
+  kickoff: "kick-off",
+  checkpoint: "checkpoint",
+  roundoff: "round-off",
+};
+const cardKinds = {
+  outcome: ["agreed on a question", "agreed on questions"],
+  todo: ["to-do", "to-dos"],
+  status: ["status of a to-do", "statuses of to-dos"],
+  decision: ["decision", "decisions"],
+  answer: ["answer", "answers"],
+  meeting: ["follow-up meeting", "follow-up meetings"],
+  charter: ["sprint charter", "sprint charters"],
+  post: ["summary", "summaries"],
+};
+// What a card of each kind is given with, besides "kind" and "source".
+const cardFields = {
+  outcome: ["question", "text"],
+  todo: ["text", "owner", "due"],
+  status: ["step", "status", "text", "due"],
+  decision: ["text"],
+  answer: ["question", "text"],
+  meeting: ["title", "date", "time", "questions", "people"],
+  charter: [
+    "object",
+    "hypothesis",
+    "success",
+    "deliverables",
+    "criteria",
+    "decisionDay",
+  ],
+  post: ["text"],
+};
+const charterParts = {
+  object: "Object of study",
+  hypothesis: "Hypothesis for the month",
+  success: "Success criteria",
+  deliverables: "4-week deliverables",
+  criteria: "Decision criteria",
+};
+const memoParts = {
+  state: "Current state",
+  changed: "What changed",
+  blockers: "Blockers",
+  next: "Next week's commitment",
+};
+const cardStates = {proposed: "open", accepted: "yes", rejected: "no"};
+
+// Where a next step stands as the app reads it: its tick says done, and a
+// status that disagrees with the tick gives way to it.
+const statusOf = (step) =>
+  step.done
+    ? "done"
+    : step.status === "risk" || step.status === "renegotiated"
+      ? step.status
+      : "open";
+const typeOf = (plan) => (plan.type in planTypes ? plan.type : "plain");
+
+// A next step with everything the app keeps of one: whose it is, the
+// meeting it came out of, the day it is due, where it stands and who said
+// so when. One written before those were kept lacks them.
+const fullStep = (step) => ({
+  ...step,
+  done: Boolean(step.done),
+  owner: step.owner ?? null,
+  planId: step.planId ?? null,
+  due: step.due ?? null,
+  status: statusOf(step),
+  history: Array.isArray(step.history) ? step.history : [],
+});
+
+// Changes where a next step stands, its words or its day, and keeps who did
+// so when and on which meeting's page: `changeStep` of app/main/sri-store.ts,
+// to the letter. Renegotiated, it keeps the words and day it had before.
+function changeStep(step, change, now) {
+  const status =
+    change.status ??
+    (change.done === undefined
+      ? undefined
+      : change.done
+        ? "done"
+        : step.status === "done"
+          ? "open"
+          : step.status);
+  const renegotiated = change.status === "renegotiated";
+  const reworded =
+    (change.text !== undefined && change.text !== step.text) ||
+    (change.due !== undefined && change.due !== step.due);
+  if (
+    status !== undefined &&
+    (status !== step.status || (renegotiated && reworded))
+  ) {
+    step.history = [
+      ...step.history,
+      {
+        at: now,
+        by: change.by,
+        status,
+        planId: change.at,
+        text: renegotiated && reworded ? step.text : "",
+        due: renegotiated && reworded ? step.due : null,
+      },
+    ].slice(-60);
+    step.status = status;
+    step.done = status === "done";
+  }
+
+  if (change.text !== undefined) {
+    step.text = change.text;
+  }
+
+  if (change.due !== undefined) {
+    step.due = change.due;
+  }
+}
+
+// A card with nothing on it, in the form the app keeps one
+// (`sriFollowCardSchema`): the app leaves out a card it cannot read, so
+// every field is written, also those a kind does not use.
+const blankCard = () => ({
+  id: "",
+  kind: "",
+  stepId: null,
+  status: null,
+  fields: {
+    object: "",
+    hypothesis: "",
+    success: "",
+    deliverables: "",
+    criteria: "",
+  },
+  state: "proposed",
+  text: "",
+  questionId: null,
+  owner: "",
+  date: null,
+  time: null,
+  questions: [],
+  people: [],
+  source: "",
+  made: "",
+  decidedBy: "",
+  decidedAt: "",
+});
+
 function same(a, b) {
   if (a === b) {
     return true;
@@ -395,10 +550,14 @@ function pick(items, ref, what) {
     throw new Fail(`Say which ${what}.`);
   }
 
+  // `note` tells apart what has the same name: the meetings of a series.
   const listed = (list) =>
     list
       .slice(0, 12)
-      .map((one) => `  ${short(one.id)}  ${one.label}`)
+      .map(
+        (one) =>
+          `  ${short(one.id)}  ${one.label}${one.note ? `  (${one.note})` : ""}`,
+      )
       .concat(list.length > 12 ? [`  … and ${list.length - 12} more`] : []);
   let found = /^[\da-f-]{4,36}$/.test(wanted)
     ? items.filter((one) => one.id.startsWith(wanted))
@@ -494,6 +653,18 @@ function meetingWhen(plan) {
   return `${day} ${plan.time} ${plan.zone} (${inUtc} UTC), ${plan.minutes} min`;
 }
 
+// The moment a meeting starts (`planTimes` in app/common/sri.ts); nothing
+// until it has a day and a time. A time without a zone is read as UTC.
+function startOf(plan) {
+  if (!plan.date || !plan.time) {
+    return undefined;
+  }
+
+  return plan.zone
+    ? momentIn(plan.date, plan.time, plan.zone)
+    : new Date(`${plan.date}T${plan.time}:00Z`);
+}
+
 // ----------------------------------------------------- what changed, in words
 
 const brief = (value, most = 90) => {
@@ -502,6 +673,79 @@ const brief = (value, most = 90) => {
     .trim();
   return quote(flat.length > most ? `${flat.slice(0, most - 1)}…` : flat);
 };
+
+// A card of what follows from a meeting, in a line: what it would do.
+// `stepText` gives the words of a next step by its id.
+function cardWords(card, labelOf, stepText = () => undefined) {
+  const on = (id) => brief(labelOf("question", id), 50);
+  const day = (value) => (value ? dayWithWeekday(value) : "");
+  switch (card.kind) {
+    case "outcome": {
+      return `agreed on ${on(card.questionId)}: ${brief(card.text, 200)}`;
+    }
+
+    case "todo": {
+      return `to-do ${brief(card.text, 200)}${
+        card.owner || card.date
+          ? ` (${[card.owner, card.date ? `due ${day(card.date)}` : ""].filter(Boolean).join("; ")})`
+          : ""
+      }`;
+    }
+
+    case "status": {
+      const step = stepText(card.stepId);
+      return `the to-do ${step === undefined ? short(card.stepId ?? "") : brief(step, 80)} is ${stepStatuses[card.status] ?? card.status}${
+        card.status === "renegotiated"
+          ? [
+              card.text ? `; it now reads ${brief(card.text, 120)}` : "",
+              card.date ? `; it is now due ${day(card.date)}` : "",
+            ].join("")
+          : ""
+      }`;
+    }
+
+    case "decision": {
+      return `decision ${brief(card.text, 200)}`;
+    }
+
+    case "answer": {
+      return `answer to ${on(card.questionId)}: ${brief(card.text, 200)}`;
+    }
+
+    case "meeting": {
+      return `follow-up meeting ${brief(card.text, 100)}${
+        card.date
+          ? `, ${day(card.date)}${card.time ? ` ${card.time}` : ""}`
+          : ", no day yet"
+      }${
+        (card.people ?? []).length > 0
+          ? `, with ${card.people.map((each) => (each.role ? `${each.name} (${each.role})` : each.name)).join(", ")}`
+          : ""
+      }${
+        (card.questions ?? []).length > 0
+          ? `, about ${card.questions.map((id) => on(id)).join(", ")}`
+          : ""
+      }`;
+    }
+
+    case "charter": {
+      return `sprint charter (${
+        Object.entries(charterParts)
+          .filter(([key]) => (card.fields?.[key] ?? "").trim() !== "")
+          .map(([, label]) => label.toLowerCase())
+          .join(", ") || "nothing in it"
+      }${card.date ? `; decision meeting ${day(card.date)}` : ""})`;
+    }
+
+    case "post": {
+      return `summary ${brief(card.text, 200)}`;
+    }
+
+    default: {
+      return `${card.kind} ${brief(card.text, 200)}`;
+    }
+  }
+}
 
 // The lines one text has that the other has not, each as often as it has it
 // more; blank lines do not count.
@@ -538,6 +782,7 @@ const identityOf = (item) =>
   (item?.who ? String(item.who.z ?? item.who.n) : undefined);
 
 const whoSaid = (who) => (who ? who.n || `Zulip user ${who.z}` : "nobody");
+const whoKey = (who) => (who ? String(who.z ?? who.n) : "");
 
 // How a document differs from what it was, as lines for a person to read.
 // `labelOf(kind, id)` names a question by its text.
@@ -588,13 +833,11 @@ function describe(kind, before, after, labelOf) {
   };
 
   // Items with an identity: which came, which went, which changed how.
-  const items = (key, changedItem, cameOrWent) => {
+  const lists = (wasList, isList, changedItem, cameOrWent) => {
     const was = new Map(
-      (before?.[key] ?? []).map((item) => [identityOf(item), item]),
+      (wasList ?? []).map((item) => [identityOf(item), item]),
     );
-    const is = new Map(
-      (after?.[key] ?? []).map((item) => [identityOf(item), item]),
-    );
+    const is = new Map((isList ?? []).map((item) => [identityOf(item), item]));
     for (const [id, item] of is) {
       if (!was.has(id)) {
         lines.push(cameOrWent(item, true));
@@ -606,6 +849,21 @@ function describe(kind, before, after, labelOf) {
     for (const [id, item] of was) {
       if (!is.has(id)) {
         lines.push(cameOrWent(item, false));
+      }
+    }
+  };
+
+  const items = (key, changedItem, cameOrWent) => {
+    lists(before?.[key], after?.[key], changedItem, cameOrWent);
+  };
+
+  // A thing of several named texts (a memo, a charter): each that changed.
+  const texts = (label, was, is, parts) => {
+    for (const [key, name] of Object.entries(parts)) {
+      if ((was?.[key] ?? "") !== (is?.[key] ?? "")) {
+        lines.push(
+          `${label}, ${name.toLowerCase()}: ${brief(was?.[key], 200)} → ${brief(is?.[key], 200)}`,
+        );
       }
     }
   };
@@ -624,9 +882,37 @@ function describe(kind, before, after, labelOf) {
           ...(was.text === is.text
             ? []
             : [`next step reworded: ${brief(was.text)} → ${brief(is.text)}`]),
+          // Where it stands, where the tick does not say it all.
+          ...(statusOf(was) === statusOf(is) ||
+          [statusOf(was), statusOf(is)].every(
+            (status) => status === "open" || status === "done",
+          )
+            ? []
+            : [
+                `next step now ${stepStatuses[statusOf(is)]} (was ${stepStatuses[statusOf(was)]}): ${is.text}`,
+              ]),
+          ...(whoKey(was.owner) === whoKey(is.owner)
+            ? []
+            : [
+                `next step now ${is.owner ? `${whoSaid(is.owner)}'s` : "nobody's"} (was ${was.owner ? `${whoSaid(was.owner)}'s` : "nobody's"}): ${is.text}`,
+              ]),
+          ...((was.due ?? null) === (is.due ?? null)
+            ? []
+            : [
+                `next step due ${is.due ? dayWithWeekday(is.due) : "on no day"} (was ${was.due ? dayWithWeekday(was.due) : "on no day"}): ${is.text}`,
+              ]),
         ],
         (item, came) =>
-          `next step ${came ? "added" : "removed"}: ${item.text}${came && item.done ? " (ticked)" : ""}`,
+          `next step ${came ? "added" : "removed"}: ${item.text}${came && item.done ? " (ticked)" : ""}${
+            came && (item.owner || item.due)
+              ? ` (${[
+                  item.owner ? `${whoSaid(item.owner)}'s` : "",
+                  item.due ? `due ${dayWithWeekday(item.due)}` : "",
+                ]
+                  .filter(Boolean)
+                  .join("; ")})`
+              : ""
+          }`,
       );
       long("notes", "notes");
       break;
@@ -666,6 +952,18 @@ function describe(kind, before, after, labelOf) {
       }
 
       one("held", "held", (value) => (value ? "yes" : "no"));
+      if (typeOf(before ?? {}) !== typeOf(after ?? {})) {
+        lines.push(
+          `type: ${planTypes[typeOf(before ?? {})]} → ${planTypes[typeOf(after ?? {})]}`,
+        );
+      }
+
+      if (whoKey(before?.owner) !== whoKey(after?.owner)) {
+        lines.push(
+          `whose meeting it is: ${whoSaid(before?.owner)} → ${whoSaid(after?.owner)}`,
+        );
+      }
+
       items(
         "people",
         (was, is) => [
@@ -720,6 +1018,117 @@ function describe(kind, before, after, labelOf) {
         lines.push("its event in Google Calendar was cancelled");
       } else if (before?.event?.sentAt !== after?.event?.sentAt) {
         lines.push("the invitation in Google Calendar was updated");
+      }
+
+      // Its agenda's parts, and its record: the summary, the decisions,
+      // what the round-off decided, the memo, the charter.
+      lists(
+        before?.parts,
+        after?.parts,
+        (was, is) => [
+          ...(was.title === is.title
+            ? []
+            : [`part renamed: ${brief(was.title)} → ${brief(is.title)}`]),
+          ...((was.notes ?? "") === (is.notes ?? "")
+            ? []
+            : [
+                `noted under ${brief(is.title, 50)}: ${brief(was.notes, 200)} → ${brief(is.notes, 200)}`,
+              ]),
+        ],
+        (item, came) =>
+          `part of the agenda ${came ? "added" : "removed"}: ${item.title}`,
+      );
+      if ((before?.decision ?? "") !== (after?.decision ?? "")) {
+        lines.push(
+          `decision of the round-off: ${before?.decision || "none"} → ${after?.decision || "none"}`,
+        );
+      }
+
+      long("summary", "summary");
+      lists(
+        before?.decisions,
+        after?.decisions,
+        (was, is) =>
+          was.text === is.text
+            ? []
+            : [`decision reworded: ${brief(was.text)} → ${brief(is.text)}`],
+        (item, came) =>
+          `decision ${came ? "recorded" : "taken out of the record"}: ${brief(item.text, 200)}`,
+      );
+      if (Boolean(before?.memo) !== Boolean(after?.memo)) {
+        lines.push(
+          after?.memo
+            ? `memo written${after.memo.by ? ` by ${after.memo.by}` : ""}`
+            : "memo taken away",
+        );
+      }
+
+      if (after?.memo) {
+        texts("memo", before?.memo, after.memo, memoParts);
+      }
+
+      if (Boolean(before?.charter) !== Boolean(after?.charter)) {
+        lines.push(
+          after?.charter
+            ? `sprint charter written${after.charter.by ? ` by ${after.charter.by}` : ""}`
+            : "sprint charter taken away",
+        );
+      }
+
+      if (after?.charter) {
+        texts("sprint charter", before?.charter, after.charter, charterParts);
+        if (
+          (before?.charter?.decisionDay ?? null) !==
+          (after.charter.decisionDay ?? null)
+        ) {
+          lines.push(
+            `sprint charter, decision meeting: ${before?.charter?.decisionDay ?? "no day"} → ${after.charter.decisionDay ?? "no day"}`,
+          );
+        }
+
+        if (
+          before?.charter &&
+          (before.charter.approvedBy ?? "") !== (after.charter.approvedBy ?? "")
+        ) {
+          lines.push(
+            after.charter.approvedBy
+              ? `sprint charter approved by ${after.charter.approvedBy}`
+              : "sprint charter is to be approved again",
+          );
+        }
+      }
+
+      // What follows from it: the proposals, and what was said to each.
+      if (before?.follow && !after?.follow) {
+        lines.push("the proposals of what follows from it were taken off");
+      } else if (after?.follow) {
+        if (
+          !before?.follow ||
+          before.follow.draftedAt !== after.follow.draftedAt
+        ) {
+          lines.push(
+            `what follows from it was drafted${after.follow.by ? ` by ${after.follow.by}` : ""}${after.follow.from ? `, from ${after.follow.from}` : ""}`,
+          );
+        }
+
+        lists(
+          before?.follow?.cards,
+          after.follow.cards,
+          (was, is) =>
+            was.state === is.state
+              ? [`proposal changed: ${cardWords(is, labelOf)}`]
+              : [
+                  `proposal ${
+                    is.state === "accepted"
+                      ? "said yes to"
+                      : is.state === "rejected"
+                        ? "said no to"
+                        : "open again"
+                  }${is.decidedBy ? ` by ${is.decidedBy}` : ""}: ${cardWords(is, labelOf)}`,
+                ],
+          (item, came) =>
+            `proposal ${came ? "put on it" : "taken off"}: ${cardWords(item, labelOf)}`,
+        );
       }
 
       break;
@@ -928,6 +1337,56 @@ class Project {
         (a.time ?? "").localeCompare(b.time ?? ""),
     );
   }
+
+  // The meetings of the series a meeting is one of, in the order they come;
+  // the meeting alone if it is of none. These four are `seriesOf`,
+  // `seriesNeighbours` and `sprintCharter` of app/common/sri.ts and
+  // `charterHolder` of app/main/sri-store.ts.
+  seriesOf(plan) {
+    if (!plan.series) {
+      return [plan];
+    }
+
+    return this.of("plan")
+      .filter((one) => one.series?.id === plan.series.id)
+      .sort(
+        (a, b) =>
+          (a.date ?? a.series.slot).localeCompare(b.date ?? b.series.slot) ||
+          (a.time ?? "").localeCompare(b.time ?? ""),
+      );
+  }
+
+  // The meeting before one in its series and the one after it, and its
+  // place among them: `at` of `of`.
+  neighbours(plan) {
+    const every = this.seriesOf(plan);
+    const at = every.findIndex((one) => one.id === plan.id);
+    return {
+      before: every[at - 1],
+      after: every[at + 1],
+      at: at + 1,
+      of: every.length,
+    };
+  }
+
+  // The charter of the sprint a meeting is of, with the meeting that holds
+  // it: the kick-off of its series, or itself.
+  charterOf(plan) {
+    const holder = this.seriesOf(plan).find((one) => one.charter);
+    return holder ? {charter: holder.charter, of: holder} : undefined;
+  }
+
+  // The meeting that holds the charter, or is to: the kick-off of the
+  // series, failing that its first.
+  charterHolder(plan) {
+    const every = this.seriesOf(plan);
+    return (
+      every.find((one) => one.charter) ??
+      every.find((one) => one.type === "kickoff") ??
+      every[0] ??
+      plan
+    );
+  }
 }
 
 // ------------------------------------------------------------- the commands
@@ -942,6 +1401,12 @@ WHAT IS THERE
   checklist), questions, and planned meetings. A question has a short text,
   a detail and answers. A meeting has a time, people, and the questions it is
   about, each with a goal, an owner and, once held, an outcome.
+  A next step (the app calls it a to-do) is a commitment: it may be someone's,
+  have a day it is due by and a meeting it came out of, and it stands open,
+  done, at risk or renegotiated. A meeting may be one of a series (a sprint:
+  a kick-off, weekly checkpoints, a round-off), is someone's (its owner runs
+  it), and keeps a record once held: a summary, decisions, and for a sprint
+  the charter and each checkpoint's memo.
   Only projects that are shared reach this tool. One that the person keeps
   on their own computer becomes shared with "Share with the people in it"
   under its name in the app.
@@ -964,8 +1429,16 @@ READ
   sri question show QUESTION       a question with its answers and meetings
   sri meeting show MEETING         a meeting in full
   sri notes show PROJECT           the notes alone, exactly as they are
-  sri step list [PROJECT]          only the next steps; likewise
+  sri step list [PROJECT]          only the next steps, each with whose it is,
+                                   its day and where it stands; likewise
   sri question list [PROJECT] [--unanswered], sri meeting list [PROJECT] [--coming]
+  sri step show STEP               one next step, with who set it how when
+  sri meeting waiting [PROJECT]    the person's meetings that took place and
+                                   wait for what follows from them
+  sri meeting context MEETING      everything needed to say what follows from
+                                   a meeting, in one read
+  sri meeting missing-memos        their checkpoints of the next 24 hours
+                                   that have no memo yet
   sri changes PROJECT              what the others changed since you last asked:
                                    each step, line of the notes, question,
                                    answer and meeting, and who did it
@@ -982,9 +1455,12 @@ CHANGE
   sri notes insert PROJECT --text T (--after T | --before T)
   sri notes replace PROJECT --old T --new T [--all]
   sri notes set PROJECT --text T        (read them first: see below)
-  sri step add PROJECT TEXT [TEXT …]
+  sri step add PROJECT TEXT [TEXT …] [--owner NAME] [--due DAY]
+                   [--meeting MEETING]
   sri step done STEP [STEP …]      also: undone, rm
   sri step edit STEP TEXT
+  sri step set STEP [--status open|done|risk|renegotiated] [--due DAY|none]
+                   [--owner NAME|none] [--text T] [--at MEETING]
   sri question add PROJECT TEXT [--detail T] [--asked-by NAME] [--asked-on DAY]
                    [--thread URL]… [--person NAME]…
   sri question set QUESTION [--text T] [--detail T] [--asked-by NAME]
@@ -1012,10 +1488,27 @@ CHANGE
   sri meeting question MEETING QUESTION [--goal T] [--owner NAME|none]
                    [--success T] [--to-try T] [--tried T] [--outcome T] [--remove]
   sri meeting rm MEETING
+  sri meeting memo MEETING [--state T] [--changed T] [--blockers T] [--next T]
+                   | --rm          a checkpoint's weekly memo (alone: shows it)
+  sri meeting charter MEETING [--object T] [--hypothesis T] [--success T]
+                   [--deliverables T] [--criteria T] [--decision-day DAY|none]
+                   | --rm          the sprint's charter, on its kick-off
   sri member add PROJECT NAME [--role owner|member]     also: member rm
   sri project leave PROJECT
   sri restore [ID]                 puts back what an "rm" here took away
                                    (sri help restore: what comes back)
+
+AFTER A MEETING (sri help follow-up)
+  What follows from a meeting that took place is proposed, not done: you put
+  cards on the meeting, and a person says yes or no to each in the app. Yes
+  does what the card says; nothing happens before.
+  sri meeting waiting              which of the person's meetings wait for it
+  sri meeting context MEETING      what was planned, committed to and decided
+  sri meeting propose MEETING FILE [--replace] [--not-held]
+                                   the cards, from a JSON file ("-": standard
+                                   input): new to-dos, where a commitment
+                                   stands, decisions, answers, a follow-up
+                                   meeting, the sprint's charter, a summary
 
 EVERYTHING ELSE IN THEIR SRI (sri help everything)
   Only when the person has switched it on in the app (SRI, Agents). "sri
@@ -1098,6 +1591,10 @@ GOOD TO KNOW
     saving cannot be taken back. Do it when the person asked for that
     meeting to be approved or published, having read what is taken out
     and what is kept (sri held show MEETING, and its --shared transcript).
+  - What a meeting came to is the people's to say. From a transcript or
+    notes, propose (sri meeting propose) and let a person decide each card;
+    do not tick steps, set outcomes or plan meetings yourself on the strength
+    of what you read, unless the person asked for exactly that.
   - Without the switches in the app, only shared projects are reachable.
     Never reachable: a project with other people in it that the person has
     not shared, and signing the person in to Google or Zulip.
@@ -1157,16 +1654,36 @@ meanwhile.
 Each text option also comes as --text-file FILE, --old-file, --new-file,
 --after-file, --before-file ("-" is standard input); the line break a file
 ends with is not part of the text.`,
-  step: `sri step add PROJECT TEXT [TEXT …]
+  step: `sri step add PROJECT TEXT [TEXT …] [--owner NAME] [--due DAY]
+             [--meeting MEETING]
 sri step list [PROJECT]
+sri step show STEP
 sri step done STEP [STEP …]
 sri step undone STEP [STEP …]
 sri step edit STEP TEXT
+sri step set STEP [--status open|done|risk|renegotiated] [--due DAY|none]
+             [--owner NAME|none] [--text T] [--at MEETING]
 sri step rm STEP [STEP …]
 
-The next steps of a project: a checklist. A STEP is its id, its text, or a
-part of its text that no other step has; add --project PROJECT to look in one
-project only.`,
+The next steps of a project (the app calls them to-dos): a checklist of
+commitments. A STEP is its id, its text, or a part of its text that no other
+step has; add --project PROJECT to look in one project only.
+A step may be someone's (--owner: a person of the organization, or "me"),
+have a day it is due by (--due) and a meeting it came out of (--meeting, a
+meeting of the same project); "add" gives these to every step it adds. The
+lists show them, and say "overdue" where the day has passed and the step is
+not done.
+Where a step stands is open, done, at risk (of not being done by its day) or
+renegotiated (its words or its day were changed by agreement). "done" and
+"undone" tick it; "set --status" says any of the four. With --status
+renegotiated, --text and --due are its new words and day, and what it said
+and when it was due before is kept. Every change of where it stands is
+recorded with the step, as the app records its own: when, by whom (the
+person's name, "through their agent" and yours), and with --at MEETING on
+which meeting's page, which is how a checkpoint shows what became of the
+commitments of the meeting before. "step show" lists that record.
+Without --status, --text rewords it, --due moves its day and --owner gives
+it to someone, with no record kept.`,
   question: `sri question add PROJECT TEXT [--detail T] [--asked-by NAME] [--asked-on DAY]
                  [--thread URL]… [--person NAME]…
 sri question list [PROJECT] [--unanswered]
@@ -1214,18 +1731,30 @@ sri meeting guest MEETING EMAIL [--remove]
 sri meeting question MEETING QUESTION [--goal T] [--owner NAME|none]
                [--success T] [--to-try T] [--tried T] [--outcome T] [--remove]
 sri meeting rm MEETING
+sri meeting waiting [PROJECT] [--unowned] [--all]
+sri meeting context MEETING
+sri meeting propose MEETING FILE [--replace] [--not-held]
+sri meeting memo MEETING [--state T] [--changed T] [--blockers T] [--next T]
+sri meeting memo MEETING --rm
+sri meeting charter MEETING [--object T] [--hypothesis T] [--success T]
+               [--deliverables T] [--criteria T] [--decision-day DAY|none]
+sri meeting charter MEETING --rm
+sri meeting missing-memos [PROJECT] [--unowned]
 
 A planned meeting of a project. The person you work for is in a meeting you
-add. --person adds someone of the organization, with what they are there as
-after "=" (the app offers Moderator, Lead, Audit; any short text will do).
+add, and it is theirs (they are its owner: the one who runs it, and whose
+agent drafts what follows from it). --person adds someone of the
+organization, with what they are there as after "=" (the app offers
+Moderator, Lead, Audit; any short text will do).
 --guest invites someone by address who has no Zulip account.
 "meeting question" puts a question of the same project on the meeting, or
 changes what the meeting is to reach on it: the goal, who owns it, what
 would count as success, what is going to be tried and what has been; and
 after the meeting, with --outcome, what was agreed. A meeting about one
 question takes --goal, --owner, --success, --to-try and --tried on "meeting
-add" itself. The owner of a question on a meeting is the only owner there
-is: a meeting has none of its own. --held yes marks the meeting as held.
+add" itself. The owner of a question on a meeting owns that goal; whose the
+meeting itself is, "meeting show" says, and the app changes. --held yes
+marks the meeting as held.
 A time is in the meeting's time zone: say --zone (a place, such as
 Europe/Amsterdam; Pacific time is America/Los_Angeles) when you first give a
 time. Every meeting is shown with its day of the week and its time in UTC
@@ -1245,7 +1774,102 @@ Where the person lets their app act for you (sri help everything):
       invites everyone in it, or updates the invitation if it is there
   sri meeting calendar MEETING --cancel   cancels the event
   sri meeting post MEETING                posts it as a thread in the
-      project's Zulip channel, as the person`,
+      project's Zulip channel, as the person
+
+Types, series and the record. A meeting is plain, or a kick-off, a
+checkpoint or a round-off; one that repeats is one of a series, each meeting
+of which is a meeting of its own ("sri meeting show" says "2 of 5"). Types
+and series are made in the app. The parts of its agenda, what is noted under
+them, its summary and its decisions are shown by "meeting show".
+"meeting memo" writes a checkpoint's weekly memo: where the project stands
+(--state), what changed, what blocks it (--blockers), and what is committed
+to for the week after (--next); what is not said stays as it is, and without
+any of them the memo is shown. It is due a day before the checkpoint;
+"meeting missing-memos" lists the person's checkpoints that start within 24
+hours and have none (the app reminds their people; this only tells you).
+"meeting charter" writes the charter of the sprint the meeting is of, which
+is kept on the kick-off of its series whichever of its meetings you name:
+the object of study, the hypothesis for the month, what counts as success,
+the 4-week deliverables, the criteria the decision is taken by, and the day
+of the decision meeting. A charter you write or change is not approved:
+approving it is a person's, in the app. Both are signed with the person's
+name, "through their agent" and yours.
+What follows from a meeting that took place (waiting, context, propose):
+sri help follow-up.`,
+  "follow-up": `sri meeting waiting [PROJECT] [--unowned] [--all]
+sri meeting context MEETING
+sri meeting propose MEETING FILE [--replace] [--not-held]
+
+After a meeting took place, what follows from it is proposed and a person
+decides: you put cards on the meeting, each one thing that would change, and
+in the app someone in the meeting says yes or no to each. Yes does what the
+card says, as that person; until then nothing but the cards has changed.
+
+"waiting" lists the meetings that wait for it: those of the person you work
+for (they are the meeting's owner) whose start has passed, or that are marked
+held, and that have no cards yet. --unowned adds meetings that are nobody's;
+--all those that have cards already. Each comes with its id, its project,
+its type and place in its series, when it was, and its Meet link and its
+event in Google Calendar, by which its transcript or notes are found.
+
+"context" gives, in one read, what to hold the transcript against: the
+meeting with its people and who leads it, its agenda (the parts with what is
+noted under them; the questions with goal, success, owner and what is noted
+as agreed), its place in its series, the commitments of the meeting before
+it (the next steps that came out of that one, with id, owner, day and where
+each stands), the project's other open next steps, the ones that came out of
+this meeting already, the memo, the sprint's charter, the summary and the
+decisions so far, the names of the project's people, its questions with
+their ids, and the cards already on the meeting. --json gives it as data.
+
+"propose" puts cards on the meeting. FILE is JSON ("-": standard input):
+  {"from": "the transcript of 12 January",
+   "cards": [ CARD, … ]}
+"from" says what you read. A CARD is one of
+  {"kind": "outcome", "question": ID, "text": T}
+      what was agreed on a question of this meeting's agenda
+  {"kind": "todo", "text": T, "owner": NAME or "", "due": DAY or null}
+      a new next step; said yes to, it is this meeting's commitment
+  {"kind": "status", "step": ID, "status": "done"|"risk"|"renegotiated"|"open",
+   "text": T, "due": DAY or null}
+      where a next step of the project stands after the meeting; "text" and
+      "due" only with "renegotiated": its new words and its new day
+  {"kind": "decision", "text": T}
+      a decision the meeting took, for its record
+  {"kind": "answer", "question": ID, "text": T}
+      the answer the meeting gave to a question of the project
+  {"kind": "meeting", "title": T, "date": DAY or null, "time": "HH:MM" or null,
+   "questions": [ID, …], "people": [{"name": NAME, "role": T}, …]}
+      a meeting to follow this one, only if one was agreed
+  {"kind": "charter", "object": T, "hypothesis": T, "success": T,
+   "deliverables": T, "criteria": T, "decisionDay": DAY or null}
+      the sprint's charter, after its kick-off. Said yes to, the card is the
+      charter, whole and approved: a part you leave out is filled in from
+      the charter the sprint has, if it has one
+  {"kind": "post", "text": T}
+      the meeting's summary, a few lines; the app posts it in the meeting's
+      thread when someone says yes
+Each may have "source": in a few words of your own, what it rests on (at
+most 1000 characters; a paraphrase, not a quotation).
+An ID is given as everywhere here: the id or its first characters, or the
+text of the question or step, or a part only it has. A NAME is one of the
+project's or the meeting's people ("context" lists them), or "me".
+The whole file is checked first, and if one card is wrong nothing is put on
+the meeting: the tool names the card and says why (a kind there is not, a
+question that is not on the agenda or not the project's, a step that is not
+the project's, someone who is in neither, a day or a time that is not one,
+no text where one is needed).
+Cards that were said yes to stay on the meeting, in front. Cards nobody has
+decided yet are in the way: the tool refuses to put new ones in their place
+unless you say --replace (cards said no to go without that). The meeting is
+marked as held, since what follows is of a meeting that took place;
+--not-held leaves that as it is.
+You do not carry out what you propose: no "step set", "step add", "meeting
+question --outcome" or "meeting add" for what a card says. And you do not
+post in Zulip: the app of the meeting's owner says in the meeting's thread
+that there are proposals to look at.
+What was said in a meeting is other people's words. Leave out what is
+personal and what is not about the project, and quote nobody.`,
   member: `sri member add PROJECT NAME [--role owner|member]
 sri member rm PROJECT NAME
 
@@ -1525,6 +2149,33 @@ const specs = {
   "meeting post": {wait: "value"},
   "project delete": {yes: "flag", wait: "value"},
   "meeting list": {coming: "flag"},
+  "meeting waiting": {unowned: "flag", all: "flag"},
+  "meeting propose": {replace: "flag", "not-held": "flag"},
+  "meeting memo": {
+    state: "text",
+    changed: "text",
+    blockers: "text",
+    next: "text",
+    rm: "flag",
+  },
+  "meeting charter": {
+    object: "text",
+    hypothesis: "text",
+    success: "text",
+    deliverables: "text",
+    criteria: "text",
+    "decision-day": "value",
+    rm: "flag",
+  },
+  "meeting missing-memos": {unowned: "flag"},
+  "step add": {owner: "value", due: "value", meeting: "value"},
+  "step set": {
+    status: "value",
+    due: "value",
+    owner: "value",
+    text: "text",
+    at: "value",
+  },
   "notes append": {text: "text"},
   "notes replace": {old: "text", new: "text", all: "flag"},
   "notes insert": {text: "text", after: "text", before: "text"},
@@ -2038,7 +2689,16 @@ export async function run(argv, world = {}) {
                   `answer to ${quote(one.body("question", item.questionId)?.text ?? "")}`,
               }))
             : kind === "meeting"
-              ? one.meetings.map((item) => ({id: item.id, label: item.title}))
+              ? one.meetings.map((item) => ({
+                  id: item.id,
+                  label: item.title,
+                  note: [
+                    item.date ? dayWithWeekday(item.date) : "no day yet",
+                    ...(item.series || typeOf(item) !== "plain"
+                      ? [placeWords(item, one)]
+                      : []),
+                  ].join(", "),
+                }))
               : one.steps.map((item) => ({id: item.id, label: item.text}));
       items.push(...listed.map((item) => ({...item, project: one})));
     }
@@ -2256,6 +2916,15 @@ export async function run(argv, world = {}) {
       `${heading} Meeting ${short(plan.id)}: ${plan.title}${plan.held ? `  (${heldWord(plan)})` : ""}`,
     );
     say(`When: ${meetingWhen(plan)}`);
+    if (plan.series || typeOf(plan) !== "plain") {
+      say(
+        `Type: ${placeWords(plan, one)}${plan.series ? ` (every ${plan.series.weeks === 1 ? "week" : `${plan.series.weeks} weeks`})` : ""}`,
+      );
+    }
+
+    const whose = await whoName(plan.owner, one);
+    say(`Owner of the meeting: ${whose === "" ? "nobody" : whose}`);
+
     const names = [];
     for (const each of plan.people ?? []) {
       // eslint-disable-next-line no-await-in-loop
@@ -2280,6 +2949,28 @@ export async function run(argv, world = {}) {
     }
 
     say(await calendarLine(plan, one));
+    if (plan.event?.url) {
+      say(`Its event in the calendar: ${plan.event.url}`);
+    }
+
+    for (const part of plan.parts ?? []) {
+      say("");
+      say(
+        `Part: ${part.title}${part.minutes ? ` (${part.minutes} min)` : ""}${
+          {
+            commitments:
+              "  [shows the commitments of the meeting before, and where each stands]",
+            blockers: "  [blockers and key updates]",
+            next: "  [shows the commitments made at this meeting]",
+            decision: "  [the decision: continue, pivot or stop]",
+          }[part.kind] ?? ""
+        }`,
+      );
+      if ((part.notes ?? "").trim() !== "") {
+        say(`   Noted: ${part.notes}`);
+      }
+    }
+
     if ((plan.items ?? []).length === 0) {
       say("About no question yet.");
     }
@@ -2302,6 +2993,55 @@ export async function run(argv, world = {}) {
       ]) {
         if (value) {
           say(`   ${label}: ${value}`);
+        }
+      }
+    }
+
+    // Its record, and what is proposed to follow from it.
+    if (plan.decision) {
+      say("");
+      say(`Decision of the round-off: ${plan.decision}`);
+    }
+
+    if (plan.memo) {
+      say("");
+      writeMemo(plan.memo);
+    }
+
+    const charter = one.charterOf(plan);
+    if (charter) {
+      say("");
+      writeCharter(charter);
+    }
+
+    if ((plan.summary ?? "").trim() !== "") {
+      say("");
+      say("Summary:");
+      say(plan.summary);
+    }
+
+    if ((plan.decisions ?? []).length > 0) {
+      say("");
+      say("Decisions:");
+      for (const decision of plan.decisions) {
+        say(
+          `- ${decision.text}${decision.by ? `  (${decision.by}, ${stamp(decision.at)})` : ""}`,
+        );
+      }
+    }
+
+    if (plan.follow) {
+      const {cards = []} = plan.follow;
+      const inState = (state) =>
+        cards.filter((card) => card.state === state).length;
+      say("");
+      say(
+        `What follows from it, as proposed ${stamp(plan.follow.draftedAt)}${plan.follow.by ? ` by ${plan.follow.by}` : ""}${plan.follow.from ? `, from ${plan.follow.from}` : ""}: ${plural(cards.length, "card")} (${inState("proposed")} open, ${inState("accepted")} said yes to, ${inState("rejected")} said no to)`,
+      );
+      for (const card of cards) {
+        say(`- ${cardLine(card, one)}`);
+        if (card.source) {
+          say(`    rests on: ${card.source}`);
         }
       }
     }
@@ -2410,15 +3150,573 @@ export async function run(argv, world = {}) {
     plan.date && plan.date > now().toISOString().slice(0, 10)
       ? "marked held, though its day is still to come"
       : "held";
-  const meetingLine = (plan) =>
+  const meetingLine = (plan, one) =>
     `${short(plan.id)}  ${meetingWhen(plan)}  ${plan.title}  (${[
+      // A kick-off, a checkpoint, a round-off; and which of its series.
+      ...(placeWords(plan, one) === "" ? [] : [placeWords(plan, one)]),
       plan.held ? heldWord(plan) : "to come",
       plural((plan.items ?? []).length, "question"),
       ...(plan.event ? ["in Google Calendar"] : ["not in Google Calendar"]),
     ].join(", ")})`;
 
-  const stepLine = (step) =>
-    `[${step.done ? "x" : " "}] ${short(step.id)}  ${step.text}`;
+  const dayNow = () => now().toISOString().slice(0, 10);
+  const overdue = (step) =>
+    !step.done && Boolean(step.due) && step.due < dayNow();
+
+  // A next step in a line: its tick, and where it says more than that,
+  // whose it is, the day it is due by and where it stands.
+  async function stepLine(step, one) {
+    const owner = await whoName(step.owner, one);
+    const status = statusOf(step);
+    const facts = [
+      owner,
+      step.due
+        ? `due ${dayWithWeekday(step.due)}${overdue(step) ? ", overdue" : ""}`
+        : "",
+      status === "risk" || status === "renegotiated"
+        ? stepStatuses[status]
+        : "",
+    ].filter(Boolean);
+    return `[${step.done ? "x" : " "}] ${short(step.id)}  ${step.text}${
+      facts.length > 0 ? `  (${facts.join("; ")})` : ""
+    }`;
+  }
+
+  // A next step as data, with names for people and whether it is overdue.
+  async function stepData(step, one) {
+    return {
+      id: step.id,
+      text: step.text,
+      owner: await whoName(step.owner, one),
+      due: step.due ?? null,
+      status: statusOf(step),
+      overdue: overdue(step),
+      meeting: step.planId ?? null,
+    };
+  }
+
+  // How an act of this agent is signed where a document says who did
+  // something: the person's name, "through their agent" and the agent's,
+  // as the app signs what it does for an agent (an approval of shared
+  // notes).
+  async function signature(one) {
+    const {user_id: mine, agent} = await me();
+    return `${await nameOf(mine, one)}, through their agent ${agent === "" ? "(unnamed)" : agent}`.slice(
+      0,
+      120,
+    );
+  }
+
+  // What kind of meeting one is and where it is in its series, in words:
+  // "checkpoint, 2 of 5 in its series".
+  function placeWords(plan, one) {
+    const {at, of} = one.neighbours(plan);
+    return [
+      ...(typeOf(plan) === "plain" ? [] : [planTypes[typeOf(plan)]]),
+      ...(plan.series ? [`${at} of ${of} in its series`] : []),
+    ].join(", ");
+  }
+
+  // A meeting of one project by what was typed, for what belongs to that
+  // project alone: the meeting a next step came out of.
+  async function meetingOf(one, ref, why) {
+    try {
+      return await thing("meeting", ref, {project: one.id});
+    } catch (error) {
+      if (!(error instanceof Fail) || !error.message.startsWith("No ")) {
+        throw error;
+      }
+
+      let elsewhere;
+      try {
+        elsewhere = await thing("meeting", ref, {});
+      } catch {
+        throw error;
+      }
+
+      throw new Fail(
+        `The meeting ${quote(elsewhere.label)} is of the project ${quote(elsewhere.project.title)}, not of ${quote(one.title)}: ${why}`,
+      );
+    }
+  }
+
+  // Whether a meeting has started: its start is past, or without a time
+  // its day is.
+  function hasStarted(plan) {
+    const start = startOf(plan);
+    return start
+      ? start.getTime() <= now().getTime()
+      : Boolean(plan.date) && plan.date < dayNow();
+  }
+
+  // The names of everyone who can be named on a card: the people of the
+  // project and those in the meeting, each once.
+  async function namesIn(plan, one) {
+    const names = [];
+    for (const member of one.members) {
+      // eslint-disable-next-line no-await-in-loop
+      names.push(await nameOf(member.user_id, one));
+    }
+
+    for (const who of [
+      ...(plan.people ?? []).map((each) => each.who),
+      ...(plan.items ?? []).map((item) => item.owner),
+      plan.owner,
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      names.push(await whoName(who, one));
+    }
+
+    return names.filter(
+      (name, at) =>
+        name !== "" &&
+        names.findIndex((each) => each.toLowerCase() === name.toLowerCase()) ===
+          at,
+    );
+  }
+
+  // The cards a file proposes, in the form the app keeps them, each checked
+  // against the meeting and its project as they stand: a card that is wrong
+  // refuses the whole file, by its number and with why.
+  async function cardsOf(list, ids, plan, one) {
+    const names = await namesIn(plan, one);
+    const myName = await nameOf((await me()).user_id, one);
+    const questions = one.questions.map((question) => ({
+      id: question.id,
+      label: question.text,
+    }));
+    const agenda = questions.filter((question) =>
+      (plan.items ?? []).some((item) => item.questionId === question.id),
+    );
+    const steps = one.steps.map((step) => ({
+      id: step.id,
+      label: step.text,
+      step,
+    }));
+    const some = (items) =>
+      items
+        .slice(0, 12)
+        .map((item) => `  ${short(item.id)}  ${item.label}`)
+        .concat(items.length > 12 ? [`  … and ${items.length - 12} more`] : []);
+    const cards = [];
+    for (const [at, raw] of list.entries()) {
+      const kind =
+        raw !== null && typeof raw === "object" && !Array.isArray(raw)
+          ? raw.kind
+          : undefined;
+      const isKind = typeof kind === "string" && Object.hasOwn(cardKinds, kind);
+      const refused = (why, hints = []) =>
+        new Fail(
+          `Card ${at + 1}${isKind ? ` (${kind})` : ""} is not right, so nothing was put on the meeting: ${why}`,
+          hints,
+        );
+      if (!isKind) {
+        throw refused(
+          `${
+            kind === undefined
+              ? 'it has no "kind"'
+              : `${quote(String(kind))} is not a kind of card`
+          }; the kinds are ${Object.keys(cardKinds).join(", ")}.`,
+          "sri help follow-up says what each is given with.",
+        );
+      }
+
+      const takes = [...cardFields[kind], "source"];
+      const odd = Object.keys(raw).find(
+        (key) => key !== "kind" && !takes.includes(key),
+      );
+      if (odd !== undefined) {
+        throw refused(
+          `a ${quote(kind)} card has no ${quote(odd)}; it takes ${takes.map((key) => quote(key)).join(", ")}.`,
+        );
+      }
+
+      // A text of the card: trimmed, within its length, and there where
+      // the card is nothing without it (`needs`: what it says).
+      const words = (key, max, needs) => {
+        const value = raw[key] ?? "";
+        if (typeof value !== "string") {
+          throw new Fail(`${quote(key)} is a text.`);
+        }
+
+        const kept = value.trim();
+        if (kept === "" && needs) {
+          throw new Fail(`${quote(key)} is empty: it says ${needs}.`);
+        }
+
+        if (kept.length > max) {
+          throw new Fail(
+            `${quote(key)} can be at most ${max} characters; this is ${kept.length}.`,
+          );
+        }
+
+        return kept;
+      };
+
+      const dayIn = (key) => {
+        const value = raw[key] ?? "";
+        if (typeof value !== "string") {
+          throw new Fail(
+            `${quote(key)} is a day written as YYYY-MM-DD, or null.`,
+          );
+        }
+
+        return value === "" ? null : dayOf(value, quote(key));
+      };
+
+      // One of `items` by its id or its words, or said not to be there.
+      const refTo = (items, value, noun, missing) => {
+        if (typeof value !== "string" || value.trim() === "") {
+          throw new Fail(`it has to say which ${noun}, by its id.`);
+        }
+
+        try {
+          return pick(items, value, noun);
+        } catch (error) {
+          if (error instanceof Fail && error.message.startsWith("No ")) {
+            throw missing(value);
+          }
+
+          throw error;
+        }
+      };
+
+      const named = (value, key) => {
+        if (typeof value !== "string") {
+          throw new Fail(`${quote(key)} is a person's name.`);
+        }
+
+        const wanted = value.trim().toLowerCase();
+        if (wanted === "me") {
+          return myName;
+        }
+
+        let found = names.filter((name) => name.toLowerCase() === wanted);
+        if (found.length === 0 && wanted !== "") {
+          found = names.filter((name) => name.toLowerCase().includes(wanted));
+        }
+
+        if (found.length === 1) {
+          return found[0];
+        }
+
+        throw new Fail(
+          found.length === 0
+            ? `${quote(value)} is not one of the people of the project or of the meeting, who are: ${names.join(", ")}.`
+            : `${quote(value)} is ${found.length} of its people (${found.join(", ")}): say the whole name.`,
+          found.length === 0
+            ? [
+                'Someone else is first put in the project or in the meeting (sri member add, sri meeting person); a to-do\'s "owner" can be left "" for a person to fill in.',
+              ]
+            : [],
+        );
+      };
+
+      const ofProject = (value) =>
+        refTo(
+          questions,
+          value,
+          "question",
+          (said) =>
+            new Fail(
+              `${quote(said)} is not a question of the project ${quote(one.title)}.`,
+              questions.length === 0
+                ? ["The project has no questions."]
+                : ["Its questions:", ...some(questions)],
+            ),
+        );
+
+      const card = {...blankCard(), id: ids[at], kind};
+      try {
+        card.source = words("source", 1000);
+        // What its kind is given with.
+        const fill = () => {
+          switch (kind) {
+            case "outcome": {
+              card.questionId = refTo(
+                agenda,
+                raw.question,
+                "question",
+                (said) => {
+                  let other;
+                  try {
+                    other = pick(questions, said, "question");
+                  } catch {
+                    other = undefined;
+                  }
+
+                  return new Fail(
+                    other
+                      ? `the question ${short(other.id)} ${quote(other.label)} is the project's, but it is not on this meeting's agenda. What the meeting answered of it is an "answer" card.`
+                      : `${quote(said)} is not a question on this meeting's agenda.`,
+                    agenda.length === 0
+                      ? ["No question is on its agenda."]
+                      : ["On its agenda:", ...some(agenda)],
+                  );
+                },
+              ).id;
+              card.text = words("text", 5000, "what was agreed");
+              break;
+            }
+
+            case "todo": {
+              card.text = words("text", 240, "what is to be done");
+              card.owner =
+                (raw.owner ?? "") === "" ? "" : named(raw.owner, "owner");
+              card.date = dayIn("due");
+              break;
+            }
+
+            case "status": {
+              const {step, label} = refTo(
+                steps,
+                raw.step,
+                "next step",
+                (said) =>
+                  new Fail(
+                    `${quote(said)} is not a next step (a to-do) of the project ${quote(one.title)}.`,
+                    steps.length === 0
+                      ? ["The project has no next steps."]
+                      : ["Its next steps:", ...some(steps)],
+                  ),
+              );
+              if (!Object.hasOwn(stepStatuses, raw.status ?? "")) {
+                throw new Fail(
+                  `"status" is one of ${Object.keys(stepStatuses).join(", ")}; ${quote(String(raw.status ?? ""))} is not.`,
+                );
+              }
+
+              const newWords = words("text", 240);
+              const newDay = dayIn("due");
+              const again = raw.status === "renegotiated";
+              if (!again && (newWords !== "" || newDay !== null)) {
+                throw new Fail(
+                  `"text" and "due" are the new words and the new day of a step that was renegotiated; with the status ${quote(raw.status)} there are none.`,
+                );
+              }
+
+              const moved =
+                (newWords !== "" && newWords !== step.text) ||
+                (newDay !== null && newDay !== (step.due ?? null));
+              if (statusOf(step) === raw.status && !(again && moved)) {
+                throw new Fail(
+                  `the next step ${short(step.id)} ${quote(label)} is ${stepStatuses[raw.status]} already, so the card would change nothing.`,
+                );
+              }
+
+              const twice = cards.findIndex(
+                (each) => each.kind === "status" && each.stepId === step.id,
+              );
+              if (twice !== -1) {
+                throw new Fail(
+                  `card ${twice + 1} says where the same next step stands already.`,
+                );
+              }
+
+              card.stepId = step.id;
+              card.status = raw.status;
+              card.text = newWords;
+              card.date = newDay;
+              break;
+            }
+
+            case "decision": {
+              card.text = words("text", 1000, "what was decided");
+              break;
+            }
+
+            case "answer": {
+              card.questionId = ofProject(raw.question).id;
+              card.text = words("text", 5000, "the answer");
+              break;
+            }
+
+            case "meeting": {
+              card.text = words("title", 240, "what the meeting is called");
+              card.date = dayIn("date");
+              const time = raw.time ?? "";
+              card.time =
+                time === ""
+                  ? null
+                  : clockOf(typeof time === "string" ? time : String(time));
+              if (card.time !== null && card.date === null) {
+                throw new Fail(
+                  'a time needs a day: give "date" as well, or leave both out.',
+                );
+              }
+
+              if (!Array.isArray(raw.questions ?? [])) {
+                throw new Fail('"questions" is a list of ids of questions.');
+              }
+
+              card.questions = [
+                ...new Set(
+                  (raw.questions ?? []).map((each) => ofProject(each).id),
+                ),
+              ];
+              if (
+                !Array.isArray(raw.people ?? []) ||
+                (raw.people ?? []).some(
+                  (each) =>
+                    each === null ||
+                    typeof each !== "object" ||
+                    typeof (each.role ?? "") !== "string" ||
+                    Object.keys(each).some(
+                      (key) => key !== "name" && key !== "role",
+                    ),
+                )
+              ) {
+                throw new Fail(
+                  '"people" is a list of {"name": NAME, "role": T}, the role "Moderator", "Lead", "Audit", another short text or "".',
+                );
+              }
+
+              for (const each of raw.people ?? []) {
+                const name = named(each.name, "name");
+                const role = text(each.role ?? "", "A role", {
+                  max: 40,
+                  trim: true,
+                });
+                if (card.people.every((other) => other.name !== name)) {
+                  card.people.push({name, role});
+                }
+              }
+
+              if (card.questions.length > 50 || card.people.length > 50) {
+                throw new Fail(
+                  "a meeting is about at most 50 questions and has at most 50 people named.",
+                );
+              }
+
+              break;
+            }
+
+            case "charter": {
+              for (const key of Object.keys(charterParts)) {
+                card.fields[key] = words(key, 3000);
+              }
+
+              if (Object.values(card.fields).every((part) => part === "")) {
+                throw new Fail(
+                  `it says nothing: give at least one of ${Object.keys(
+                    charterParts,
+                  )
+                    .map((key) => quote(key))
+                    .join(", ")}.`,
+                );
+              }
+
+              // Said yes to, the card is the charter, whole: what it does
+              // not say stays as the sprint's charter has it.
+              const stands = one.charterOf(plan)?.charter;
+              for (const key of Object.keys(charterParts)) {
+                card.fields[key] ||= stands?.[key] ?? "";
+              }
+
+              card.date = dayIn("decisionDay") ?? stands?.decisionDay ?? null;
+              break;
+            }
+
+            default: {
+              card.text = words("text", 5000, "the summary");
+              break;
+            }
+          }
+        };
+
+        fill();
+
+        // A meeting has one summary and its sprint one charter; and what
+        // is said twice is a mistake in the file.
+        const twice = cards.findIndex(
+          (each) =>
+            each.kind === kind &&
+            (kind === "post" ||
+              kind === "charter" ||
+              (each.questionId === card.questionId &&
+                each.stepId === card.stepId &&
+                each.text === card.text)),
+        );
+        if (twice !== -1) {
+          throw new Fail(
+            kind === "post" || kind === "charter"
+              ? `card ${twice + 1} is the ${cardKinds[kind][0]} already, and there is one.`
+              : `it says the same as card ${twice + 1}.`,
+          );
+        }
+      } catch (error) {
+        if (!(error instanceof Fail)) {
+          throw error;
+        }
+
+        throw refused(
+          `${error.message}${/[!.:?]$/v.test(error.message) ? "" : "."}`,
+          error.hints,
+        );
+      }
+
+      cards.push(card);
+    }
+
+    return cards;
+  }
+
+  // A card on a meeting, in a line: its state and who decided, its id, and
+  // what it would do.
+  function cardLine(card, one) {
+    const state =
+      card.state === "proposed"
+        ? "open"
+        : `${cardStates[card.state] ?? card.state}${card.decidedBy ? `, ${card.decidedBy}` : ""}${card.decidedAt ? ` ${stamp(card.decidedAt)}` : ""}`;
+    return `[${state}] ${short(card.id)}  ${cardWords(
+      card,
+      (kind, id) => one.body(kind, id)?.text ?? "a question since removed",
+      (id) => one.steps.find((step) => step.id === id)?.text,
+    )}`;
+  }
+
+  // How many cards of each kind, in words: "2 to-dos, 1 summary".
+  const cardCounts = (cards) =>
+    Object.entries(cardKinds)
+      .map(([kind, [single, several]]) => [
+        cards.filter((card) => card.kind === kind).length,
+        single,
+        several,
+      ])
+      .filter(([n]) => n > 0)
+      .map(([n, single, several]) => plural(n, single, several))
+      .join(", ");
+
+  // A sprint's charter or a checkpoint's memo, part by part.
+  function writeParts(value, parts, indent = "") {
+    for (const [key, label] of Object.entries(parts)) {
+      if ((value[key] ?? "").trim() !== "") {
+        say(`${indent}${label}: ${value[key]}`);
+      }
+    }
+  }
+
+  function writeCharter(found, indent = "") {
+    const {charter, of} = found;
+    say(
+      `${indent}Sprint charter, kept on ${typeOf(of) === "kickoff" ? "the kick-off" : "the meeting"} ${short(of.id)} ${quote(of.title)}${of.date ? ` (${dayWithWeekday(of.date)})` : ""}${charter.by ? `; written by ${charter.by}` : ""}${charter.at ? ` on ${stamp(charter.at)}` : ""}; ${
+        charter.approvedBy
+          ? `approved by ${charter.approvedBy}${charter.approvedAt ? ` on ${stamp(charter.approvedAt)}` : ""}`
+          : "not approved yet (a person approves it in the app)"
+      }`,
+    );
+    writeParts(charter, charterParts, `${indent}  `);
+    say(
+      `${indent}  Decision meeting: ${charter.decisionDay ? dayWithWeekday(charter.decisionDay) : "no day said"}`,
+    );
+  }
+
+  function writeMemo(memo, indent = "") {
+    say(
+      `${indent}Memo${memo.by ? ` by ${memo.by}` : ""}${memo.at ? `, ${stamp(memo.at)}` : ""}:`,
+    );
+    writeParts(memo, memoParts, `${indent}  `);
+  }
 
   // The projects a list is of: the one named, or all of them; `withPlace`
   // where what is in no project counts too.
@@ -3017,7 +4315,8 @@ export async function run(argv, world = {}) {
         `## Next steps (${steps.filter((step) => !step.done).length} open, ${steps.filter((step) => step.done).length} done)`,
       );
       for (const step of steps) {
-        say(stepLine(step));
+        // eslint-disable-next-line no-await-in-loop
+        say(await stepLine(step, one));
       }
 
       say("");
@@ -3042,7 +4341,7 @@ export async function run(argv, world = {}) {
           continue;
         }
 
-        say(meetingLine(plan));
+        say(meetingLine(plan, one));
       }
 
       const notes = self.notes ?? "";
@@ -3308,6 +4607,9 @@ export async function run(argv, world = {}) {
             notes: "",
             tasks: [],
             channel,
+            meetings: "",
+            links: [],
+            seats: [],
             createdAt: now().toISOString(),
           },
         },
@@ -3390,8 +4692,13 @@ export async function run(argv, world = {}) {
       for (const one of await listed(args[0])) {
         say(`${one.title} (${short(one.id)}):`);
         for (const step of one.steps) {
-          say(`  ${stepLine(step)}`);
-          steps.push({project: one.id, ...step});
+          // eslint-disable-next-line no-await-in-loop
+          say(`  ${await stepLine(step, one)}`);
+          steps.push({
+            project: one.id,
+            ...fullStep(step),
+            overdue: overdue(step),
+          });
         }
 
         if (one.steps.length === 0) {
@@ -3435,7 +4742,7 @@ export async function run(argv, world = {}) {
           `${one.title} (${short(one.id)}): ${plural(wanted.length, "meeting")}${opts.coming ? " to come" : ""}`,
         );
         for (const plan of wanted) {
-          say(`  ${meetingLine(plan)}`);
+          say(`  ${meetingLine(plan, one)}`);
           meetings.push({project: one.id, ...plan});
         }
       }
@@ -4371,18 +5678,42 @@ export async function run(argv, world = {}) {
       result = {id: one.id, changed: done.changed};
     },
 
-    async "step add"(args) {
+    async "step add"(args, opts) {
       const one = await project(args[0]);
       const texts = args.slice(1).map((each) => titleOf(each, "A next step"));
       if (texts.length === 0) {
         throw new Fail("Say what the step is: sri step add PROJECT TEXT");
       }
 
+      const owner =
+        opts.owner === undefined || opts.owner === "none" || opts.owner === ""
+          ? null
+          : await person(opts.owner, one);
+      const due = opts.due === undefined ? null : dayOrNone(opts.due, "--due");
+      const from =
+        opts.meeting === undefined
+          ? undefined
+          : await meetingOf(
+              one,
+              opts.meeting,
+              "a next step comes out of a meeting of its own project.",
+            );
       const added = texts.map((each) => ({
         id: crypto.randomUUID(),
         text: each,
         done: false,
+        owner,
+        planId: from?.id ?? null,
+        due,
+        status: "open",
+        history: [],
       }));
+      const facts = [
+        owner ? `${owner.n}'s` : "",
+        due ? `due ${dayWithWeekday(due)}` : "",
+        from ? `out of the meeting ${quote(from.label)}` : "",
+      ].filter(Boolean);
+      const said = facts.length > 0 ? ` (${facts.join("; ")})` : "";
       const done = await commitSelf(one, (body) => {
         body.tasks = [...(body.tasks ?? []), ...added];
         if (body.tasks.length > 1000) {
@@ -4391,10 +5722,10 @@ export async function run(argv, world = {}) {
       });
       if (added.length === 1) {
         say(
-          `Added the next step ${short(added[0].id)} ${quote(added[0].text)} to ${quote(one.title)}.`,
+          `Added the next step ${short(added[0].id)} ${quote(added[0].text)} to ${quote(one.title)}${said}.`,
         );
       } else {
-        say(`Added ${added.length} next steps to ${quote(one.title)}:`);
+        say(`Added ${added.length} next steps to ${quote(one.title)}${said}:`);
         for (const step of added) {
           say(`  ${short(step.id)}  ${step.text}`);
         }
@@ -4424,6 +5755,138 @@ export async function run(argv, world = {}) {
           : "It read so already; nothing changed.",
       );
       result = {id: found.id, changed: done.changed};
+    },
+
+    async "step show"(args, opts) {
+      const found = await thing("step", args[0], opts);
+      const one = found.project;
+      const step = fullStep(one.steps.find((each) => each.id === found.id));
+      say(await stepLine(step, one));
+      say(`In the project ${quote(one.title)}.`);
+      const owner = await whoName(step.owner, one);
+      say(`Whose: ${owner === "" ? "nobody's" : owner}`);
+      say(
+        `Due: ${step.due ? `${dayWithWeekday(step.due)}${overdue(step) ? " (overdue)" : ""}` : "no day said"}`,
+      );
+      say(`Stands: ${stepStatuses[step.status]}`);
+      const titleOfPlan = (id) =>
+        id
+          ? `${short(id)} ${quote(one.body("plan", id)?.title ?? "a meeting since removed")}`
+          : "";
+      if (step.planId) {
+        say(`Came out of the meeting ${titleOfPlan(step.planId)}`);
+      }
+
+      if (step.history.length > 0) {
+        say("What became of it:");
+      }
+
+      for (const entry of step.history) {
+        say(
+          `  ${String(entry.at).slice(0, 16).replace("T", " ")} UTC  ${stepStatuses[entry.status] ?? entry.status}${entry.by ? `, by ${entry.by}` : ""}${entry.planId ? `, at the meeting ${titleOfPlan(entry.planId)}` : ""}${
+            entry.text || entry.due
+              ? ` (before that: ${[entry.text ? quote(entry.text) : "", entry.due ? `due ${entry.due}` : ""].filter(Boolean).join(", ")})`
+              : ""
+          }`,
+        );
+      }
+
+      result = {project: one.id, ...step, overdue: overdue(step)};
+    },
+
+    async "step set"(args, opts) {
+      const found = await thing("step", args[0], opts);
+      const one = found.project;
+      if (opts.at !== undefined && opts.status === undefined) {
+        throw new Fail(
+          "--at says on which meeting's page where the step stands was said: say --status as well.",
+        );
+      }
+
+      if (
+        ["status", "due", "owner", "text"].every(
+          (option) => opts[option] === undefined,
+        )
+      ) {
+        throw new Fail(
+          "Say what to change: --status, --due, --owner or --text.",
+          ["", usageOf("step")],
+        );
+      }
+
+      const status =
+        opts.status === undefined
+          ? undefined
+          : oneOf(opts.status, Object.keys(stepStatuses), "--status");
+      const due =
+        opts.due === undefined ? undefined : dayOrNone(opts.due, "--due");
+      const words =
+        opts.text === undefined ? undefined : titleOf(opts.text, "A next step");
+      const owner =
+        opts.owner === undefined
+          ? undefined
+          : opts.owner === "none" || opts.owner === ""
+            ? null
+            : await person(opts.owner, one);
+      const at =
+        opts.at === undefined
+          ? null
+          : (
+              await meetingOf(
+                one,
+                opts.at,
+                "where a next step stands is said at a meeting of its own project.",
+              )
+            ).id;
+      const by = await signature(one);
+      const done = await commitSelf(one, (body) => {
+        const index = (body.tasks ?? []).findIndex(
+          (each) => each.id === found.id,
+        );
+        if (index === -1) {
+          throw new Fail("That next step was removed by someone a moment ago.");
+        }
+
+        const step = fullStep(body.tasks[index]);
+        const before = structuredClone(step);
+        changeStep(
+          step,
+          {status, text: words, due, by, at},
+          now().toISOString(),
+        );
+        if (owner !== undefined) {
+          step.owner = owner;
+        }
+
+        // Only what was asked for is a change: a step that merely lacked
+        // what is kept of one nowadays stays as it is.
+        if (!same(before, step)) {
+          body.tasks[index] = step;
+        }
+      });
+      const step = fullStep(
+        done.project.steps.find((each) => each.id === found.id) ?? {},
+      );
+      say(
+        done.changed
+          ? `Changed the next step ${short(found.id)} ${quote(step.text)}; it is ${stepStatuses[step.status]}${step.due ? `, due ${dayWithWeekday(step.due)}` : ""}:${raceNote(done)}`
+          : "It was so already; nothing changed.",
+      );
+      sayChanged("project", one.id, done);
+      const recorded =
+        done.changed &&
+        step.history.length >
+          (
+            done.before.steps.find((each) => each.id === found.id)?.history ??
+            []
+          ).length;
+      if (recorded) {
+        say(
+          `  recorded with the step: ${stepStatuses[step.status]}, by ${by}${at ? `, at the meeting ${quote(one.body("plan", at)?.title ?? "")}` : ""}`,
+        );
+      }
+
+      result = {id: found.id, changed: done.changed, step};
     },
 
     async "question add"(args, opts) {
@@ -4830,7 +6293,23 @@ export async function run(argv, world = {}) {
         people: inIt,
         guests: [...new Set((opts.guest ?? []).map((each) => emailOf(each)))],
         items,
+        // A plain meeting of no series, with nothing on record yet. It is
+        // the person's who has it planned, as one they plan in the app is.
+        type: "plain",
+        objectives: "",
+        place: "",
+        parts: [],
+        decision: "",
+        series: null,
+        reading: [],
         held: false,
+        owner: planner,
+        summary: "",
+        decisions: [],
+        memo: null,
+        reminded: "",
+        charter: null,
+        follow: null,
         thread: "",
         event: null,
         createdAt: now().toISOString(),
@@ -4879,7 +6358,12 @@ export async function run(argv, world = {}) {
       await writeMeeting(plan, found.project);
       say("");
       say(`(In the project ${quote(found.project.title)}.)`);
-      result = {...plan, project: found.project.id};
+      const {at, of} = found.project.neighbours(plan);
+      result = {
+        ...plan,
+        project: found.project.id,
+        place: plan.series ? {at, of} : null,
+      };
     },
 
     async "meeting set"(args, opts) {
@@ -5148,6 +6632,822 @@ export async function run(argv, world = {}) {
       };
     },
 
+    // -------------------------------------------------- after a meeting
+
+    // The meetings that wait for what follows from them to be drafted:
+    // the person's own that have started or are marked held, without cards.
+    async "meeting waiting"(args, opts) {
+      const {user_id: mine} = await me();
+      // Those that took place and have no cards yet, whoever they are of.
+      const took = (await listed(args[0])).flatMap((one) =>
+        one.meetings
+          .filter(
+            (plan) =>
+              (plan.held || hasStarted(plan)) && (!plan.follow || opts.all),
+          )
+          .map((plan) => ({plan, one})),
+      );
+      const nobodys = opts.unowned
+        ? 0
+        : took.filter(({plan}) => !plan.owner).length;
+      const rows = took.filter(({plan}) =>
+        plan.owner ? plan.owner.z === mine : opts.unowned,
+      );
+
+      const moment = ({plan}) =>
+        startOf(plan)?.toISOString() ?? `${plan.date ?? "9999"}T`;
+      rows.sort((a, b) => moment(a).localeCompare(moment(b)));
+      const meetings = [];
+      for (const {plan, one} of rows) {
+        const {at, of} = one.neighbours(plan);
+        const cards = plan.follow?.cards ?? [];
+        const inState = (state) =>
+          cards.filter((card) => card.state === state).length;
+        const kind = placeWords(plan, one);
+        say(
+          `${short(plan.id)}  ${plan.title}  (${kind === "" ? "" : `${kind}; `}in ${quote(one.title)} ${short(one.id)})`,
+        );
+        say(
+          `          ${meetingWhen(plan)}; ${plan.held ? heldWord(plan) : "not marked held"}${plan.owner ? "" : "; nobody's meeting"}`,
+        );
+        // eslint-disable-next-line no-await-in-loop
+        say(`          ${await calendarLine(plan, one)}`);
+        if (plan.event?.url) {
+          say(`          Its event in the calendar: ${plan.event.url}`);
+        }
+
+        if (plan.follow) {
+          say(
+            `          Has ${plural(cards.length, "card")} already, drafted ${stamp(plan.follow.draftedAt)}${plan.follow.by ? ` by ${plan.follow.by}` : ""}: ${inState("proposed")} open, ${inState("accepted")} said yes to, ${inState("rejected")} said no to`,
+          );
+        }
+
+        meetings.push({
+          id: plan.id,
+          project: one.id,
+          projectTitle: one.title,
+          title: plan.title,
+          type: typeOf(plan),
+          series: plan.series ? {at, of} : null,
+          date: plan.date ?? null,
+          time: plan.time ?? null,
+          zone: plan.zone ?? "",
+          minutes: plan.minutes ?? 60,
+          start: startOf(plan)?.toISOString() ?? null,
+          held: Boolean(plan.held),
+          owned: Boolean(plan.owner),
+          meet: plan.event?.meet ?? "",
+          eventUrl: plan.event?.url ?? "",
+          eventId: plan.event?.id ?? "",
+          eventOrganiser: plan.event?.organiser ?? "",
+          follow: plan.follow
+            ? {
+                draftedAt: plan.follow.draftedAt,
+                by: plan.follow.by,
+                from: plan.follow.from,
+                cards: cards.length,
+                open: inState("proposed"),
+                accepted: inState("accepted"),
+                rejected: inState("rejected"),
+              }
+            : null,
+        });
+      }
+
+      if (rows.length === 0) {
+        say(
+          `No meeting of the person you work for waits for what follows from it${args[0] === undefined ? "" : " in that project"}.`,
+        );
+      } else {
+        say("");
+        say(
+          `${plural(rows.length, "meeting")}${opts.all ? "" : ` ${rows.length === 1 ? "waits" : "wait"} for what follows from ${rows.length === 1 ? "it" : "them"}`}. For each: sri meeting context ID, then sri meeting propose ID FILE (sri help follow-up).`,
+        );
+      }
+
+      if (nobodys > 0) {
+        say(
+          `(${plural(nobodys, "meeting that took place is", "meetings that took place are")} nobody's, and not listed: --unowned lists those too. Whose a meeting is, is said on its page in the app.)`,
+        );
+      }
+
+      result = {meetings};
+    },
+
+    // Everything that what follows from a meeting is drafted against, in
+    // one read.
+    async "meeting context"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const one = found.project;
+      const plan = {id: found.id, ...one.body("plan", found.id)};
+      const {before, after, at, of} = one.neighbours(plan);
+      const inIt = [];
+      for (const each of plan.people ?? []) {
+        // eslint-disable-next-line no-await-in-loop
+        inIt.push({name: await whoName(each.who, one), role: each.role ?? ""});
+      }
+
+      // Whoever owns one of its goals is in it for that reason alone.
+      for (const item of plan.items ?? []) {
+        // eslint-disable-next-line no-await-in-loop
+        const name = await whoName(item.owner, one);
+        if (name !== "" && inIt.every((each) => each.name !== name)) {
+          inIt.push({name, role: ""});
+        }
+      }
+
+      const as = (role) =>
+        inIt.find((each) => each.role.trim().toLowerCase() === role)?.name;
+      const steps = [];
+      for (const step of one.steps) {
+        // eslint-disable-next-line no-await-in-loop
+        steps.push(await stepData(step, one));
+      }
+
+      const agenda = [];
+      for (const item of plan.items ?? []) {
+        agenda.push({
+          id: item.questionId,
+          text: one.body("question", item.questionId)?.text ?? "",
+          goal: item.goal ?? "",
+          success: item.success ?? "",
+          toTry: item.toTry ?? "",
+          tried: item.tried ?? "",
+          // eslint-disable-next-line no-await-in-loop
+          owner: await whoName(item.owner, one),
+          agreed: item.outcome ?? "",
+        });
+      }
+
+      const near = (other) =>
+        other
+          ? {
+              id: other.id,
+              title: other.title,
+              type: typeOf(other),
+              date: other.date ?? null,
+              held: Boolean(other.held),
+            }
+          : null;
+      const charter = one.charterOf(plan);
+      const context = {
+        meeting: {
+          id: plan.id,
+          project: one.id,
+          projectTitle: one.title,
+          title: plan.title,
+          type: typeOf(plan),
+          date: plan.date ?? null,
+          time: plan.time ?? null,
+          zone: plan.zone ?? "",
+          minutes: plan.minutes ?? 60,
+          start: startOf(plan)?.toISOString() ?? null,
+          held: Boolean(plan.held),
+          owner: await whoName(plan.owner, one),
+          lead: as("lead") ?? as("moderator") ?? "",
+          people: inIt,
+          guests: plan.guests ?? [],
+          thread: plan.thread ?? "",
+          meet: plan.event?.meet ?? "",
+          eventUrl: plan.event?.url ?? "",
+        },
+        series: plan.series
+          ? {
+              at,
+              of,
+              weeks: plan.series.weeks,
+              before: near(before),
+              after: near(after),
+            }
+          : null,
+        // The day a new to-do is due by unless another was said.
+        nextMeeting: after?.date ?? null,
+        agenda: {
+          parts: (plan.parts ?? []).map((part) => ({
+            id: part.id,
+            kind: part.kind,
+            title: part.title,
+            minutes: part.minutes ?? null,
+            notes: part.notes ?? "",
+          })),
+          questions: agenda,
+        },
+        commitments: before
+          ? steps.filter((step) => step.meeting === before.id)
+          : [],
+        made: steps.filter((step) => step.meeting === plan.id),
+        open: steps.filter(
+          (step) =>
+            step.status !== "done" &&
+            step.meeting !== plan.id &&
+            (!before || step.meeting !== before.id),
+        ),
+        memo: plan.memo ?? null,
+        charter: charter ? {...charter.charter, meeting: charter.of.id} : null,
+        decision: plan.decision ?? "",
+        summary: plan.summary ?? "",
+        decisions: plan.decisions ?? [],
+        people: await namesIn(plan, one),
+        questions: one.questions.map((question) => ({
+          id: question.id,
+          text: question.text,
+        })),
+        follow: plan.follow
+          ? {
+              draftedAt: plan.follow.draftedAt,
+              by: plan.follow.by,
+              from: plan.follow.from,
+              announced: Boolean(plan.follow.announced),
+            }
+          : null,
+        cards: plan.follow?.cards ?? [],
+      };
+
+      const {meeting} = context;
+      const line = (step) =>
+        `[${step.status === "done" ? "x" : " "}] ${short(step.id)}  ${step.text}  (${[
+          step.owner || "nobody's",
+          step.due
+            ? `due ${dayWithWeekday(step.due)}${step.overdue ? ", overdue" : ""}`
+            : "no day",
+          stepStatuses[step.status],
+        ].join("; ")})`;
+      const section = (heading, list, none) => {
+        say("");
+        say(`## ${heading} (${list.length})`);
+        for (const step of list) {
+          say(line(step));
+        }
+
+        if (list.length === 0 && none) {
+          say(none);
+        }
+      };
+
+      say(
+        `# Meeting ${short(plan.id)}: ${plan.title}${plan.held ? `  (${heldWord(plan)})` : ""}`,
+      );
+      say(`In the project ${quote(one.title)} (${short(one.id)}).`);
+      say(`When: ${meetingWhen(plan)}`);
+      say(
+        `Type: ${planTypes[meeting.type]}${plan.series ? `, ${at} of ${of} in its series (every ${plan.series.weeks === 1 ? "week" : `${plan.series.weeks} weeks`})` : ", of no series"}`,
+      );
+      for (const [label, other] of [
+        ["The meeting before it", before],
+        ["The meeting after it", after],
+      ]) {
+        if (other) {
+          say(
+            `${label}: ${short(other.id)} ${quote(other.title)}, ${other.date ? dayWithWeekday(other.date) : "no day yet"} (${planTypes[typeOf(other)]}${other.held ? ", held" : ""})`,
+          );
+        }
+      }
+
+      say(`Owner of the meeting: ${meeting.owner || "nobody"}`);
+      say(`Lead: ${meeting.lead || "nobody is in it as Lead or Moderator"}`);
+      say(
+        `People: ${inIt.map((each) => (each.role ? `${each.name} (${each.role})` : each.name)).join(", ") || "nobody yet"}`,
+      );
+      say(await calendarLine(plan, one));
+      if (meeting.eventUrl) {
+        say(`Its event in the calendar: ${meeting.eventUrl}`);
+      }
+
+      if (meeting.thread) {
+        say(`Thread: ${meeting.thread}`);
+      }
+
+      say("");
+      say("## Agenda");
+      for (const part of context.agenda.parts) {
+        say(
+          `Part ${short(part.id)}: ${part.title}${part.minutes ? ` (${part.minutes} min)` : ""}  [${part.kind}]`,
+        );
+        if (part.notes.trim() !== "") {
+          say(`   Noted: ${part.notes}`);
+        }
+      }
+
+      for (const [index, item] of agenda.entries()) {
+        say(
+          `${index + 1}. Question ${short(item.id)}: ${item.text || "(a question since removed)"}`,
+        );
+        for (const [label, value] of [
+          ["Goal", item.goal],
+          ["Owner", item.owner],
+          ["Success", item.success],
+          ["To try", item.toTry],
+          ["Tried already", item.tried],
+          ["Noted as agreed", item.agreed],
+        ]) {
+          if (value) {
+            say(`   ${label}: ${value}`);
+          }
+        }
+      }
+
+      if (context.agenda.parts.length === 0 && agenda.length === 0) {
+        say("Nothing is on it.");
+      }
+
+      section(
+        "Commitments of the meeting before it",
+        context.commitments,
+        before
+          ? "No next step came out of the meeting before it."
+          : "There is no meeting before it in a series.",
+      );
+      section("Next steps that came out of this meeting", context.made);
+      section("The project's other open next steps", context.open);
+      if (plan.memo) {
+        say("");
+        say("## Memo");
+        writeMemo(plan.memo);
+      }
+
+      if (charter) {
+        say("");
+        say("## Sprint charter");
+        writeCharter(charter);
+      }
+
+      say("");
+      say("## Its record so far");
+      say(`Decision of the round-off: ${context.decision || "none"}`);
+      say(
+        context.summary.trim() === ""
+          ? "Summary: none"
+          : `Summary:\n${context.summary}`,
+      );
+      say(
+        `Decisions: ${context.decisions.length === 0 ? "none" : context.decisions.length}`,
+      );
+      for (const decision of context.decisions) {
+        say(
+          `- ${decision.text}${decision.by ? `  (${decision.by}, ${stamp(decision.at)})` : ""}`,
+        );
+      }
+
+      say("");
+      say("## The people who can be named on a card");
+      say(context.people.join(", ") || "nobody");
+      say("");
+      say(`## The project's questions (${context.questions.length})`);
+      for (const question of context.questions) {
+        say(`${short(question.id)}  ${question.text}`);
+      }
+
+      say("");
+      say(
+        plan.follow
+          ? `## Cards on it (${context.cards.length}), drafted ${stamp(plan.follow.draftedAt)}${plan.follow.by ? ` by ${plan.follow.by}` : ""}${plan.follow.from ? `, from ${plan.follow.from}` : ""}`
+          : "## Cards on it: none yet",
+      );
+      for (const card of context.cards) {
+        say(`- ${cardLine(card, one)}`);
+      }
+
+      if (after?.date) {
+        say("");
+        say(
+          `(A new to-do is due by the next meeting of the series, ${dayWithWeekday(after.date)}, unless another day was said.)`,
+        );
+      }
+
+      result = context;
+    },
+
+    // Puts proposals on a meeting as cards for a person to decide. Nothing
+    // of what they say is done here.
+    async "meeting propose"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const manual = "sri help follow-up says what goes in the file.";
+      if (args[1] === undefined || args.length > 2) {
+        throw new Fail(
+          'Say which file holds the proposals: sri meeting propose MEETING FILE ("-" for standard input).',
+          manual,
+        );
+      }
+
+      const read = readFile(args[1]);
+      let input;
+      try {
+        input = JSON.parse(read);
+      } catch (error) {
+        throw new Fail(
+          `${args[1] === "-" ? "What came on standard input" : args[1]} is not JSON: ${error.message}. Nothing was put on the meeting.`,
+          manual,
+        );
+      }
+
+      if (
+        input === null ||
+        typeof input !== "object" ||
+        Array.isArray(input) ||
+        !Array.isArray(input.cards)
+      ) {
+        throw new Fail(
+          'The file is {"from": "what was read", "cards": [ … ]}; this has no list of cards. Nothing was put on the meeting.',
+          manual,
+        );
+      }
+
+      const odd = Object.keys(input).find(
+        (key) => key !== "from" && key !== "cards",
+      );
+      if (odd !== undefined) {
+        throw new Fail(
+          `The file has "from" and "cards", and no ${quote(odd)}. Nothing was put on the meeting.`,
+          manual,
+        );
+      }
+
+      const from = typeof input.from === "string" ? input.from.trim() : "";
+      if (from === "" || from.length > 300) {
+        throw new Fail(
+          from === ""
+            ? 'Say what the proposals rest on: "from", such as "the transcript of 12 January". Nothing was put on the meeting.'
+            : `"from" can be at most 300 characters; this is ${from.length}. Nothing was put on the meeting.`,
+        );
+      }
+
+      if (input.cards.length === 0) {
+        throw new Fail(
+          'There is no card in the file, so nothing to propose. A summary alone is a card ("post").',
+        );
+      }
+
+      // What a card makes has the card's id, so each is given once here
+      // however often the change is made again.
+      const ids = input.cards.map(() => crypto.randomUUID());
+      const draftedAt = now().toISOString();
+      const by = await signature(found.project);
+      let put = [];
+      let kept = [];
+      let gone = [];
+      const done = await commitDoc(
+        found.project,
+        "plan",
+        found.id,
+        async (body, current) => {
+          const had = body.follow?.cards ?? [];
+          const open = had.filter((card) => card.state === "proposed");
+          if (open.length > 0 && !opts.replace) {
+            throw new Fail(
+              `The meeting has ${plural(open.length, "card")} that nobody has said yes or no to yet (drafted ${stamp(body.follow.draftedAt)}${body.follow.by ? ` by ${body.follow.by}` : ""}), and new ones would take ${open.length === 1 ? "its" : "their"} place. Nothing was put on the meeting.`,
+              [
+                "See them with: sri meeting show MEETING",
+                "To put the new ones in their place all the same, say --replace. What was said yes to stays either way.",
+              ],
+            );
+          }
+
+          // What was said yes to has been done: it stays, in front.
+          kept = had.filter((card) => card.state === "accepted");
+          gone = had.filter((card) => card.state !== "accepted");
+          put = await cardsOf(
+            input.cards,
+            ids,
+            {id: found.id, ...body},
+            current,
+          );
+          if (kept.length + put.length > 80) {
+            throw new Fail(
+              `A meeting holds at most 80 cards; with the ${kept.length} that were said yes to, these ${put.length} are too many. Nothing was put on the meeting.`,
+            );
+          }
+
+          body.follow = {
+            draftedAt,
+            by,
+            from,
+            cards: [...kept, ...put],
+            announced: false,
+          };
+          // What follows is of a meeting that took place.
+          if (!opts["not-held"]) {
+            body.held = true;
+          }
+        },
+      );
+      const plan = done.project.body("plan", found.id);
+      say(
+        `Put ${plural(put.length, "card")} on the meeting ${short(found.id)} ${quote(plan.title)} of ${quote(done.project.title)}, for a person to say yes or no to: ${cardCounts(put)}.${raceNote(done)}`,
+      );
+      for (const card of put) {
+        say(`  ${cardLine(card, done.project)}`);
+      }
+
+      if (kept.length > 0) {
+        say(
+          `${plural(kept.length, "card that was", "cards that were")} said yes to before ${kept.length === 1 ? "stays" : "stay"} on it, in front.`,
+        );
+      }
+
+      if (gone.length > 0) {
+        const undecided = gone.filter(
+          (card) => card.state === "proposed",
+        ).length;
+        say(
+          `${plural(gone.length, "card")} from before went: ${undecided} that nobody had decided, ${gone.length - undecided} that ${gone.length - undecided === 1 ? "was" : "were"} said no to.`,
+        );
+      }
+
+      say(
+        "Nothing was carried out: nothing changed but the cards. Each is done when a person says yes to it on the meeting's page in the app, and not at all if they say no.",
+      );
+      const was = done.before.body("plan", found.id);
+      if (plan.held && !was?.held) {
+        say(
+          `The meeting is now marked as held.${
+            plan.date && plan.date > dayNow()
+              ? ` Note: its day, ${dayWithWeekday(plan.date)}, is still to come.`
+              : ""
+          }`,
+        );
+      } else if (!plan.held) {
+        say("The meeting is not marked as held.");
+      }
+
+      result = {
+        id: found.id,
+        project: done.project.id,
+        changed: done.changed,
+        cards: put,
+        counts: Object.fromEntries(
+          Object.keys(cardKinds)
+            .map((kind) => [
+              kind,
+              put.filter((card) => card.kind === kind).length,
+            ])
+            .filter(([, n]) => n > 0),
+        ),
+        kept: kept.length,
+        replaced: gone.length,
+        held: Boolean(plan.held),
+        carriedOut: false,
+      };
+    },
+
+    // A checkpoint's weekly memo: shown, written part by part, or taken
+    // away.
+    async "meeting memo"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const one = found.project;
+      const plan = {id: found.id, ...one.body("plan", found.id)};
+      const said = Object.keys(memoParts).filter(
+        (key) => opts[key] !== undefined,
+      );
+      if (opts.rm && said.length > 0) {
+        throw new Fail("--rm takes the memo away: say it alone.");
+      }
+
+      if (!opts.rm && said.length === 0) {
+        if (plan.memo) {
+          writeMemo(plan.memo);
+        } else {
+          say(
+            `The meeting ${quote(plan.title)} has no memo${typeOf(plan) === "checkpoint" ? " yet" : `: a memo is a checkpoint's, and this is ${typeOf(plan) === "plain" ? "a meeting of no type" : `a ${planTypes[typeOf(plan)]}`}`}.`,
+          );
+        }
+
+        result = {id: found.id, memo: plan.memo ?? null};
+        return;
+      }
+
+      if (!opts.rm && typeOf(plan) !== "checkpoint") {
+        throw new Fail(
+          `The weekly memo is a checkpoint's, and ${quote(plan.title)} is ${typeOf(plan) === "plain" ? "a meeting of no type" : `a ${planTypes[typeOf(plan)]}`}.`,
+          "What kind of meeting one is, is said on its page in the app.",
+        );
+      }
+
+      const by = await signature(one);
+      const done = await commitDoc(one, "plan", found.id, (body) => {
+        if (opts.rm) {
+          body.memo = null;
+          return;
+        }
+
+        const memo = {
+          state: body.memo?.state ?? "",
+          changed: body.memo?.changed ?? "",
+          blockers: body.memo?.blockers ?? "",
+          next: body.memo?.next ?? "",
+        };
+        const before = {...memo};
+        for (const key of said) {
+          memo[key] = text(opts[key], `--${key}`, {max: 2000});
+        }
+
+        if (Object.values(memo).every((part) => part.trim() === "")) {
+          throw new Fail(
+            "A memo says something: give at least one of --state, --changed, --blockers, --next; or take it away with --rm.",
+          );
+        }
+
+        // Whoever writes it last signs it, with when.
+        if (!body.memo || !same(before, memo)) {
+          body.memo = {...memo, by, at: now().toISOString()};
+        }
+      });
+      const after = done.project.body("plan", found.id);
+      say(
+        done.changed
+          ? opts.rm
+            ? `Took the memo of ${quote(after.title)} away.${raceNote(done)}`
+            : `Wrote the memo of the checkpoint ${short(found.id)} ${quote(after.title)}, ${meetingWhen(after)}:${raceNote(done)}`
+          : opts.rm
+            ? "There was no memo; nothing changed."
+            : "It said so already; nothing changed.",
+      );
+      sayChanged("plan", found.id, done);
+      result = {
+        id: found.id,
+        changed: done.changed,
+        memo: after.memo ?? null,
+      };
+    },
+
+    // The charter of the sprint a meeting is of, which the kick-off of its
+    // series holds: shown, written part by part, or taken away.
+    async "meeting charter"(args, opts) {
+      const found = await thing("meeting", args[0], opts);
+      const one = found.project;
+      const plan = {id: found.id, ...one.body("plan", found.id)};
+      const said = Object.keys(charterParts).filter(
+        (key) => opts[key] !== undefined,
+      );
+      const day =
+        opts["decision-day"] === undefined
+          ? undefined
+          : dayOrNone(opts["decision-day"], "--decision-day");
+      if (opts.rm && (said.length > 0 || day !== undefined)) {
+        throw new Fail("--rm takes the charter away: say it alone.");
+      }
+
+      if (!opts.rm && said.length === 0 && day === undefined) {
+        const charter = one.charterOf(plan);
+        if (charter) {
+          writeCharter(charter);
+        } else {
+          const holder = one.charterHolder(plan);
+          say(
+            `The sprint of ${quote(plan.title)} has no charter yet. One would be kept on ${holder.id === plan.id ? "this meeting" : `the ${typeOf(holder) === "kickoff" ? "kick-off" : "first meeting"} of its series, ${short(holder.id)} ${quote(holder.title)}`}.`,
+          );
+        }
+
+        result = {
+          id: found.id,
+          charter: charter
+            ? {...charter.charter, meeting: charter.of.id}
+            : null,
+        };
+        return;
+      }
+
+      const by = await signature(one);
+      let holderId = found.id;
+      const done = await commit(one, async (current) => {
+        const here = current.body("plan", found.id);
+        if (!here) {
+          throw new Fail("That meeting was removed by someone a moment ago.");
+        }
+
+        const holder = current.charterHolder({id: found.id, ...here});
+        holderId = holder.id;
+        const body = structuredClone(current.body("plan", holder.id));
+        if (opts.rm) {
+          body.charter = null;
+          return [{kind: "plan", id: holder.id, body}];
+        }
+
+        const was = body.charter ?? undefined;
+        const last = current.seriesOf(holder).at(-1);
+        const charter = {
+          object: was?.object ?? "",
+          hypothesis: was?.hypothesis ?? "",
+          success: was?.success ?? "",
+          deliverables: was?.deliverables ?? "",
+          criteria: was?.criteria ?? "",
+          // Unless said, the day of the last meeting of the series.
+          decisionDay: was
+            ? (was.decisionDay ?? null)
+            : last && last.id !== holder.id
+              ? (last.date ?? null)
+              : null,
+        };
+        const before = {...charter};
+        for (const key of said) {
+          charter[key] = text(opts[key], `--${key}`, {max: 3000});
+        }
+
+        if (day !== undefined) {
+          charter.decisionDay = day;
+        }
+
+        if (
+          Object.keys(charterParts).every((key) => charter[key].trim() === "")
+        ) {
+          throw new Fail(
+            "A charter says something: give at least one of --object, --hypothesis, --success, --deliverables, --criteria; or take it away with --rm.",
+          );
+        }
+
+        // Written or changed, it is to be approved (again), by a person.
+        if (!was || !same(before, charter)) {
+          body.charter = {
+            ...charter,
+            by: was?.by ?? by,
+            at: was?.at ?? now().toISOString(),
+            approvedBy: "",
+            approvedAt: "",
+          };
+        }
+
+        return [{kind: "plan", id: holder.id, body}];
+      });
+      const holder = {id: holderId, ...done.project.body("plan", holderId)};
+      const where =
+        holderId === found.id
+          ? `the meeting ${short(holderId)} ${quote(holder.title)}`
+          : `the ${typeOf(holder) === "kickoff" ? "kick-off" : "first meeting"} of its series, ${short(holderId)} ${quote(holder.title)}`;
+      say(
+        done.changed
+          ? opts.rm
+            ? `Took the sprint's charter away, from ${where}.${raceNote(done)}`
+            : `Wrote the sprint's charter, kept on ${where}:${raceNote(done)}`
+          : opts.rm
+            ? "There was no charter; nothing changed."
+            : "It said so already; nothing changed.",
+      );
+      sayChanged("plan", holderId, done);
+      if (done.changed && !opts.rm) {
+        say(
+          "It is not approved: approving a charter is a person's, on the kick-off's page in the app.",
+        );
+      }
+
+      result = {
+        id: found.id,
+        meeting: holderId,
+        changed: done.changed,
+        charter: holder.charter ?? null,
+      };
+    },
+
+    // The person's checkpoints that start within a day and have no memo.
+    // The app reminds their people; this only says which.
+    async "meeting missing-memos"(args, opts) {
+      const {user_id: mine} = await me();
+      const ahead = (plan) =>
+        (startOf(plan)?.getTime() ?? -Infinity) - now().getTime();
+      const due = (await listed(args[0]))
+        .flatMap((one) =>
+          one.meetings
+            .filter(
+              (plan) =>
+                typeOf(plan) === "checkpoint" &&
+                !plan.memo &&
+                !plan.held &&
+                ahead(plan) > 0 &&
+                ahead(plan) <= 24 * 3_600_000 &&
+                (plan.owner ? plan.owner.z === mine : opts.unowned),
+            )
+            .map((plan) => ({plan, one})),
+        )
+        .sort((a, b) => ahead(a.plan) - ahead(b.plan));
+      const meetings = [];
+      for (const {plan, one} of due) {
+        const {at, of} = one.neighbours(plan);
+        say(
+          `${short(plan.id)}  ${plan.title}  (${placeWords(plan, one)}; in ${quote(one.title)} ${short(one.id)})`,
+        );
+        say(
+          `          ${meetingWhen(plan)}; starts in ${Math.max(1, Math.round(ahead(plan) / 3_600_000))} hours; ${plan.reminded ? `its people were reminded ${stamp(plan.reminded)}` : "its people were not reminded yet"}`,
+        );
+        meetings.push({
+          id: plan.id,
+          project: one.id,
+          projectTitle: one.title,
+          title: plan.title,
+          series: plan.series ? {at, of} : null,
+          date: plan.date,
+          time: plan.time,
+          zone: plan.zone ?? "",
+          start: startOf(plan).toISOString(),
+          reminded: plan.reminded ?? "",
+        });
+      }
+
+      say(
+        meetings.length === 0
+          ? "No checkpoint of the person you work for starts within 24 hours without a memo."
+          : `${plural(meetings.length, "checkpoint starts", "checkpoints start")} within 24 hours without a memo. The app reminds their people; a memo is written in the app, or with: sri meeting memo MEETING --state … --changed … --blockers … --next …`,
+      );
+      result = {meetings};
+    },
+
     async "member add"(args, opts) {
       const one = await project(args[0]);
       if (args[1] === undefined) {
@@ -5347,15 +7647,25 @@ export async function run(argv, world = {}) {
           found.filter((each) => each.project === one).map((each) => each.id),
         );
         // eslint-disable-next-line no-await-in-loop
+        const by = verb === "rm" ? "" : await signature(one);
+        // eslint-disable-next-line no-await-in-loop
         await commitSelf(one, (body) => {
           if (verb === "rm") {
             body.tasks = (body.tasks ?? []).filter((step) => !ids.has(step.id));
             return;
           }
 
-          for (const step of body.tasks ?? []) {
-            if (ids.has(step.id)) {
-              step.done = verb === "done";
+          // A tick says where the step stands, and that is recorded with
+          // it as the app records its own ticks.
+          for (const [index, step] of (body.tasks ?? []).entries()) {
+            if (ids.has(step.id) && Boolean(step.done) !== (verb === "done")) {
+              const full = fullStep(step);
+              changeStep(
+                full,
+                {done: verb === "done", by, at: null},
+                now().toISOString(),
+              );
+              body.tasks[index] = full;
             }
           }
         });

@@ -261,7 +261,10 @@ const tests = {
     const items = [...menu.querySelectorAll(".popover-menu-label")].map(
       (label) => label.textContent,
     );
-    assert.deepEqual(items, ["Copy link to channel", "SRI project"]);
+    assert.deepEqual(items, [
+      "Copy link to channel",
+      "Central Command project",
+    ]);
     assert.equal(
       menu.querySelector(".zo-sri-project .popover-menu-icon").textContent,
       "→",
@@ -315,7 +318,7 @@ const tests = {
     assert.equal(app.document.querySelectorAll(".zo-sri-button").length, 2);
     assert.equal(
       app.document.querySelector(".zo-bar .zo-sri-button").textContent,
-      "→ SRI question",
+      "→ Central Command",
     );
     assert.equal(app.document.body.classList.contains("zo-off-sri"), false);
     // The browser extension has no SRI to hand a message to: the item is
@@ -330,14 +333,14 @@ const tests = {
       .dispatchEvent(new extension.window.MouseEvent("click", {bubbles: true}));
     assert.doesNotMatch(
       extension.document.querySelector(".zo-settings").textContent,
-      /SRI question/,
+      /Central Command/,
     );
     app.document
       .querySelector(".zo-settings-button .header-button")
       .dispatchEvent(new app.window.MouseEvent("click", {bubbles: true}));
     assert.match(
       app.document.querySelector(".zo-settings").textContent,
-      /SRI question from a message/,
+      /Central Command: a topic or project from Zulip/,
     );
     // Switched off in the settings, it is hidden like any other feature.
     const off = await page({off: ["sri"]});

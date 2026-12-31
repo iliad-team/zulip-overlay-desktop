@@ -11,6 +11,7 @@ import path from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import {seriesOf} from "../app/common/sri.ts";
 import {Google, googleEndpoints} from "../app/main/sri-meetings-google.ts";
 import {
   codexModel,
@@ -29,7 +30,12 @@ import {
   slug,
 } from "../app/main/sri-meetings-text.ts";
 import {Meetings} from "../app/main/sri-meetings.ts";
-import {cancelPlanEvent, sendPlanEvent} from "../app/main/sri-plan-events.ts";
+import {
+  cancelPlanEvent,
+  cancelSeriesEvent,
+  sendPlanEvent,
+  sendSeriesEvent,
+} from "../app/main/sri-plan-events.ts";
 import {SriStore} from "../app/main/sri-store.ts";
 
 delete process.env.CODEX_HOME;
@@ -58,7 +64,14 @@ const cloud = {
   challenge: undefined, // What the sign-in page was given to check against
   revoked: undefined,
   events: {}, // Calendar events by id, as last sent
+  // The occurrences of the events that repeat, each an event of its own
+  // once the calendar was asked for them, and those that were cancelled.
+  occurrences: {},
+  cancelled: [],
   calendar: [], // What the calendar was asked: [method, event, parameters, body]
+  // What is in the calendar besides, when it is asked what is coming up:
+  // events as Google lists them.
+  upcoming: [],
 };
 
 const server = http.createServer(async (request, response) => {
@@ -147,14 +160,77 @@ const server = http.createServer(async (request, response) => {
   } else if (route.startsWith("/calendar/calendars/primary/events")) {
     const id = route.split("/")[5];
     const sent = body === "" ? undefined : JSON.parse(body);
+    const listing = route.endsWith("/instances");
     cloud.calendar.push([
       request.method,
-      id ?? null,
+      listing ? `${id}/instances` : (id ?? null),
       Object.fromEntries(url.searchParams),
       sent,
     ]);
     const page = (event) => `https://calendar.google.com/event?eid=${event}`;
-    if (request.method === "POST") {
+    if (id === undefined && request.method === "GET") {
+      // What is coming up, two events to a page.
+      const at = Number(url.searchParams.get("pageToken") ?? 0);
+      answer({
+        items: cloud.upcoming.slice(at, at + 2),
+        ...(at + 2 < cloud.upcoming.length && {nextPageToken: String(at + 2)}),
+      });
+    } else if (listing) {
+      // The occurrences of an event that repeats, as its rule gives them:
+      // one every so many weeks at the time the event starts, each with
+      // the series' Meet link and whoever the series invites, but for
+      // those that were cancelled.
+      const series = cloud.events[id];
+      if (series?.recurrence === undefined) {
+        answer({}, 404);
+        return;
+      }
+
+      const rule = Object.fromEntries(
+        series.recurrence[0]
+          .replace(/^RRULE:/v, "")
+          .split(";")
+          .map((piece) => piece.split("=")),
+      );
+      const items = [];
+      for (let at = 0; at < Number(rule.COUNT); at++) {
+        const start = new Date(
+          Date.parse(series.start.dateTime) +
+            at * Number(rule.INTERVAL ?? 1) * 7 * 86_400_000,
+        ).toISOString();
+        const one = `${id}_${start.replaceAll(/[\-:]|\.\d+/gv, "")}`;
+        if (!cloud.cancelled.includes(one)) {
+          cloud.occurrences[one] ??= {
+            attendees: series.attendees,
+            start: {...series.start, dateTime: start},
+          };
+          items.push({
+            id: one,
+            htmlLink: page(one),
+            hangoutLink: "https://meet.google.com/abc-defg-hij",
+            originalStartTime: {
+              dateTime: start,
+              timeZone: series.start.timeZone,
+            },
+          });
+        }
+      }
+
+      answer({items});
+    } else if (cloud.occurrences[id] !== undefined) {
+      // One occurrence, which is read, changed and cancelled by itself.
+      if (request.method === "GET") {
+        answer({attendees: cloud.occurrences[id].attendees});
+      } else if (request.method === "PATCH") {
+        Object.assign(cloud.occurrences[id], sent);
+        answer({id, htmlLink: page(id)});
+      } else {
+        delete cloud.occurrences[id];
+        cloud.cancelled.push(id);
+        response.writeHead(204);
+        response.end();
+      }
+    } else if (request.method === "POST") {
       const made = `event${Object.keys(cloud.events).length + 1}`;
       cloud.events[made] = sent;
       answer({
@@ -177,7 +253,18 @@ const server = http.createServer(async (request, response) => {
       Object.assign(cloud.events[id], sent);
       answer({id, htmlLink: page(id)});
     } else {
+      // An event that repeats goes with all its occurrences.
       delete cloud.events[id];
+      for (const one of Object.keys(cloud.occurrences)) {
+        if (one.startsWith(`${id}_`)) {
+          delete cloud.occurrences[one];
+        }
+      }
+
+      cloud.cancelled = cloud.cancelled.filter(
+        (one) => !one.startsWith(`${id}_`),
+      );
+
       response.writeHead(204);
       response.end();
     }
@@ -483,6 +570,8 @@ test("a line found by a search is shown as plain words around the place", (t) =>
 
 test("the sign-in is renewed, and Google's refusals repeat nothing", async (t) => {
   t.assert.strictEqual(google.connected(), false);
+  // With nobody signed in there is no sign-in that lacks the calendar.
+  t.assert.strictEqual(google.calendarGranted(), true);
   await t.assert.rejects(google.account(), /Not connected to Google/v);
   fs.mkdirSync(path.dirname(tokenFile), {recursive: true});
   fs.writeFileSync(
@@ -499,6 +588,8 @@ test("the sign-in is renewed, and Google's refusals repeat nothing", async (t) =
     }),
   );
   t.assert.strictEqual(google.connected(), true);
+  // This sign-in is from before the app asked for the calendar.
+  t.assert.strictEqual(google.calendarGranted(), false);
   t.assert.strictEqual(await google.account(), "ada@iliad.test");
   // The renewed token is kept, as the saved sign-in always was.
   const saved = JSON.parse(fs.readFileSync(tokenFile, "utf8"));
@@ -591,6 +682,8 @@ test("signing in opens Google's page and keeps the result here", async (t) => {
   t.assert.strictEqual(saved.refresh_token, "refresh-2");
   t.assert.strictEqual(saved.client_id, "client");
   t.assert.strictEqual(access(tokenFile), 0o600);
+  // The calendar was asked for, and this sign-in may use it.
+  t.assert.strictEqual(google.calendarGranted(), true);
 });
 
 // --------------------------------------------------------------- meetings
@@ -727,9 +820,11 @@ test("the first look only notes what is there; later meetings are fetched and pr
     {...meetings.open(), meetings: undefined},
     // Signed in, the app knows as whom: the address is kept with the
     // sign-in.
+    // And that it may use the calendar, which this sign-in was given.
     {
       state: "ready",
       connected: true,
+      calendar: true,
       account: "ada@iliad.test",
       problem: "",
       meetings: undefined,
@@ -2157,7 +2252,7 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
         "People: Ada Park (Lead), Sam Visitor, Noor Haddad",
         "",
         "1. Every width?",
-        "- Goal: Agree on the widths.",
+        "- Objectives: Agree on the widths.",
         "- Owner: Noor Haddad",
       ].join("\n"),
       start: {dateTime: start.toISOString(), timeZone: zone},
@@ -2187,6 +2282,12 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
       sentAt: undefined,
       // It is in the calendar of whoever put it there.
       by: ada.id,
+      // An event of its own, and no occurrence of one that repeats.
+      master: "",
+      // The app made it: it was not in anyone's calendar before, and is
+      // nobody else's.
+      organiser: "",
+      foreign: false,
     },
   );
 
@@ -2249,8 +2350,8 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
     draft.me = ada.id;
   });
 
-  // While it is in the calendar, neither it nor its project is deleted,
-  // which would leave the event behind.
+  // While it is in the calendar, its project is not deleted, and neither
+  // is it unless it is said that its event is to stay there (see below).
   t.assert.throws(
     () => store.act({type: "delete-plan", id: plan.id}),
     /calendar event first/v,
@@ -2290,8 +2391,53 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
   t.assert.strictEqual(now().event, null);
   store.act({type: "delete-plan", id: plan.id});
 
-  // A sign-in from before the app asked for the calendar says that Google
-  // has to be connected again, and asks Google nothing.
+  // A meeting is deleted here only, its event to stay: the meeting is
+  // gone, Google is asked nothing, and the event is in the calendar as it
+  // was, with those invited to it.
+  const kept = store
+    .act({
+      type: "plan-meeting",
+      projectId: project.id,
+      questionId: null,
+      title: "Stays in the calendar",
+    })
+    .plans.at(-1);
+  store.act({type: "plan-person", id: kept.id, name: "Noor Haddad"});
+  store.act({
+    type: "save-plan",
+    id: kept.id,
+    title: kept.title,
+    date: "2027-01-19",
+    time: "15:30",
+    minutes: 45,
+  });
+  await sendPlanEvent(store, google, kept.id, zone);
+  const {event: inCalendar} = store.read().plans.at(-1);
+  t.assert.ok(cloud.events[inCalendar.id]);
+  const there = structuredClone(cloud.events[inCalendar.id]);
+  const askedBefore = cloud.calendar.length;
+  t.assert.throws(
+    () => store.act({type: "delete-plan", id: kept.id}),
+    /Cancel the meeting's calendar event first\./v,
+  );
+  store.act({type: "delete-plan", id: kept.id, events: "keep"});
+  t.assert.deepStrictEqual(store.read().plans, []);
+  t.assert.strictEqual(cloud.calendar.length, askedBefore);
+  t.assert.deepStrictEqual(cloud.events[inCalendar.id], there);
+  t.assert.deepStrictEqual(
+    there.attendees.map((one) => one.email),
+    ["ada@iliad.test", "noor@iliad.ac"],
+  );
+  // With no meeting of it in the calendar, the project is deleted too.
+  store.act({type: "delete-project", id: project.id});
+  t.assert.deepStrictEqual(store.read().projects, []);
+  delete cloud.events[inCalendar.id];
+
+  // A sign-in from before the app asked for the calendar says where the
+  // calendar is allowed too, and that the sign-in stays; it asks Google
+  // nothing.
+  const stale =
+    /^Error: This sign-in to Google is from before the app asked for your calendar\. On the Meetings page, press "Allow the calendar too": Google asks once more, and you stay signed in\.$/v;
   const saved = fs.readFileSync(tokenFile, "utf8");
   t.after(() => {
     fs.writeFileSync(tokenFile, saved);
@@ -2313,10 +2459,1460 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
       zone,
       attendees: [],
     }),
-    /connect Google again/v,
+    stale,
   );
-  await t.assert.rejects(google.cancelEvent("event1"), /connect Google again/v);
+  await t.assert.rejects(google.cancelEvent("event1"), stale);
   t.assert.strictEqual(cloud.calendar.length, before);
+});
+
+test("a series of meetings is one event that repeats in Google Calendar, each meeting an occurrence of its own", async (t) => {
+  const store = new SriStore(path.join(home, "library-of-series"));
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [
+      {zulipId: 11, name: "Ada Park", email: "user11@zulip.invalid"},
+      {zulipId: 12, name: "Noor Haddad", email: "noor@iliad.ac"},
+      {zulipId: 13, name: "Sam Visitor", email: "sam@elsewhere.test"},
+    ],
+  });
+  const [project] = store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const [ada, noor, sam] = store.read().people;
+  const zone = "Europe/Amsterdam";
+  const plan = (which) => store.read().plans.find((one) => one.id === which);
+  // A meeting with a day and a time, led by Ada, with Noor in it.
+  const planned = (title, date, time) => {
+    const {id} = store
+      .act({
+        type: "plan-meeting",
+        projectId: project.id,
+        questionId: null,
+        title,
+      })
+      .plans.at(-1);
+    store.act({type: "plan-role", id, personId: ada.id, role: "Lead"});
+    store.act({type: "save-plan", id, title, date, time, minutes: 45, zone});
+    return id;
+  };
+
+  const save = (which, change) =>
+    store.act({
+      type: "save-plan",
+      id: which,
+      title: plan(which).title,
+      date: plan(which).date,
+      time: plan(which).time,
+      minutes: plan(which).minutes,
+      ...change,
+    });
+  // What the calendar was asked from some point on: how, of which event,
+  // and whom Google was to tell.
+  const askedSince = (from) =>
+    cloud.calendar
+      .slice(from)
+      .map(([how, which, parameters]) => [how, which, parameters.sendUpdates]);
+  const page = (event) => `https://calendar.google.com/event?eid=${event}`;
+  const meet = "https://meet.google.com/abc-defg-hij";
+  cloud.events = {};
+  cloud.occurrences = {};
+  cloud.cancelled = [];
+
+  // Five meetings, a week apart: the same meeting again each time, plain as
+  // the first is. The third is deleted; the second is moved by itself to
+  // another day and time; the fourth has Sam in it too.
+  const first = planned("Sprint sync", "2027-01-12", "15:30");
+  store.act({type: "plan-person", id: first, name: "Noor Haddad"});
+  store.act({type: "plan-repeat", id: first, weeks: 1, count: 5});
+  const five = seriesOf(store.read(), plan(first)).map((one) => one.id);
+  store.act({type: "delete-plan", id: five[2]});
+  const ids = [five[0], five[1], five[3], five[4]];
+  save(ids[1], {date: "2027-01-20", time: "10:00"});
+  store.act({type: "link-google", personId: sam.id, google: "sam@iliad.ac"});
+  store.act({type: "plan-person", id: ids[2], name: "Sam Visitor"});
+  t.assert.deepStrictEqual(
+    ids.map((one) => [plan(one).date, plan(one).series.slot, plan(one).type]),
+    [
+      ["2027-01-12", "2027-01-12", "plain"],
+      ["2027-01-20", "2027-01-19", "plain"],
+      ["2027-02-02", "2027-02-02", "plain"],
+      ["2027-02-09", "2027-02-09", "plain"],
+    ],
+  );
+
+  // Every meeting of it needs a day and a time before any of it is put in
+  // a calendar: the calendar is asked nothing.
+  let from = cloud.calendar.length;
+  save(ids[3], {date: null, time: null});
+  await t.assert.rejects(
+    sendSeriesEvent(store, google, ids[0], zone),
+    /Every meeting of the series needs a day and a time first; one has none\./v,
+  );
+  save(ids[2], {time: null});
+  await t.assert.rejects(
+    sendSeriesEvent(store, google, ids[0], zone),
+    /Every meeting of the series needs a day and a time first; 2 have none\./v,
+  );
+  t.assert.strictEqual(cloud.calendar.length, from);
+  save(ids[2], {time: "15:30"});
+  save(ids[3], {date: "2027-02-09", time: "15:30"});
+  t.assert.ok(ids.every((one) => plan(one).event === null));
+
+  // Put there from any of its meetings, the series is one event that
+  // repeats every week, as many times as reach from its first place to its
+  // last, at the time most of its meetings are at and as long, with those
+  // invited who are in more than half of them, named after the project and
+  // the series; Google tells them of it once.
+  const sent = await sendSeriesEvent(store, google, ids[2], zone);
+  t.assert.strictEqual(
+    sent.people.find((one) => one.id === ada.id).google,
+    "ada@iliad.test",
+  );
+  const [method, event, parameters, body] = cloud.calendar[from];
+  t.assert.deepStrictEqual(
+    [method, event, parameters],
+    ["POST", null, {conferenceDataVersion: "1", sendUpdates: "all"}],
+  );
+  t.assert.deepStrictEqual(
+    {...body, conferenceData: undefined},
+    {
+      summary: "Probe study: Sprint sync",
+      description:
+        "A series of 4 meetings planned in Probe study. Each has its own agenda, which its own occurrence shows.",
+      start: {dateTime: "2027-01-12T14:30:00.000Z", timeZone: zone},
+      end: {dateTime: "2027-01-12T15:15:00.000Z", timeZone: zone},
+      attendees: [
+        {email: "ada@iliad.test", responseStatus: "accepted"},
+        {email: "noor@iliad.ac"},
+      ],
+      recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=5"],
+      conferenceData: undefined,
+    },
+  );
+  t.assert.strictEqual(
+    body.conferenceData.createRequest.conferenceSolutionKey.type,
+    "hangoutsMeet",
+  );
+  t.assert.deepStrictEqual(Object.keys(cloud.events), ["event1"]);
+
+  // Its occurrences are asked for in the series' zone, and each meeting's
+  // own is made that meeting's: its name, what it is about, its time and
+  // its people. Where only the words differ from the series nobody is
+  // told again; where the day, the time or the people differ, everyone
+  // is. The place no meeting has is taken out of the calendar, quietly.
+  const [o1, o2, o3, o4, o5] = [
+    "20270112",
+    "20270119",
+    "20270126",
+    "20270202",
+    "20270209",
+  ].map((day) => `event1_${day}T143000Z`);
+  t.assert.deepStrictEqual(cloud.calendar[from + 1], [
+    "GET",
+    "event1/instances",
+    {maxResults: "250", timeZone: zone},
+    undefined,
+  ]);
+  t.assert.deepStrictEqual(askedSince(from + 2), [
+    ["GET", o1, undefined],
+    ["PATCH", o1, "none"],
+    ["GET", o2, undefined],
+    ["PATCH", o2, "all"],
+    ["DELETE", o3, "none"],
+    ["GET", o4, undefined],
+    ["PATCH", o4, "all"],
+    ["GET", o5, undefined],
+    ["PATCH", o5, "none"],
+  ]);
+  t.assert.deepStrictEqual(cloud.cancelled, [o3]);
+  const changes = Object.fromEntries(
+    cloud.calendar
+      .slice(from + 2)
+      .filter(([how]) => how === "PATCH")
+      .map(([, which, , change]) => [which, change]),
+  );
+  t.assert.deepStrictEqual(
+    [o1, o2, o4, o5].map((one) => [
+      changes[one].summary,
+      changes[one].start,
+      changes[one].end.dateTime,
+      changes[one].attendees.map((who) => who.email),
+    ]),
+    [
+      [
+        "Probe study: Sprint sync · led by Ada Park",
+        {dateTime: "2027-01-12T14:30:00.000Z", timeZone: zone},
+        "2027-01-12T15:15:00.000Z",
+        ["ada@iliad.test", "noor@iliad.ac"],
+      ],
+      [
+        "Probe study: Sprint sync · led by Ada Park",
+        {dateTime: "2027-01-20T09:00:00.000Z", timeZone: zone},
+        "2027-01-20T09:45:00.000Z",
+        ["ada@iliad.test", "noor@iliad.ac"],
+      ],
+      [
+        "Probe study: Sprint sync · led by Ada Park",
+        {dateTime: "2027-02-02T14:30:00.000Z", timeZone: zone},
+        "2027-02-02T15:15:00.000Z",
+        ["ada@iliad.test", "noor@iliad.ac", "sam@iliad.ac"],
+      ],
+      [
+        "Probe study: Sprint sync · led by Ada Park",
+        {dateTime: "2027-02-09T14:30:00.000Z", timeZone: zone},
+        "2027-02-09T15:15:00.000Z",
+        ["ada@iliad.test", "noor@iliad.ac"],
+      ],
+    ],
+  );
+  // An occurrence shows its own meeting's agenda, as an event of a single
+  // meeting does; it asks for no Meet link and no rule of its own, and
+  // whoever answered the series keeps their answer.
+  t.assert.deepStrictEqual(changes[o2], {
+    summary: "Probe study: Sprint sync · led by Ada Park",
+    description: [
+      "Probe study · led by Ada Park",
+      "Agenda: no topic yet.",
+      "",
+      "Planned: 2027-01-20 10:00 Amsterdam time, 45 minutes",
+      "People: Ada Park (Lead), Noor Haddad",
+    ].join("\n"),
+    start: {dateTime: "2027-01-20T09:00:00.000Z", timeZone: zone},
+    end: {dateTime: "2027-01-20T09:45:00.000Z", timeZone: zone},
+    attendees: [
+      {email: "ada@iliad.test", responseStatus: "accepted"},
+      {email: "noor@iliad.ac"},
+    ],
+  });
+
+  // Each meeting has its occurrence as its event, in the calendar of
+  // whoever put the series there, and knows the event that repeats; the
+  // one Meet link of the series is each one's.
+  const {sentAt} = plan(ids[0]).event;
+  t.assert.ok(Math.abs(Date.now() - Date.parse(sentAt)) < 60_000);
+  t.assert.deepStrictEqual(
+    ids.map((one) => plan(one).event),
+    [
+      [o1, ["ada@iliad.test", "noor@iliad.ac"]],
+      [o2, ["ada@iliad.test", "noor@iliad.ac"]],
+      [o4, ["ada@iliad.test", "noor@iliad.ac", "sam@iliad.ac"]],
+      [o5, ["ada@iliad.test", "noor@iliad.ac"]],
+    ].map(([id, invited]) => ({
+      id,
+      url: page(id),
+      meet,
+      invited,
+      sentAt,
+      by: ada.id,
+      master: "event1",
+      organiser: "",
+      foreign: false,
+    })),
+  );
+  t.assert.deepStrictEqual(sent, store.read());
+
+  // One meeting brought up to date by itself stays the occurrence it is.
+  save(ids[3], {title: "Sprint close", minutes: 30});
+  from = cloud.calendar.length;
+  await sendPlanEvent(store, google, ids[3], zone);
+  t.assert.deepStrictEqual(askedSince(from), [
+    ["GET", o5, undefined],
+    ["PATCH", o5, "all"],
+  ]);
+  t.assert.deepStrictEqual(
+    [
+      cloud.calendar.at(-1)[3].summary,
+      cloud.calendar.at(-1)[3].end.dateTime,
+      cloud.calendar.at(-1)[3].recurrence,
+      cloud.calendar.at(-1)[3].conferenceData,
+    ],
+    [
+      "Probe study: Sprint close · led by Ada Park",
+      "2027-02-09T15:00:00.000Z",
+      undefined,
+      undefined,
+    ],
+  );
+  t.assert.deepStrictEqual(
+    {...plan(ids[3]).event, sentAt: undefined},
+    {
+      id: o5,
+      url: page(o5),
+      meet,
+      invited: ["ada@iliad.test", "noor@iliad.ac"],
+      sentAt: undefined,
+      by: ada.id,
+      master: "event1",
+      organiser: "",
+      foreign: false,
+    },
+  );
+
+  // The series put there again is brought up to date, meeting by meeting:
+  // no second event that repeats is made.
+  save(ids[0], {time: "16:00"});
+  from = cloud.calendar.length;
+  await sendSeriesEvent(store, google, ids[1], zone);
+  t.assert.deepStrictEqual(askedSince(from), [
+    ["GET", o1, undefined],
+    ["PATCH", o1, "all"],
+    ["GET", o2, undefined],
+    ["PATCH", o2, "all"],
+    ["GET", o4, undefined],
+    ["PATCH", o4, "all"],
+    ["GET", o5, undefined],
+    ["PATCH", o5, "all"],
+  ]);
+  t.assert.strictEqual(
+    cloud.calendar[from + 1][3].start.dateTime,
+    "2027-01-12T15:00:00.000Z",
+  );
+  t.assert.deepStrictEqual(
+    ids.map((one) => [plan(one).event.id, plan(one).event.master]),
+    [o1, o2, o4, o5].map((one) => [one, "event1"]),
+  );
+  t.assert.deepStrictEqual(Object.keys(cloud.events), ["event1"]);
+
+  // With some of its meetings in the calendar and some not, it is not put
+  // there: that would leave two events for the same meetings.
+  const inIt = plan(ids[1]).event;
+  store.setPlanEvent(ids[1], null);
+  from = cloud.calendar.length;
+  await t.assert.rejects(
+    sendSeriesEvent(store, google, ids[0], zone),
+    /Some meetings of this series are in the calendar and some are not\. Cancel the events that are there, then put the series in\./v,
+  );
+  t.assert.strictEqual(cloud.calendar.length, from);
+  store.setPlanEvent(ids[1], inIt);
+
+  // Only whoever put it in their calendar changes or cancels it.
+  store.change((draft) => {
+    draft.me = noor.id;
+  });
+  await t.assert.rejects(
+    sendSeriesEvent(store, google, ids[0], zone),
+    /This series is in the calendar of whoever put it there\. Only they can change it\./v,
+  );
+  await t.assert.rejects(
+    cancelSeriesEvent(store, google, ids[0]),
+    /This series is in the calendar of whoever put it there\. Only they can cancel it\./v,
+  );
+  t.assert.strictEqual(cloud.calendar.length, from);
+  store.change((draft) => {
+    draft.me = ada.id;
+  });
+  // While they are in the calendar, its meetings are not deleted.
+  t.assert.throws(
+    () => store.act({type: "delete-plan", id: ids[0], scope: "all"}),
+    /Cancel the calendar events of these meetings first\./v,
+  );
+
+  // Cancelled from any of its meetings, the event that repeats is gone
+  // with all its occurrences, everyone is told once, and every meeting
+  // stays planned, in no calendar.
+  const cancelled = await cancelSeriesEvent(store, google, ids[2]);
+  t.assert.deepStrictEqual(askedSince(from), [["DELETE", "event1", "all"]]);
+  t.assert.deepStrictEqual([cloud.events, cloud.occurrences], [{}, {}]);
+  t.assert.deepStrictEqual(
+    ids.map((one) => plan(one).event),
+    [null, null, null, null],
+  );
+  t.assert.deepStrictEqual(cancelled, store.read());
+  t.assert.strictEqual(store.read().plans.length, 4);
+  // Cancelled again, there is nothing to cancel, and Google is not asked.
+  from = cloud.calendar.length;
+  await cancelSeriesEvent(store, google, ids[2]);
+  t.assert.strictEqual(cloud.calendar.length, from);
+
+  // A meeting that was held is the record: the series that goes in is of
+  // those still to come, from the first of them, and the held one is in
+  // no calendar.
+  store.act({type: "plan-held", id: ids[0], held: true});
+  await sendSeriesEvent(store, google, ids[3], zone);
+  const later = cloud.calendar[from][3];
+  t.assert.deepStrictEqual(
+    [later.description, later.start.dateTime, later.recurrence],
+    [
+      "A series of 3 meetings planned in Probe study. Each has its own agenda, which its own occurrence shows.",
+      "2027-01-19T14:30:00.000Z",
+      ["RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=4"],
+    ],
+  );
+  const [p1, p2, p3, p4] = ["20270119", "20270126", "20270202", "20270209"].map(
+    (day) => `event1_${day}T143000Z`,
+  );
+  t.assert.deepStrictEqual(askedSince(from + 2), [
+    ["GET", p1, undefined],
+    ["PATCH", p1, "all"],
+    ["DELETE", p2, "none"],
+    ["GET", p3, undefined],
+    ["PATCH", p3, "all"],
+    ["GET", p4, undefined],
+    // It is half an hour long, where most are three quarters.
+    ["PATCH", p4, "all"],
+  ]);
+  t.assert.deepStrictEqual(
+    ids.map((one) => plan(one).event?.id),
+    [undefined, p1, p3, p4],
+  );
+  t.assert.strictEqual(
+    cloud.calendar.at(-1)[3].summary,
+    "Probe study: Sprint close · led by Ada Park",
+  );
+  // Cancelled, the one that was held is as it was.
+  await cancelSeriesEvent(store, google, ids[1]);
+  t.assert.deepStrictEqual(
+    ids.map((one) => plan(one).event),
+    [null, null, null, null],
+  );
+  t.assert.deepStrictEqual([cloud.events, cloud.occurrences], [{}, {}]);
+
+  // Every two weeks, at a time of night that is the day before where the
+  // calendar counts its hours: each meeting still finds its occurrence by
+  // its day in the series' own zone, and none differs from the series.
+  const reading = planned("Reading group", "2027-01-13", "00:15");
+  store.act({type: "plan-repeat", id: reading, weeks: 2, count: 3});
+  const nights = seriesOf(store.read(), plan(reading)).map((one) => one.id);
+  from = cloud.calendar.length;
+  await sendSeriesEvent(store, google, nights[1], zone);
+  t.assert.deepStrictEqual(
+    [
+      cloud.calendar[from][3].summary,
+      cloud.calendar[from][3].start.dateTime,
+      cloud.calendar[from][3].recurrence,
+      cloud.calendar[from][3].attendees,
+    ],
+    [
+      "Probe study: Reading group",
+      "2027-01-12T23:15:00.000Z",
+      ["RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=3"],
+      [{email: "ada@iliad.test", responseStatus: "accepted"}],
+    ],
+  );
+  const [n1, n2, n3] = ["20270112", "20270126", "20270209"].map(
+    (day) => `event1_${day}T231500Z`,
+  );
+  t.assert.deepStrictEqual(askedSince(from + 2), [
+    ["GET", n1, undefined],
+    ["PATCH", n1, "none"],
+    ["GET", n2, undefined],
+    ["PATCH", n2, "none"],
+    ["GET", n3, undefined],
+    ["PATCH", n3, "none"],
+  ]);
+  t.assert.deepStrictEqual(
+    nights.map((one) => [
+      plan(one).date,
+      plan(one).event.id,
+      plan(one).event.master,
+    ]),
+    [
+      ["2027-01-13", n1, "event1"],
+      ["2027-01-27", n2, "event1"],
+      ["2027-02-10", n3, "event1"],
+    ],
+  );
+
+  // A meeting of no series is put in the calendar as before, an event of
+  // its own that does not repeat; and cancelled as before, by itself.
+  const alone = planned("Catch-up", "2027-01-14", "11:00");
+  from = cloud.calendar.length;
+  await sendSeriesEvent(store, google, alone, zone);
+  t.assert.deepStrictEqual(askedSince(from), [["POST", null, "all"]]);
+  t.assert.deepStrictEqual(
+    [
+      cloud.calendar.at(-1)[3].summary,
+      cloud.calendar.at(-1)[3].recurrence,
+      plan(alone).event.id,
+      plan(alone).event.master,
+    ],
+    ["Probe study: Catch-up · led by Ada Park", undefined, "event2", ""],
+  );
+  from = cloud.calendar.length;
+  await cancelSeriesEvent(store, google, alone);
+  t.assert.deepStrictEqual(askedSince(from), [["DELETE", "event2", "all"]]);
+  t.assert.strictEqual(plan(alone).event, null);
+  // The series beside it is still there, whole.
+  t.assert.deepStrictEqual(Object.keys(cloud.events), ["event1"]);
+  t.assert.ok(nights.every((one) => plan(one).event?.master === "event1"));
+
+  // One occurrence cancelled by itself leaves the others in the calendar;
+  // then the series is cancelled for the rest, and that one meeting is
+  // not asked about again.
+  await cancelPlanEvent(store, google, nights[2]);
+  t.assert.deepStrictEqual(cloud.calendar.at(-1).slice(0, 3), [
+    "DELETE",
+    n3,
+    {sendUpdates: "all"},
+  ]);
+  t.assert.deepStrictEqual(
+    nights.map((one) => plan(one).event?.id),
+    [n1, n2, undefined],
+  );
+  from = cloud.calendar.length;
+  await cancelSeriesEvent(store, google, nights[0]);
+  t.assert.deepStrictEqual(askedSince(from), [["DELETE", "event1", "all"]]);
+  t.assert.ok(store.read().plans.every((one) => one.event === null));
+  t.assert.deepStrictEqual([cloud.events, cloud.occurrences], [{}, {}]);
+
+  // The occurrences of an event are asked for by its identifier and
+  // nothing else.
+  await t.assert.rejects(
+    google.instances("event1/../other", zone),
+    /invalid identifier/v,
+  );
+});
+
+test("a sprint's meetings, laid out in one go, are one event that repeats; each occurrence says which of the sprint it is", async (t) => {
+  const store = new SriStore(path.join(home, "library-of-a-sprint"));
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [
+      {zulipId: 11, name: "Ada Park", email: "user11@zulip.invalid"},
+      {zulipId: 12, name: "Noor Haddad", email: "noor@iliad.ac"},
+      {zulipId: 13, name: "Sam Visitor", email: "sam@iliad.ac"},
+    ],
+  });
+  const [project] = store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const [ada, noor, sam] = store.read().people;
+  // Noor works in the project; Sam only looks on, and is in no meeting of
+  // the sprint.
+  store.act({type: "add-member", id: project.id, name: "Noor Haddad"});
+  store.act({type: "add-member", id: project.id, name: "Sam Visitor"});
+  store.act({
+    type: "member-as",
+    id: project.id,
+    personId: sam.id,
+    as: "observer",
+  });
+  const zone = "Europe/Amsterdam";
+  cloud.events = {};
+  cloud.occurrences = {};
+  cloud.cancelled = [];
+  t.after(() => {
+    cloud.events = {};
+    cloud.occurrences = {};
+    cloud.cancelled = [];
+  });
+
+  // A kick-off, two checkpoints and a round-off, a week apart, the
+  // round-off under a name of its own.
+  const made = store.act({
+    type: "plan-sprint",
+    projectId: project.id,
+    title: "Sprint sync",
+    zone,
+    place: "Room 2",
+    objectives: "",
+    meetings: [
+      {date: "2027-03-02", time: "15:30", minutes: 45, planType: "kickoff"},
+      {date: "2027-03-09", time: "15:30", minutes: 45, planType: "checkpoint"},
+      {date: "2027-03-16", time: "15:30", minutes: 45, planType: "checkpoint"},
+      {
+        date: "2027-03-23",
+        time: "15:30",
+        minutes: 45,
+        planType: "roundoff",
+        title: "Sprint close",
+      },
+    ],
+  });
+  const ids = made.plans.map((one) => one.id);
+  const plan = (which) => store.read().plans.find((one) => one.id === which);
+  t.assert.deepStrictEqual(
+    ids.map((one) => [
+      plan(one).type,
+      plan(one).series.weeks,
+      plan(one).people.map((who) => who.personId),
+    ]),
+    ["kickoff", "checkpoint", "checkpoint", "roundoff"].map((type) => [
+      type,
+      1,
+      [ada.id, noor.id],
+    ]),
+  );
+  t.assert.strictEqual(new Set(ids.map((one) => plan(one).series.id)).size, 1);
+
+  // In the calendar it is one event that repeats every week, four times,
+  // named after the project and the name most of its meetings have, with
+  // those invited who are in them.
+  const from = cloud.calendar.length;
+  await sendSeriesEvent(store, google, ids[1], zone);
+  const [method, event, , body] = cloud.calendar[from];
+  t.assert.deepStrictEqual(
+    [
+      method,
+      event,
+      body.summary,
+      body.description,
+      body.start,
+      body.recurrence,
+      body.attendees,
+    ],
+    [
+      "POST",
+      null,
+      "Probe study: Sprint sync",
+      "A series of 4 meetings planned in Probe study. Each has its own agenda, which its own occurrence shows.",
+      {dateTime: "2027-03-02T14:30:00.000Z", timeZone: zone},
+      ["RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=4"],
+      [
+        {email: "ada@iliad.test", responseStatus: "accepted"},
+        {email: "noor@iliad.ac"},
+      ],
+    ],
+  );
+  t.assert.deepStrictEqual(Object.keys(cloud.events), ["event1"]);
+
+  // Each occurrence is its meeting's: a kick-off, a checkpoint or a
+  // round-off says so, with which of the series it is.
+  const occurrences = ["20270302", "20270309", "20270316", "20270323"].map(
+    (day) => `event1_${day}T143000Z`,
+  );
+  const changes = Object.fromEntries(
+    cloud.calendar
+      .slice(from + 2)
+      .filter(([how]) => how === "PATCH")
+      .map(([, which, , change]) => [which, change]),
+  );
+  t.assert.deepStrictEqual(
+    occurrences.map((one) => changes[one].summary),
+    [
+      "Probe study: Sprint sync, kick-off 1 of 4",
+      "Probe study: Sprint sync, checkpoint 2 of 4",
+      "Probe study: Sprint sync, checkpoint 3 of 4",
+      "Probe study: Sprint close, round-off 4 of 4",
+    ],
+  );
+  t.assert.deepStrictEqual(
+    ids.map((one) => [plan(one).event.id, plan(one).event.master]),
+    occurrences.map((one) => [one, "event1"]),
+  );
+  // A checkpoint's occurrence shows its agenda: the to-dos of the week
+  // before, what is in the way, and the to-dos of the week to come.
+  t.assert.strictEqual(
+    changes[occurrences[1]].description,
+    [
+      "Probe study · Checkpoint",
+      "Agenda:",
+      "1. To-do check (10 min)",
+      "2. Blockers and key updates (20 min)",
+      "3. Next week's to-dos (10 min)",
+      "",
+      "Planned checkpoint: 2027-03-09 15:30 Amsterdam time, 45 minutes",
+      "People: Ada Park, Noor Haddad",
+      // Where it is held is said in the calendar too.
+      "Where: Room 2",
+      "",
+      "To-do check (10 min)",
+      "",
+      "Blockers and key updates (20 min)",
+      "",
+      "Next week's to-dos (10 min)",
+    ].join("\n"),
+  );
+  // The kick-off's last part is the first week's to-dos.
+  t.assert.match(
+    changes[occurrences[0]].description,
+    /^Probe study · Kick-off\nAgenda:\n[\s\S]*\n7\. Week 1 to-dos\n/v,
+  );
+
+  await cancelSeriesEvent(store, google, ids[0]);
+  t.assert.ok(store.read().plans.every((one) => one.event === null));
+  t.assert.deepStrictEqual([cloud.events, cloud.occurrences], [{}, {}]);
+});
+
+test("a series whose later meetings were moved on together still goes into the calendar whole", async (t) => {
+  const store = new SriStore(path.join(home, "library-of-a-moved-series"));
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [{zulipId: 11, name: "Ada Park", email: "user11@zulip.invalid"}],
+  });
+  const [project] = store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const zone = "Europe/Amsterdam";
+  const {id} = store
+    .act({
+      type: "plan-meeting",
+      projectId: project.id,
+      questionId: null,
+      title: "Sprint sync",
+    })
+    .plans.at(-1);
+  const sync = {
+    type: "save-plan",
+    title: "Sprint sync",
+    time: "15:30",
+    minutes: 45,
+    zone,
+  };
+  store.act({...sync, id, date: "2027-01-12"});
+  store.act({type: "plan-repeat", id, weeks: 1, count: 4});
+  const plan = (which) => store.read().plans.find((one) => one.id === which);
+  const ids = seriesOf(store.read(), plan(id)).map((one) => one.id);
+  cloud.events = {};
+  cloud.occurrences = {};
+  cloud.cancelled = [];
+  t.after(() => {
+    cloud.events = {};
+    cloud.occurrences = {};
+    cloud.cancelled = [];
+  });
+
+  // After the first on a Tuesday, the meetings are moved to Thursdays:
+  // the second, and with it those after it.
+  store.act({...sync, id: ids[1], date: "2027-01-21", scope: "following"});
+  t.assert.deepStrictEqual(
+    ids.map((one) => plan(one).date),
+    ["2027-01-12", "2027-01-21", "2027-01-28", "2027-02-04"],
+  );
+
+  // Put in the calendar, it is still one event that repeats, of which
+  // every meeting is an occurrence, on its own day at its own time; and
+  // the calendar has no occurrence left that is no meeting.
+  const from = cloud.calendar.length;
+  await sendSeriesEvent(store, google, ids[0], zone);
+  t.assert.strictEqual(
+    cloud.calendar.slice(from).filter(([how]) => how === "POST").length,
+    1,
+  );
+  const inCalendar = ids.map((one) => plan(one).event);
+  t.assert.deepStrictEqual(
+    inCalendar.map((one) => one === null),
+    [false, false, false, false],
+  );
+  t.assert.strictEqual(new Set(inCalendar.map((one) => one.id)).size, 4);
+  t.assert.deepStrictEqual(
+    inCalendar.map((one) => cloud.occurrences[one.id]?.start.dateTime),
+    [
+      "2027-01-12T14:30:00.000Z",
+      "2027-01-21T14:30:00.000Z",
+      "2027-01-28T14:30:00.000Z",
+      "2027-02-04T14:30:00.000Z",
+    ],
+  );
+  t.assert.deepStrictEqual(
+    Object.keys(cloud.occurrences).toSorted(),
+    inCalendar.map((one) => one.id).toSorted(),
+  );
+});
+
+// An event with a time, as Google lists it.
+const listedEvent = (id, start, more = {}) => ({
+  id,
+  status: "confirmed",
+  htmlLink: `https://calendar.google.com/event?eid=${id}`,
+  start: {dateTime: start},
+  end: {dateTime: new Date(Date.parse(start) + 45 * 60_000).toISOString()},
+  ...more,
+});
+
+test("what is coming up in the person's Google Calendar is listed: events with a time, one that repeats occurrence by occurrence", async (t) => {
+  const meet = "https://meet.google.com/abc-defg-hij";
+  cloud.upcoming = [
+    // The person's own, with a Meet link, a time zone and those invited.
+    {
+      id: "own1",
+      status: "confirmed",
+      summary: "  Widths ",
+      htmlLink: "https://calendar.google.com/event?eid=own1",
+      hangoutLink: meet,
+      start: {
+        dateTime: "2027-01-12T15:30:00+01:00",
+        timeZone: "Europe/Amsterdam",
+      },
+      end: {
+        dateTime: "2027-01-12T16:15:00+01:00",
+        timeZone: "Europe/Amsterdam",
+      },
+      organizer: {email: "Ada@Iliad.test", self: true},
+      attendees: [
+        {email: "Ada@Iliad.test", self: true, responseStatus: "accepted"},
+        {email: "NOOR@iliad.ac", responseStatus: "needsAction"},
+        {email: ""},
+      ],
+    },
+    // Cancelled, or for a whole day: neither is a meeting to be made.
+    listedEvent("gone1", "2027-01-12T10:00:00Z", {
+      status: "cancelled",
+      summary: "Called off",
+    }),
+    {
+      id: "day1",
+      status: "confirmed",
+      summary: "Offsite",
+      start: {date: "2027-01-13"},
+      end: {date: "2027-01-14"},
+    },
+    // Two occurrences of an event of someone else's that repeats: each is
+    // listed by itself, and names the event it is an occurrence of.
+    listedEvent("rec1_20270119T143000Z", "2027-01-19T14:30:00Z", {
+      recurringEventId: "rec1",
+      summary: "Sprint sync",
+      organizer: {email: "Noor@iliad.ac"},
+      attendees: [{email: "noor@iliad.ac"}, {email: "ada@iliad.test"}],
+    }),
+    listedEvent("rec1_20270126T143000Z", "2027-01-26T14:30:00Z", {
+      recurringEventId: "rec1",
+      summary: "Sprint sync",
+      organizer: {email: "Noor@iliad.ac"},
+      attendees: [{email: "noor@iliad.ac"}, {email: "ada@iliad.test"}],
+    }),
+    // What does not read as an event is left out, and the rest stays.
+    "not an event",
+    listedEvent("not an id!", "2027-01-20T10:00:00Z", {summary: "Odd"}),
+    {
+      id: "half1",
+      summary: "Half a day",
+      start: {dateTime: "2027-01-21T10:00:00Z"},
+      end: {date: "2027-01-22"},
+    },
+    // One with no name, no page, nobody who organises it and nobody
+    // invited is listed all the same.
+    {
+      id: "bare1",
+      summary: " \t ",
+      start: {dateTime: "2027-01-27T09:00:00Z"},
+      end: {dateTime: "2027-01-27T09:30:00Z"},
+    },
+  ];
+  t.after(() => {
+    cloud.upcoming = [];
+  });
+  const from = cloud.calendar.length;
+  const began = Date.now();
+  const found = await google.upcoming(70);
+  t.assert.deepStrictEqual(found, [
+    {
+      id: "own1",
+      master: "",
+      title: "Widths",
+      start: "2027-01-12T15:30:00+01:00",
+      end: "2027-01-12T16:15:00+01:00",
+      zone: "Europe/Amsterdam",
+      url: "https://calendar.google.com/event?eid=own1",
+      meet,
+      organiser: "ada@iliad.test",
+      mine: true,
+      attendees: ["ada@iliad.test", "noor@iliad.ac"],
+    },
+    {
+      id: "rec1_20270119T143000Z",
+      master: "rec1",
+      title: "Sprint sync",
+      start: "2027-01-19T14:30:00Z",
+      end: "2027-01-19T15:15:00.000Z",
+      zone: "",
+      url: "https://calendar.google.com/event?eid=rec1_20270119T143000Z",
+      meet: "",
+      organiser: "noor@iliad.ac",
+      mine: false,
+      attendees: ["noor@iliad.ac", "ada@iliad.test"],
+    },
+    {
+      id: "rec1_20270126T143000Z",
+      master: "rec1",
+      title: "Sprint sync",
+      start: "2027-01-26T14:30:00Z",
+      end: "2027-01-26T15:15:00.000Z",
+      zone: "",
+      url: "https://calendar.google.com/event?eid=rec1_20270126T143000Z",
+      meet: "",
+      organiser: "noor@iliad.ac",
+      mine: false,
+      attendees: ["noor@iliad.ac", "ada@iliad.test"],
+    },
+    {
+      id: "bare1",
+      master: "",
+      title: "(no title)",
+      start: "2027-01-27T09:00:00Z",
+      end: "2027-01-27T09:30:00Z",
+      zone: "",
+      url: "",
+      meet: "",
+      organiser: "",
+      mine: false,
+      attendees: [],
+    },
+  ]);
+
+  // The person's own calendar was asked, page after page, for single
+  // events (one that repeats as its occurrences) in the order they start,
+  // from half a day ago for as many days as was said. Nothing was changed.
+  const requests = cloud.calendar.slice(from);
+  t.assert.deepStrictEqual(
+    requests.map(([method, event, parameters, body]) => [
+      method,
+      event,
+      parameters.pageToken,
+      body,
+    ]),
+    [undefined, "2", "4", "6", "8"].map((token) => [
+      "GET",
+      null,
+      token,
+      undefined,
+    ]),
+  );
+  const first = requests[0][2];
+  for (const request of requests) {
+    t.assert.deepStrictEqual(
+      {...request[2], pageToken: undefined},
+      {
+        singleEvents: "true",
+        orderBy: "startTime",
+        timeMin: first.timeMin,
+        timeMax: first.timeMax,
+        maxResults: "250",
+        pageToken: undefined,
+      },
+    );
+  }
+
+  t.assert.strictEqual(first.timeMin, new Date(first.timeMin).toISOString());
+  t.assert.ok(
+    Math.abs(Date.parse(first.timeMin) - (began - 12 * 3_600_000)) < 60_000,
+  );
+  t.assert.strictEqual(
+    Date.parse(first.timeMax) - Date.parse(first.timeMin),
+    70 * 86_400_000,
+  );
+  t.assert.ok(
+    cloud.asked
+      .slice(-5)
+      .every((one) => one === "GET /calendar/calendars/primary/events"),
+  );
+  // For a week, it is a week that is asked for.
+  await google.upcoming(7);
+  const week = cloud.calendar.at(-5)[2];
+  t.assert.strictEqual(
+    Date.parse(week.timeMax) - Date.parse(week.timeMin),
+    7 * 86_400_000,
+  );
+  // A calendar with nothing in it has nothing coming up.
+  cloud.upcoming = [];
+  t.assert.deepStrictEqual(await google.upcoming(70), []);
+
+  // What Google says when it refuses is not repeated.
+  cloud.refuse = "/calendar";
+  await t.assert.rejects(google.upcoming(70), (error) => {
+    t.assert.match(error.message, /Google refused .* \(403\)/v);
+    t.assert.doesNotMatch(error.message, /SECRET-BODY/v);
+    return true;
+  });
+  cloud.refuse = undefined;
+
+  // A sign-in from before the app asked for the calendar says where the
+  // calendar is allowed too, and asks Google nothing.
+  const saved = fs.readFileSync(tokenFile, "utf8");
+  t.after(() => {
+    fs.writeFileSync(tokenFile, saved);
+  });
+  const older = JSON.parse(saved);
+  older.scopes = older.scopes.filter((scope) => !scope.includes("calendar"));
+  fs.writeFileSync(tokenFile, JSON.stringify(older));
+  const before = cloud.asked.length;
+  await t.assert.rejects(
+    google.upcoming(70),
+    /from before the app asked for your calendar\. On the Meetings page, press "Allow the calendar too": Google asks once more, and you stay signed in\.$/v,
+  );
+  t.assert.strictEqual(cloud.asked.length, before);
+});
+
+// A library of Ada's, who is signed in, with Noor in it and a project; and
+// what makes a meeting of an event that is in the calendar already.
+function libraryForLinking(name) {
+  const store = new SriStore(path.join(home, name));
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [
+      {zulipId: 11, name: "Ada Park", email: "user11@zulip.invalid"},
+      {zulipId: 12, name: "Noor Haddad", email: "noor@iliad.ac"},
+    ],
+  });
+  const [project] = store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const [ada, noor] = store.read().people;
+  const zone = "Europe/Amsterdam";
+  const occurrence = (id, date) => ({
+    id,
+    date,
+    time: "15:30",
+    zone,
+    minutes: 45,
+    url: `https://calendar.google.com/event?eid=${id}`,
+    meet: "https://meet.google.com/xyz-linked",
+  });
+  const link = (title, more, ...occurrences) =>
+    store
+      .act({
+        type: "plan-link",
+        projectId: project.id,
+        title,
+        ...more,
+        occurrences,
+      })
+      .plans.slice(-occurrences.length)
+      .map((one) => one.id);
+  const plan = (id) => store.read().plans.find((one) => one.id === id);
+  return {store, project, ada, noor, zone, occurrence, link, plan};
+}
+
+test("an event that was linked to is brought up to date and cancelled if it is the person's own; someone else's is never sent to, and only let go of", async (t) => {
+  const {store, ada, noor, zone, occurrence, link, plan} =
+    libraryForLinking("library-of-linked");
+  // The person's own Google account is known by their being signed in.
+  store.linkOwnGoogle(await google.account());
+  t.assert.strictEqual(store.read().people[0].google, "ada@iliad.test");
+  // What is in Google Calendar already: an event of Ada's own, and two of
+  // Noor's, to which Ada is invited.
+  const inCalendar = (organiser) => ({
+    summary: "As it was in the calendar",
+    attendees: [{email: "ada@iliad.test"}, {email: "noor@iliad.ac"}],
+    organizer: {email: organiser},
+  });
+  cloud.events.own1 = inCalendar("ada@iliad.test");
+  cloud.events.theirs1 = inCalendar("noor@iliad.ac");
+  cloud.events.theirs2 = inCalendar("someone@example.org");
+  t.after(() => {
+    delete cloud.events.own1;
+    delete cloud.events.theirs1;
+    delete cloud.events.theirs2;
+  });
+  const everyone = ["ada@iliad.test", "noor@iliad.ac"];
+  const [own] = link(
+    "Widths",
+    {mine: true, organiser: "ada@iliad.test", people: everyone},
+    occurrence("own1", "2027-01-12"),
+  );
+  const [theirs] = link(
+    "Noor's seminar",
+    {mine: false, organiser: "noor@iliad.ac", people: everyone},
+    occurrence("theirs1", "2027-01-13"),
+  );
+  const [strangers] = link(
+    "A stranger's talk",
+    {mine: false, organiser: "someone@example.org", people: everyone},
+    occurrence("theirs2", "2027-01-14"),
+  );
+  t.assert.deepStrictEqual(
+    [own, theirs, strangers].map((id) => [
+      plan(id).ownerId,
+      plan(id).event.by,
+      plan(id).event.organiser,
+      plan(id).event.foreign,
+    ]),
+    [
+      [ada.id, ada.id, "ada@iliad.test", false],
+      [noor.id, noor.id, "noor@iliad.ac", true],
+      [null, null, "someone@example.org", true],
+    ],
+  );
+  // Linking asked nothing of the calendar.
+  let from = cloud.calendar.length;
+  const askedSince = () =>
+    cloud.calendar.slice(from).map(([how, which]) => [how, which]);
+
+  // The person's own event is brought up to date like one the app made:
+  // the same event, no second one, with the meeting's name and people. It
+  // stays whose it was in the calendar, and is still not someone else's.
+  await sendPlanEvent(store, google, own, zone);
+  t.assert.deepStrictEqual(askedSince(), [
+    ["GET", "own1"],
+    ["PATCH", "own1"],
+  ]);
+  t.assert.deepStrictEqual(
+    [cloud.calendar.at(-1)[3].summary, cloud.calendar.at(-1)[3].conferenceData],
+    ["Probe study: Widths", undefined],
+  );
+  t.assert.strictEqual(cloud.events.own1.summary, "Probe study: Widths");
+  t.assert.deepStrictEqual(
+    {...plan(own).event, sentAt: undefined},
+    {
+      id: "own1",
+      url: "https://calendar.google.com/event?eid=own1",
+      // The Meet link it had: bringing it up to date said none anew.
+      meet: "https://meet.google.com/xyz-linked",
+      invited: everyone,
+      sentAt: undefined,
+      by: ada.id,
+      master: "",
+      organiser: "ada@iliad.test",
+      foreign: false,
+    },
+  );
+
+  // Someone else's is theirs alone to change: nothing is sent, whether the
+  // library knows whose it is or not, and it is as it was linked.
+  from = cloud.calendar.length;
+  const linked = [plan(theirs).event, plan(strangers).event];
+  for (const id of [theirs, strangers]) {
+    // eslint-disable-next-line no-await-in-loop
+    await t.assert.rejects(
+      sendPlanEvent(store, google, id, zone),
+      /This event is in the calendar of whoever put it there\. Only they can change it\./v,
+    );
+    // eslint-disable-next-line no-await-in-loop
+    await t.assert.rejects(
+      sendSeriesEvent(store, google, id, zone),
+      /Only they can change it\./v,
+    );
+  }
+
+  t.assert.deepStrictEqual(askedSince(), []);
+  t.assert.deepStrictEqual([plan(theirs).event, plan(strangers).event], linked);
+  t.assert.strictEqual(
+    cloud.events.theirs1.summary,
+    "As it was in the calendar",
+  );
+  // While it is linked, the meeting is not deleted.
+  t.assert.throws(
+    () => store.act({type: "delete-plan", id: theirs}),
+    /calendar event first/v,
+  );
+
+  // Cancelled, someone else's event is only let go of: the calendar is
+  // asked nothing and the event stays there; the meeting stays planned,
+  // with no event, and whose it was.
+  const unlinked = await cancelPlanEvent(store, google, theirs);
+  await cancelSeriesEvent(store, google, strangers);
+  t.assert.deepStrictEqual(askedSince(), []);
+  t.assert.deepStrictEqual(Object.keys(cloud.events).toSorted(), [
+    "own1",
+    "theirs1",
+    "theirs2",
+  ]);
+  t.assert.strictEqual(
+    unlinked.plans.find((one) => one.id === theirs).event,
+    null,
+  );
+  t.assert.deepStrictEqual(
+    [theirs, strangers].map((id) => [
+      plan(id).event,
+      plan(id).title,
+      plan(id).date,
+      plan(id).ownerId,
+    ]),
+    [
+      [null, "Noor's seminar", "2027-01-13", noor.id],
+      [null, "A stranger's talk", "2027-01-14", null],
+    ],
+  );
+  // With no event, it is put in the calendar like any meeting that was
+  // planned here, as an event of the person's own; and the event it was
+  // let go of can be linked to again.
+  const [again] = link(
+    "Noor's seminar, again",
+    {mine: false, organiser: "noor@iliad.ac", people: everyone},
+    occurrence("theirs1", "2027-01-13"),
+  );
+  t.assert.deepStrictEqual(
+    [plan(again).event.id, plan(again).event.foreign],
+    ["theirs1", true],
+  );
+  await cancelPlanEvent(store, google, again);
+  t.assert.deepStrictEqual(askedSince(), []);
+  store.act({type: "delete-plan", id: again});
+  store.act({type: "delete-plan", id: theirs});
+  store.act({type: "delete-plan", id: strangers});
+
+  // The person's own event is cancelled in the calendar like one the app
+  // made, and those invited are told.
+  from = cloud.calendar.length;
+  await cancelPlanEvent(store, google, own);
+  t.assert.deepStrictEqual(
+    cloud.calendar.slice(from).map((one) => one.slice(0, 3)),
+    [["DELETE", "own1", {sendUpdates: "all"}]],
+  );
+  t.assert.strictEqual(cloud.events.own1, undefined);
+  t.assert.strictEqual(plan(own).event, null);
+});
+
+test("bringing a linked event of the person's own up to date uninvites nobody who was invited to it in the calendar", async (t) => {
+  const {store, zone, occurrence, link, plan} = libraryForLinking(
+    "library-of-linked-guests",
+  );
+  store.linkOwnGoogle(await google.account());
+  // An event of Ada's own, to which she invited Noor, whom the library
+  // knows, and someone it does not, who has said she is coming.
+  const invited = ["ada@iliad.test", "noor@iliad.ac", "stranger@example.org"];
+  cloud.events.own2 = {
+    summary: "As it was in the calendar",
+    attendees: [
+      {email: "ada@iliad.test", responseStatus: "accepted"},
+      {email: "noor@iliad.ac"},
+      {email: "stranger@example.org", responseStatus: "accepted"},
+    ],
+  };
+  t.after(() => {
+    delete cloud.events.own2;
+  });
+  const [own] = link(
+    "Widths",
+    {mine: true, organiser: "ada@iliad.test", people: invited},
+    occurrence("own2", "2027-01-12"),
+  );
+  t.assert.deepStrictEqual(plan(own).event.invited, invited);
+  // Brought up to date, the event still has everyone it had: Google is
+  // not told to take anyone off it, and so tells nobody that they are no
+  // longer invited.
+  await sendPlanEvent(store, google, own, zone);
+  const [method, event, parameters, body] = cloud.calendar.at(-1);
+  t.assert.deepStrictEqual(
+    [method, event, parameters.sendUpdates],
+    ["PATCH", "own2", "all"],
+  );
+  t.assert.deepStrictEqual(
+    body.attendees.map((one) => one.email).toSorted(),
+    invited,
+  );
+  t.assert.deepStrictEqual(
+    body.attendees.find((one) => one.email === "stranger@example.org"),
+    {email: "stranger@example.org", responseStatus: "accepted"},
+  );
+  t.assert.deepStrictEqual(plan(own).event.invited.toSorted(), invited);
+});
+
+test("a series linked to someone else's repeating event is let go of without anything being cancelled in their calendar", async (t) => {
+  const {store, noor, zone, occurrence, link, plan} = libraryForLinking(
+    "library-of-a-linked-series",
+  );
+  // An event of someone else's that repeats, whom the library does not
+  // know, with three occurrences; Ada is invited to it.
+  cloud.events.rec9 = {
+    summary: "Sprint sync",
+    attendees: [{email: "ada@iliad.test"}],
+    organizer: {email: "someone@example.org"},
+  };
+  const days = ["2027-03-02", "2027-03-09", "2027-03-16"];
+  for (const at of days.keys()) {
+    cloud.occurrences[`rec9_${at}`] = {attendees: [{email: "ada@iliad.test"}]};
+  }
+
+  t.after(() => {
+    delete cloud.events.rec9;
+    for (const at of days.keys()) {
+      delete cloud.occurrences[`rec9_${at}`];
+    }
+  });
+  const ids = link(
+    "Sprint sync",
+    {
+      mine: false,
+      organiser: "someone@example.org",
+      master: "rec9",
+      people: ["ada@iliad.test"],
+    },
+    ...days.map((day, at) => occurrence(`rec9_${at}`, day)),
+  );
+  t.assert.deepStrictEqual(
+    ids.map((id) => [
+      plan(id).type,
+      plan(id).event.master,
+      plan(id).event.foreign,
+      plan(id).event.by,
+    ]),
+    [
+      ["kickoff", "rec9", true, null],
+      ["checkpoint", "rec9", true, null],
+      ["roundoff", "rec9", true, null],
+    ],
+  );
+  const from = cloud.calendar.length;
+  // Nothing of it is sent, one meeting or all of them.
+  await t.assert.rejects(
+    sendSeriesEvent(store, google, ids[1], zone),
+    /Only they can change it\./v,
+  );
+  await t.assert.rejects(
+    sendPlanEvent(store, google, ids[1], zone),
+    /Only they can change it\./v,
+  );
+  t.assert.deepStrictEqual(cloud.calendar.slice(from), []);
+
+  // One meeting is let go of by itself: it has no event any more, and the
+  // others keep theirs.
+  await cancelPlanEvent(store, google, ids[0]);
+  t.assert.deepStrictEqual(
+    ids.map((id) => plan(id).event?.id ?? null),
+    [null, "rec9_1", "rec9_2"],
+  );
+  // The whole series' event is "cancelled", as when all its meetings are
+  // deleted at once: every meeting that was linked to it is let go of, and
+  // the meetings stay, a series still. Nothing is asked of Google: the
+  // event and its occurrences stay in the calendar of whose they are.
+  const after = await cancelSeriesEvent(store, google, ids[1]);
+  t.assert.deepStrictEqual(after, store.read());
+  t.assert.deepStrictEqual(
+    ids.map((id) => [plan(id).event, plan(id).series !== null]),
+    [
+      [null, true],
+      [null, true],
+      [null, true],
+    ],
+  );
+  t.assert.deepStrictEqual(cloud.calendar.slice(from), []);
+  t.assert.notStrictEqual(cloud.events.rec9, undefined);
+  t.assert.deepStrictEqual(
+    Object.keys(cloud.occurrences).filter((one) => one.startsWith("rec9_")),
+    ["rec9_0", "rec9_1", "rec9_2"],
+  );
+
+  // The same of a series whose organiser the library knows, which is then
+  // in that person's name: it is let go of, not refused as an event would
+  // be that they had sent from the app.
+  const theirs = link(
+    "Reading group",
+    {
+      mine: false,
+      organiser: "noor@iliad.ac",
+      master: "rec8",
+      people: ["noor@iliad.ac", "ada@iliad.test"],
+    },
+    occurrence("rec8_0", "2027-04-06"),
+    occurrence("rec8_1", "2027-04-13"),
+  );
+  t.assert.deepStrictEqual(
+    theirs.map((id) => [plan(id).event.by, plan(id).event.foreign]),
+    [
+      [noor.id, true],
+      [noor.id, true],
+    ],
+  );
+  await cancelSeriesEvent(store, google, theirs[0]);
+  t.assert.deepStrictEqual(
+    theirs.map((id) => plan(id).event),
+    [null, null],
+  );
+  t.assert.deepStrictEqual(cloud.calendar.slice(from), []);
+});
+
+test("whether the sign-in may use the calendar is known without asking Google, and the Meetings page is told", async (t) => {
+  const calendarScope = "https://www.googleapis.com/auth/calendar.events";
+  const saved = fs.readFileSync(tokenFile, "utf8");
+  t.after(() => {
+    fs.writeFileSync(tokenFile, saved);
+  });
+  const signIn = JSON.parse(saved);
+  const askedBefore = cloud.asked.length;
+  const told = () => {
+    const {state, connected, calendar, account} = meetings.open();
+    return {state, connected, calendar, account};
+  };
+
+  // The sign-in made here was given the calendar.
+  t.assert.ok(signIn.scopes.includes(calendarScope));
+  t.assert.strictEqual(google.calendarGranted(), true);
+  t.assert.deepStrictEqual(told(), {
+    state: "ready",
+    connected: true,
+    calendar: true,
+    account: "ada@iliad.test",
+  });
+
+  // One from before the app asked for the calendar was not: the person is
+  // still signed in, as who they were, and the page can say what is
+  // missing.
+  fs.writeFileSync(
+    tokenFile,
+    JSON.stringify({
+      ...signIn,
+      scopes: signIn.scopes.filter((scope) => scope !== calendarScope),
+    }),
+  );
+  t.assert.strictEqual(google.connected(), true);
+  t.assert.strictEqual(google.calendarGranted(), false);
+  t.assert.deepStrictEqual(told(), {
+    state: "ready",
+    connected: true,
+    calendar: false,
+    account: "ada@iliad.test",
+  });
+  // Another scope whose name only begins like the calendar's is not it.
+  fs.writeFileSync(
+    tokenFile,
+    JSON.stringify({...signIn, scopes: [`${calendarScope}.readonly`]}),
+  );
+  t.assert.strictEqual(google.calendarGranted(), false);
+  // A sign-in that says nothing of what it was given was given no calendar.
+  fs.writeFileSync(tokenFile, JSON.stringify({...signIn, scopes: undefined}));
+  t.assert.strictEqual(google.connected(), true);
+  t.assert.strictEqual(google.calendarGranted(), false);
+  // What the calendar is then asked for is refused in words that say where
+  // to allow it, and that the sign-in stays.
+  await t.assert.rejects(
+    google.instances("event1", "Europe/Amsterdam"),
+    (error) => {
+      t.assert.ok(error instanceof MeetingError);
+      t.assert.strictEqual(
+        error.message,
+        'This sign-in to Google is from before the app asked for your calendar. On the Meetings page, press "Allow the calendar too": Google asks once more, and you stay signed in.',
+      );
+      return true;
+    },
+  );
+
+  // With nobody signed in there is nothing the calendar is missing from:
+  // the page is told so, and does not ask for it.
+  fs.rmSync(tokenFile);
+  t.assert.strictEqual(google.connected(), false);
+  t.assert.strictEqual(google.calendarGranted(), true);
+  t.assert.deepStrictEqual(told(), {
+    state: "ready",
+    connected: false,
+    calendar: true,
+    account: "",
+  });
+  // The calendar itself still says that nobody is signed in.
+  await t.assert.rejects(
+    google.upcoming(70),
+    /^Error: Not signed in to Google\. Sign in with Google first\.$/v,
+  );
+  // None of this asked Google anything.
+  t.assert.strictEqual(cloud.asked.length, askedBefore);
+
+  // What reaches Google for the meetings and does not say whether it may
+  // use the calendar is taken to be allowed it.
+  const silent = new Meetings({
+    home,
+    settingsFile,
+    google: {connected: () => true, signedInAs: () => "ada@iliad.test"},
+    model,
+    addArtifact: () => "",
+    hasArtifact: () => false,
+  });
+  t.assert.strictEqual(silent.open().calendar, true);
+  // And what says no is believed.
+  const refused = new Meetings({
+    home,
+    settingsFile,
+    google: {
+      connected: () => true,
+      signedInAs: () => "ada@iliad.test",
+      calendarGranted: () => false,
+    },
+    model,
+    addArtifact: () => "",
+    hasArtifact: () => false,
+  });
+  t.assert.strictEqual(refused.open().calendar, false);
 });
 
 test("disconnecting takes the sign-in back and leaves the meetings", async (t) => {
@@ -2325,6 +3921,8 @@ test("disconnecting takes the sign-in back and leaves the meetings", async (t) =
   t.assert.strictEqual(fs.existsSync(tokenFile), false);
   const opened = meetings.open();
   t.assert.strictEqual(opened.connected, false);
+  // Nobody signed in, nothing is missing of the calendar.
+  t.assert.strictEqual(opened.calendar, true);
   t.assert.ok(opened.meetings.length >= 5);
   // Not connected, a look asks Google nothing and is no failure.
   const before = cloud.asked.length;

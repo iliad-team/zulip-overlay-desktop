@@ -2,19 +2,58 @@ import {z} from "zod";
 
 const title = z.string().trim().min(1).max(240);
 const projectLink = z.uuid().nullable();
-// A next step of a project: something to do. `ownerId` is whose it is to
-// do and `planId` the planned meeting it came out of; both were added
-// later and are null where nobody said.
-const task = z.object({
-  id: z.uuid(),
-  text: title,
-  done: z.boolean(),
-  ownerId: z.uuid().nullable().default(null),
-  planId: z.uuid().nullable().default(null),
-});
-
 // A calendar day in local time, without a time of day or a zone.
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/v);
+
+// Where a next step stands: still to do, done, at risk of not being done
+// by its day, or renegotiated (its words or its day were changed by
+// agreement).
+export const sriStepStatuses = {
+  open: "Open",
+  done: "Done",
+  risk: "At risk",
+  renegotiated: "Renegotiated",
+} as const;
+const stepStatus = z.enum(["open", "done", "risk", "renegotiated"]);
+
+// A next step of a project: something someone committed to do. `ownerId`
+// is whose it is to do, `planId` the planned meeting it came out of, `due`
+// the day it is to be done by; all null where nobody said. `history` says
+// who set which status when, on which meeting's page, and for
+// "renegotiated" the words and the day it had before. `done` is kept
+// beside `status` for what was written before there were statuses, and for
+// what still writes only it: the two are made to agree when it is read.
+const task = z
+  .object({
+    id: z.uuid(),
+    text: title,
+    done: z.boolean(),
+    ownerId: z.uuid().nullable().default(null),
+    planId: z.uuid().nullable().default(null),
+    due: day.nullable().default(null),
+    status: stepStatus.default("open"),
+    history: z
+      .array(
+        z.object({
+          at: z.string(),
+          by: z.string().max(120).default(""),
+          status: stepStatus,
+          planId: z.uuid().nullable().default(null),
+          text: z.string().max(240).default(""),
+          due: day.nullable().default(null),
+        }),
+      )
+      .max(60)
+      .default([]),
+  })
+  .transform((step) => ({
+    ...step,
+    status: step.done
+      ? ("done" as const)
+      : step.status === "done"
+        ? ("open" as const)
+        : step.status,
+  }));
 
 // Whether an artifact is the person's own work or something they keep as
 // context: a paper by others, a reference. Null until they say which.
@@ -43,7 +82,41 @@ export const sriPaperSchema = z.object({
   // The file of an answer, kept with it: read from the question's page, and
   // no artifact. It goes when its answer goes (see SriStore.act).
   ofAnswer: z.boolean().default(false),
+  // Who added it, by name; "" for one from before that was kept.
+  by: z.string().max(120).default(""),
+  // An artifact in a project is shared with the people in it: its file is
+  // kept on the service for them (app/main/sri-files.ts). `projectId` is
+  // the project it is filed under; `shares` are further projects it is
+  // shared in as well.
+  shares: z.array(z.uuid()).max(50).default([]),
+  // The SHA-256 of its file, once worked out: what tells the service, and
+  // this app, that the same bytes are there already. "" until then.
+  sha256: z
+    .union([z.literal(""), z.string().regex(/^[\da-f]{64}$/v)])
+    .default(""),
+  // Whether its file is on this computer. One that someone else shared
+  // is listed from when its project says so, and fetched when it is
+  // first opened.
+  here: z.boolean().default(true),
+  // Whose it is: added on this computer, or come from a project on the
+  // service. The second goes again when no project shares it any more;
+  // the first stays, in no project.
+  origin: z.enum(["own", "shared"]).default("own"),
 });
+
+// The projects an artifact is shared in: the one it is filed under and
+// any others.
+export function paperProjects(paper: {
+  projectId: string | null;
+  shares: string[];
+}): string[] {
+  return [
+    ...new Set([
+      ...(paper.projectId === null ? [] : [paper.projectId]),
+      ...paper.shares,
+    ]),
+  ];
+}
 
 // The domain of the organization's Google accounts: a Zulip account whose
 // address is in it is taken to have that Google account, until said
@@ -70,11 +143,43 @@ export const sriPersonSchema = z.object({
   google: googleAddress.default(""),
 });
 
-// Who is in a project. Its owners are those who let people in.
-export const sriMemberRoles = {owner: "Owner", member: "Member"} as const;
+// Who is in a project. Its managers (`role` owner) are those who let
+// people in. `as` says what else someone is in it: its scientific lead, of
+// whom there is one, or an observer; "" for a manager or a plain member.
+export const sriMemberRoles = {owner: "Manager", member: "Member"} as const;
+// What someone is in a project, as the page says and offers it.
+// Said where someone tries to make a project's manager something else.
+export const sriOneManager =
+  "A project always has one manager. To change who that is, appoint another person as its manager: whoever was before is then a member.";
+
+export const sriMemberSeats = {
+  manager: "Manager",
+  lead: "Scientific lead",
+  member: "Member",
+  observer: "Observer",
+} as const;
+export type SriMemberSeat = keyof typeof sriMemberSeats;
 const members = z
-  .array(z.object({personId: z.uuid(), role: z.enum(["owner", "member"])}))
+  .array(
+    z.object({
+      personId: z.uuid(),
+      role: z.enum(["owner", "member"]),
+      as: z.enum(["", "lead", "observer"]).default(""),
+    }),
+  )
   .max(500);
+
+// The seat a member has.
+export function memberSeat(member: {
+  role: "owner" | "member";
+  as: "" | "lead" | "observer";
+}): SriMemberSeat {
+  return member.role === "owner"
+    ? "manager"
+    : member.as === ""
+      ? "member"
+      : member.as;
+}
 // A link to the Zulip channel a project is discussed in, or "".
 const channelLink = z.union([
   z.literal(""),
@@ -102,6 +207,21 @@ export const sriProjectSchema = z.object({
   // channel: what tells someone newly put in one from someone taken out of
   // the other (see SriWorkspace.syncChannelPeople). This computer's own.
   channelPeople: z.array(z.number().int().positive()).max(2000).default([]),
+  // The one conversation of its channel that its meetings are posted in,
+  // as a link; "" until one is named or made.
+  meetings: channelLink.default(""),
+  // What else bears on it: Zulip conversations and pages elsewhere (the
+  // wiki), each a link with what it is called.
+  links: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        url: z.url({protocol: /^https$/v}).max(2000),
+        title: z.string().trim().max(240).default(""),
+      }),
+    )
+    .max(200)
+    .default([]),
 });
 
 const questionText = z.string().trim().min(1).max(500);
@@ -225,6 +345,87 @@ const planItem = z.object({
   outcome: z.string().max(5000).default(""),
 });
 const planRole = z.string().trim().max(40);
+
+// What kind of meeting one is, which says how its agenda starts out: a
+// kick-off opens a sprint, a checkpoint is the weekly look at how it goes,
+// a round-off closes it with a decision; a plain one has no parts but the
+// questions put on it.
+export const sriPlanTypes = {
+  plain: "Meeting",
+  kickoff: "Kick-off",
+  checkpoint: "Checkpoint",
+  roundoff: "Round-off",
+} as const;
+const planType = z.enum(["plain", "kickoff", "checkpoint", "roundoff"]);
+export type SriPlanType = z.infer<typeof planType>;
+
+// A part of a meeting's agenda that is not a question: its name, how long
+// it is given, and what is noted under it. `kind` says what it shows
+// besides: the commitments of the meeting before it in its series with
+// where each stands (`commitments`), the blockers and key updates
+// (`blockers`), the commitments made at this meeting (`next`), the
+// decision to continue, pivot or stop (`decision`), or nothing (`text`).
+const planPart = z.object({
+  id: z.uuid(),
+  kind: z.enum(["text", "commitments", "blockers", "next", "decision"]),
+  title,
+  minutes: z.number().int().min(0).max(600).nullable().default(null),
+  notes: z.string().max(5000).default(""),
+});
+export type SriPlanPart = z.infer<typeof planPart>;
+export const sriDecisions = {
+  continue: "Continue",
+  pivot: "Pivot",
+  stop: "Stop",
+} as const;
+
+// The parts a meeting of a type starts out with; all of them can be
+// changed, taken away and added to.
+export function planTemplate(
+  type: SriPlanType,
+): Array<Pick<SriPlanPart, "kind" | "title" | "minutes">> {
+  switch (type) {
+    case "checkpoint": {
+      return [
+        {kind: "commitments", title: "To-do check", minutes: 10},
+        {kind: "blockers", title: "Blockers and key updates", minutes: 20},
+        {kind: "next", title: "Next week's to-dos", minutes: 10},
+      ];
+    }
+
+    case "kickoff": {
+      return [
+        {kind: "text", title: "How the sprint is organised", minutes: null},
+        {kind: "text", title: "Object of study", minutes: null},
+        {kind: "text", title: "Main hypothesis for the month", minutes: null},
+        {kind: "text", title: "Success criteria", minutes: null},
+        {kind: "text", title: "4-week deliverables", minutes: null},
+        {kind: "text", title: "Decision criteria", minutes: null},
+        {kind: "next", title: "Week 1 to-dos", minutes: null},
+      ];
+    }
+
+    case "roundoff": {
+      return [
+        {
+          kind: "text",
+          title: "Review against the sprint charter",
+          minutes: null,
+        },
+        {
+          kind: "decision",
+          title: "Decision: continue, pivot or stop",
+          minutes: null,
+        },
+        {kind: "text", title: "Retro on the process", minutes: null},
+      ];
+    }
+
+    default: {
+      return [];
+    }
+  }
+}
 const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/v);
 const planLength = z.number().int().min(5).max(1440);
 
@@ -244,6 +445,139 @@ const planZone = z
   .refine((zone) => zone === "" || isZone(zone), {
     message: "That is not a time zone.",
   });
+// What follows from a meeting that was held, as Muse drafted it from the
+// meeting's notes: each card is one thing that would be changed, and
+// nothing is until a person says yes to it. A card says what it would do
+// (`kind`): note what was agreed on a question of the agenda (`outcome`),
+// add a next step with whose it is (`todo`), give a question an answer
+// (`answer`), plan a meeting to follow this one (`meeting`: `text` is its
+// name), or post a summary in the meeting's thread (`post`). People are
+// named, not pointed at, so that a card reads the same on every computer.
+// `source` is the words of the notes it rests on; `made` what saying yes
+// made, by its id or its link.
+//
+// Three kinds came later: a change of where a next step stands (`status`:
+// `stepId` is the step, `status` where it would stand, and for a
+// renegotiation `text` and `date` its new words and day), a decision the
+// meeting took (`decision`), which goes into the meeting's record, and
+// the sprint's charter (`charter`: its parts in `fields`, the day of the
+// decision meeting in `date`). A to-do's `date` is the day it is due by;
+// a `post` is the meeting's summary, kept on the meeting and copied into
+// its thread.
+export const sriFollowKinds = {
+  outcome: "Agreed",
+  todo: "To-do",
+  status: "Status of a to-do",
+  decision: "Decision",
+  answer: "Answer",
+  meeting: "Follow-up meeting",
+  charter: "Sprint charter",
+  post: "Summary",
+} as const;
+// The parts of a sprint's charter, in the order they are read.
+export const sriCharterParts = {
+  object: "Object of study",
+  hypothesis: "Hypothesis for the month",
+  success: "Success criteria",
+  deliverables: "4-week deliverables",
+  criteria: "Decision criteria",
+} as const;
+const charterText = z.string().max(3000).default("");
+const charterParts = {
+  object: charterText,
+  hypothesis: charterText,
+  success: charterText,
+  deliverables: charterText,
+  criteria: charterText,
+};
+export const sriFollowCardSchema = z.object({
+  id: z.uuid(),
+  kind: z.enum([
+    "outcome",
+    "todo",
+    "answer",
+    "meeting",
+    "post",
+    "status",
+    "decision",
+    "charter",
+  ]),
+  stepId: z.uuid().nullable().default(null),
+  status: stepStatus.nullable().default(null),
+  fields: z.object(charterParts).default({
+    object: "",
+    hypothesis: "",
+    success: "",
+    deliverables: "",
+    criteria: "",
+  }),
+  state: z.enum(["proposed", "accepted", "rejected"]).default("proposed"),
+  text: z.string().max(5000).default(""),
+  questionId: z.uuid().nullable().default(null),
+  owner: z.string().trim().max(120).default(""),
+  date: day.nullable().default(null),
+  time: clock.nullable().default(null),
+  questions: z.array(z.uuid()).max(50).default([]),
+  people: z
+    .array(z.object({name: z.string().trim().max(120), role: planRole}))
+    .max(50)
+    .default([]),
+  source: z.string().max(1000).default(""),
+  made: z.string().max(2000).default(""),
+  decidedBy: z.string().max(120).default(""),
+  decidedAt: z.string().default(""),
+});
+const follow = z
+  .object({
+    draftedAt: z.string(),
+    by: z.string().max(120), // Who asked for the draft
+    from: z.string().max(300), // What was read: which notes
+    cards: z.array(sriFollowCardSchema).max(80),
+    // That the draft is there was said in the meeting's thread.
+    announced: z.boolean().default(false),
+  })
+  .nullable()
+  .default(null);
+
+// The weekly memo a checkpoint is prepared with: a few lines on where the
+// project stands, what changed, what blocks it and what is committed to
+// for the week after. One for a checkpoint, by whoever writes it.
+const memoText = z.string().max(2000).default("");
+export const sriMemoParts = {
+  state: "Current state",
+  changed: "What changed",
+  blockers: "Blockers",
+  next: "Next week's to-dos",
+} as const;
+const memo = z
+  .object({
+    state: memoText,
+    changed: memoText,
+    blockers: memoText,
+    next: memoText,
+    by: z.string().max(120).default(""),
+    at: z.string(),
+  })
+  .nullable()
+  .default(null);
+
+// A sprint's charter, kept on the kick-off of its series: what is studied,
+// the hypothesis for the month, what counts as success, what is delivered
+// in four weeks, by what the decision is taken, and the day of the
+// decision meeting. Approved, it says by whom.
+const charter = z
+  .object({
+    ...charterParts,
+    decisionDay: day.nullable().default(null),
+    by: z.string().max(120).default(""),
+    at: z.string(),
+    approvedBy: z.string().max(120).default(""),
+    approvedAt: z.string().default(""),
+  })
+  .nullable()
+  .default(null);
+export type SriCharter = NonNullable<z.infer<typeof charter>>;
+
 export const sriPlanSchema = z.object({
   id: z.uuid(),
   projectId: z.uuid(),
@@ -259,6 +593,29 @@ export const sriPlanSchema = z.object({
   // of this meeting only and are not kept among the library's people.
   guests: z.array(z.email().max(200)).max(100).default([]),
   items: z.array(planItem).max(50),
+  // Its type and the parts of its agenda that the type starts it out with
+  // (the questions in `items` come after them); and for a round-off, what
+  // was decided.
+  type: planType.default("plain"),
+  // What the meeting is to bring: its objectives or deliverables, in the
+  // person's words; and where it is held, if that is said.
+  objectives: z.string().max(5000).default(""),
+  place: z.string().trim().max(200).default(""),
+  parts: z.array(planPart).max(30).default([]),
+  decision: z.enum(["", "continue", "pivot", "stop"]).default(""),
+  // The series it is one meeting of, if it repeats: every `weeks` weeks.
+  // Each meeting of a series is a meeting of its own, with its own agenda,
+  // to-dos, record and thread. `slot` is the day the series' rule gives
+  // this one, which stays when the meeting alone is moved: it is how its
+  // place in the one repeating calendar event is found.
+  series: z
+    .object({
+      id: z.uuid(),
+      weeks: z.number().int().min(1).max(52),
+      slot: day,
+    })
+    .nullable()
+    .default(null),
   // What is to be read before the meeting: artifacts of this library
   // (`paperId`, this computer's own) and, once the file was put in Zulip
   // for the others, where it is there (`url`).
@@ -274,6 +631,31 @@ export const sriPlanSchema = z.object({
     .max(50)
     .default([]),
   held: z.boolean().default(false),
+  // Whose meeting it is: the one who runs it. Their app sends the reminder
+  // of the memo, and it is their agent that reads its transcript.
+  ownerId: z.uuid().nullable().default(null),
+  // Its record, once it was held: what it came to in a few lines, and the
+  // decisions it took. The to-dos it made are the project's (`planId`).
+  summary: z.string().max(5000).default(""),
+  decisions: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        text: z.string().trim().min(1).max(1000),
+        by: z.string().max(120).default(""),
+        at: z.string(),
+      }),
+    )
+    .max(100)
+    .default([]),
+  // For a checkpoint: its weekly memo, and when its people were reminded
+  // that there was none ("" if they were not).
+  memo,
+  reminded: z.string().default(""),
+  // For a kick-off: the charter of the sprint it opens.
+  charter,
+  // What follows from it, once it was held and that was drafted.
+  follow,
   thread: z.string().max(2000).default(""),
   // The event it is in Google Calendar, once it was put there: the event's
   // page, its Meet link, and the addresses that were invited when it was
@@ -288,6 +670,14 @@ export const sriPlanSchema = z.object({
       // Whose calendar it is in: only they can change or cancel it. Null
       // for one from before this was kept, which was this computer's.
       by: z.uuid().nullable().default(null),
+      // For a meeting of a series: the repeating event this one is an
+      // occurrence of ("" for an event of its own).
+      master: z.string().max(1024).default(""),
+      // An event that was in the calendar already and was linked to: whose
+      // it is there ("" for one the app made). One that is someone else's
+      // (`foreign`) is theirs alone to change.
+      organiser: z.string().max(200).default(""),
+      foreign: z.boolean().default(false),
     })
     .nullable()
     .default(null),
@@ -378,6 +768,56 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     personId: z.uuid(),
     role: z.enum(["owner", "member"]),
   }),
+  // What else a member is in the project: its scientific lead (the one
+  // who was is a plain member then), an observer, or neither.
+  z.object({
+    type: z.literal("member-as"),
+    id: z.uuid(),
+    personId: z.uuid(),
+    as: z.enum(["", "lead", "observer"]),
+  }),
+  // The conversation a project's meetings are posted in; and a link to
+  // what else bears on the project, added or taken away.
+  z.object({
+    type: z.literal("project-meetings"),
+    id: z.uuid(),
+    thread: channelLink,
+  }),
+  z.object({
+    type: z.literal("project-link"),
+    id: z.uuid(),
+    url: z.url({protocol: /^https$/v}).max(2000),
+    title: z.string().trim().max(240).default(""),
+  }),
+  z.object({
+    type: z.literal("project-unlink"),
+    id: z.uuid(),
+    linkId: z.uuid(),
+  }),
+  // A sprint's meetings, planned in one go: a series in the project, each
+  // meeting with its own day, time, type and, where said, name, length and
+  // objectives; all in one time zone and place.
+  z.object({
+    type: z.literal("plan-sprint"),
+    projectId: z.uuid(),
+    title,
+    zone: planZone,
+    place: z.string().trim().max(200).default(""),
+    objectives: z.string().max(5000).default(""),
+    meetings: z
+      .array(
+        z.object({
+          date: day,
+          time: clock.nullable(),
+          minutes: planLength.default(60),
+          planType,
+          title: title.optional(),
+          objectives: z.string().max(5000).optional(),
+        }),
+      )
+      .min(1)
+      .max(52),
+  }),
   z.object({
     type: z.literal("drop-member"),
     id: z.uuid(),
@@ -390,7 +830,13 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     projectId: z.uuid(),
     questionId: z.uuid().nullable(),
     title: title.optional(),
+    planType: planType.optional(),
   }),
+  // `scope` says, for a meeting of a series, which of its meetings the
+  // change is for: this one, this and those after it, or all. Its name,
+  // time, zone and length are then theirs too, and a change of day moves
+  // each by as many days; meetings that were held are left as they are.
+  // `planType` gives it another type, which is this meeting's alone.
   z.object({
     type: z.literal("save-plan"),
     id: z.uuid(),
@@ -399,6 +845,48 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     time: clock.nullable(),
     minutes: planLength,
     zone: planZone.optional(), // Left out, it stays as it is
+    planType: planType.optional(),
+    scope: z.enum(["one", "following", "all"]).default("one"),
+    // Left out, these stay as they are.
+    objectives: z.string().max(5000).optional(),
+    place: z.string().trim().max(200).optional(),
+  }),
+  // Makes a meeting the first of a series: `count` meetings in all, one
+  // every `weeks` weeks. The first is then a kick-off, the last a
+  // round-off and those between checkpoints, unless it had a type.
+  z.object({
+    type: z.literal("plan-repeat"),
+    id: z.uuid(),
+    weeks: z.number().int().min(1).max(52),
+    count: z.number().int().min(2).max(52),
+  }),
+  // A part of a meeting's agenda: changed, added or taken away; and what
+  // a round-off decided.
+  z.object({
+    type: z.literal("plan-part"),
+    id: z.uuid(),
+    partId: z.uuid(),
+    title: title.optional(),
+    minutes: z.number().int().min(0).max(600).nullable().optional(),
+    notes: z.string().max(5000).optional(),
+  }),
+  z.object({type: z.literal("plan-part-add"), id: z.uuid(), title}),
+  z.object({
+    type: z.literal("plan-part-drop"),
+    id: z.uuid(),
+    partId: z.uuid(),
+  }),
+  z.object({
+    type: z.literal("plan-decision"),
+    id: z.uuid(),
+    decision: z.enum(["", "continue", "pivot", "stop"]),
+  }),
+  // The people of a meeting of a series become those of the meetings after
+  // it, or of all its meetings that were not held yet.
+  z.object({
+    type: z.literal("plan-people-copy"),
+    id: z.uuid(),
+    scope: z.enum(["following", "all"]),
   }),
   // Invites someone to a meeting by address alone, or takes them off it.
   z.object({
@@ -448,7 +936,15 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     id: z.uuid(),
     thread: z.union([z.literal(""), z.url({protocol: /^https$/v}).max(2000)]),
   }),
-  z.object({type: z.literal("delete-plan"), id: z.uuid()}),
+  z.object({
+    type: z.literal("delete-plan"),
+    id: z.uuid(),
+    scope: z.enum(["one", "following", "all"]).default("one"),
+    // "keep": a meeting that is in Google Calendar is deleted all the
+    // same, and its event stays there untouched. Otherwise such a meeting
+    // is refused until its event is cancelled.
+    events: z.enum(["cancelled", "keep"]).default("cancelled"),
+  }),
   // An artifact is put on a meeting as something to read before it, or
   // taken off; `plan-reading-url` notes where its file is in Zulip.
   z.object({type: z.literal("plan-reading"), id: z.uuid(), paperId: z.uuid()}),
@@ -463,6 +959,152 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     readingId: z.uuid(),
     url: z.union([z.literal(""), z.url({protocol: /^https$/v}).max(2000)]),
   }),
+  // What follows from a held meeting: the draft is put on it (the cards
+  // already said yes to stay), or taken off; a card is changed before it
+  // is decided, said no to or put back; and said yes to, which does what
+  // the card says (`by` is who said so).
+  z.object({
+    type: z.literal("plan-follow"),
+    id: z.uuid(),
+    follow: z
+      .object({
+        by: z.string().max(120),
+        from: z.string().max(300),
+        cards: z.array(sriFollowCardSchema).max(80),
+      })
+      .nullable(),
+  }),
+  z.object({
+    type: z.literal("follow-card"),
+    id: z.uuid(),
+    cardId: z.uuid(),
+    state: z.enum(["proposed", "rejected"]).optional(),
+    by: z.string().max(120).optional(),
+    text: z.string().max(5000).optional(),
+    owner: z.string().trim().max(120).optional(),
+    date: day.nullable().optional(),
+    time: clock.nullable().optional(),
+    fields: z.object(charterParts).optional(),
+  }),
+  z.object({
+    type: z.literal("follow-accept"),
+    id: z.uuid(),
+    cardId: z.uuid(),
+    by: z.string().max(120),
+    // Where a summary was posted: a `post` card is posted by the window,
+    // which then says where.
+    made: z.string().max(2000).optional(),
+  }),
+  // That the draft is there was said in the meeting's thread.
+  z.object({type: z.literal("follow-announced"), id: z.uuid()}),
+  // Whose a meeting is; for one of a series, with a scope.
+  z.object({
+    type: z.literal("plan-owner"),
+    id: z.uuid(),
+    ownerId: z.uuid().nullable(),
+    scope: z.enum(["one", "following", "all"]).default("one"),
+  }),
+  // A meeting that is planned here is linked to an event that is in
+  // Google Calendar already: its day, time and length become the event's,
+  // those invited to it are put in the meeting, and nothing is sent.
+  z.object({
+    type: z.literal("plan-attach"),
+    id: z.uuid(),
+    mine: z.boolean(),
+    organiser: z.string().max(200).default(""),
+    people: z.array(z.string().max(200)).max(200).default([]),
+    occurrence: z.object({
+      id: z.string().min(1).max(1024),
+      date: day,
+      time: clock,
+      zone: planZone,
+      minutes: planLength,
+      url: z.string().max(2000).default(""),
+      meet: z.string().max(2000).default(""),
+    }),
+  }),
+  // The meeting's record: its summary, and a decision added or taken away.
+  z.object({
+    type: z.literal("plan-summary"),
+    id: z.uuid(),
+    summary: z.string().max(5000),
+  }),
+  z.object({
+    type: z.literal("plan-decided"),
+    id: z.uuid(),
+    text: z.string().trim().min(1).max(1000),
+    by: z.string().max(120).default(""),
+  }),
+  z.object({
+    type: z.literal("plan-undecided"),
+    id: z.uuid(),
+    decisionId: z.uuid(),
+  }),
+  // A checkpoint's memo is written, changed or taken away (`memo` null);
+  // and its people were reminded that there is none.
+  z.object({
+    type: z.literal("plan-memo"),
+    id: z.uuid(),
+    memo: z
+      .object({
+        state: memoText,
+        changed: memoText,
+        blockers: memoText,
+        next: memoText,
+      })
+      .nullable(),
+    by: z.string().max(120).default(""),
+  }),
+  z.object({type: z.literal("plan-reminded"), id: z.uuid()}),
+  // A kick-off's charter is written or changed (`fromNotes`: started from
+  // what was noted under the kick-off's parts), taken away, or approved.
+  z.object({
+    type: z.literal("plan-charter"),
+    id: z.uuid(),
+    charter: z
+      // The day of the decision meeting: left out, it stays as it is;
+      // null takes it away.
+      .object({...charterParts, decisionDay: day.nullable().optional()})
+      .nullable(),
+    fromNotes: z.boolean().default(false),
+    by: z.string().max(120).default(""),
+  }),
+  z.object({
+    type: z.literal("plan-charter-approve"),
+    id: z.uuid(),
+    by: z.string().max(120),
+  }),
+  // An event that is in Google Calendar already becomes a meeting, or, if
+  // it repeats, a series of them: one for each occurrence given. Nothing
+  // is sent to anyone. `mine` says whether the event is this person's own
+  // there; `people` are the addresses invited, who are put in the meeting
+  // as far as the library knows whose they are.
+  z.object({
+    type: z.literal("plan-link"),
+    projectId: z.uuid(),
+    title,
+    // The type of the meeting made of one event; a series' meetings have
+    // theirs by their place.
+    planType: planType.optional(),
+    mine: z.boolean(),
+    organiser: z.string().max(200).default(""),
+    master: z.string().max(1024).default(""),
+    people: z.array(z.string().max(200)).max(200).default([]),
+    occurrences: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(1024),
+          date: day,
+          time: clock,
+          zone: planZone,
+          minutes: planLength,
+          url: z.string().max(2000).default(""),
+          meet: z.string().max(2000).default(""),
+        }),
+      )
+      .min(1)
+      .max(60),
+  }),
   // A next step of a project, on its own: added (with whose it is and the
   // meeting it came out of), changed, or removed.
   z.object({
@@ -471,13 +1113,23 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     text: title,
     ownerId: z.uuid().nullable().default(null),
     planId: z.uuid().nullable().default(null),
+    due: day.nullable().default(null),
   }),
+  // `by` is who makes the change and `at` the meeting on whose page it is
+  // made: both go into the step's history with a change of status. With
+  // the status "renegotiated", `text` and `due` are the new words and day,
+  // and the old ones are kept in the history.
   z.object({
     type: z.literal("set-task"),
     projectId: z.uuid(),
     id: z.uuid(),
     done: z.boolean().optional(),
     ownerId: z.uuid().nullable().optional(),
+    status: stepStatus.optional(),
+    due: day.nullable().optional(),
+    text: title.optional(),
+    by: z.string().max(120).default(""),
+    at: z.uuid().nullable().default(null),
   }),
   z.object({
     type: z.literal("delete-task"),
@@ -508,6 +1160,15 @@ export const sriActionSchema = z.discriminatedUnion("type", [
   // Says only which kind an artifact is, from the list itself.
   z.object({type: z.literal("mark-paper"), id: z.uuid(), kind: paperKind}),
   z.object({type: z.literal("delete-paper"), id: z.uuid()}),
+  // An artifact is shared in a project as well as where it is filed, or
+  // taken out of one again: out of the one it is filed under, it is filed
+  // under another it is shared in, or under none.
+  z.object({
+    type: z.literal("paper-share"),
+    id: z.uuid(),
+    projectId: z.uuid(),
+    on: z.boolean(),
+  }),
   z.object({
     type: z.literal("ask"),
     text: questionText,
@@ -627,6 +1288,11 @@ export function libraryIsEmpty(library: SriLibrary): boolean {
 
 export type SriPerson = z.infer<typeof sriPersonSchema>;
 export type SriPlan = z.infer<typeof sriPlanSchema>;
+// A meeting, or its calendar event, as it is made: what is left out is
+// filled in as the schema says.
+export type SriPlanMade = z.input<typeof sriPlanSchema>;
+export type SriPlanEventMade = NonNullable<SriPlanMade["event"]> | null;
+export type SriFollowCard = z.infer<typeof sriFollowCardSchema>;
 export type SriPaper = z.infer<typeof sriPaperSchema>;
 export type SriProject = z.infer<typeof sriProjectSchema>;
 export type SriQuestion = z.infer<typeof sriQuestionSchema>;
@@ -634,7 +1300,9 @@ export type SriAnswer = z.infer<typeof sriAnswerSchema>;
 export type SriSchedule = z.infer<typeof sriScheduleSchema>;
 export type SriEvent = z.infer<typeof sriEventSchema>;
 export type SriLibrary = z.infer<typeof sriLibrarySchema>;
-export type SriAction = z.infer<typeof sriActionSchema>;
+// As it is asked for: what an action leaves out is filled in where it is
+// carried out (SriStore.act).
+export type SriAction = z.input<typeof sriActionSchema>;
 
 // The artifacts of a library: its files, without those of answers.
 export function artifactsOf(library: SriLibrary): SriPaper[] {
@@ -831,6 +1499,76 @@ export function planSteps(
   );
 }
 
+// The meetings of the series a meeting is one of, in the order they come;
+// the meeting alone if it is of no series.
+export function seriesOf(library: SriLibrary, plan: SriPlan): SriPlan[] {
+  const {series} = plan;
+  if (series === null) {
+    return [plan];
+  }
+
+  return library.plans
+    .filter((one) => one.series?.id === series.id)
+    .toSorted(
+      (a, b) =>
+        (a.date ?? a.series!.slot).localeCompare(b.date ?? b.series!.slot) ||
+        (a.time ?? "").localeCompare(b.time ?? ""),
+    );
+}
+
+// The meeting before one in its series, and the one after it.
+export function seriesNeighbours(
+  library: SriLibrary,
+  plan: SriPlan,
+): {
+  before: SriPlan | undefined;
+  after: SriPlan | undefined;
+  at: number;
+  of: number;
+} {
+  const all = seriesOf(library, plan);
+  const at = all.findIndex((one) => one.id === plan.id);
+  return {before: all[at - 1], after: all[at + 1], at: at + 1, of: all.length};
+}
+
+// The charter of the sprint a meeting is of: that of the kick-off of its
+// series, or its own; with the meeting that holds it.
+export function sprintCharter(
+  library: SriLibrary,
+  plan: SriPlan,
+): {charter: SriCharter; of: SriPlan} | undefined {
+  const holder = seriesOf(library, plan).find((one) => one.charter !== null);
+  return holder?.charter ? {charter: holder.charter, of: holder} : undefined;
+}
+
+// When a checkpoint's memo is due: a day before the meeting starts. Until
+// then nobody is reminded; from then until it starts, its people are, once.
+export function memoDue(plan: SriPlan): Date | undefined {
+  const times = planTimes(plan);
+  return times && plan.type === "checkpoint"
+    ? new Date(times.start.getTime() - 24 * 3_600_000)
+    : undefined;
+}
+
+// Which meetings of a series a change with a scope is for: the meeting
+// itself, and with "following" or "all" those after it or all of them that
+// were not held yet.
+export function seriesScope(
+  library: SriLibrary,
+  plan: SriPlan,
+  scope: "one" | "following" | "all",
+): SriPlan[] {
+  if (scope === "one" || plan.series === null) {
+    return [plan];
+  }
+
+  const all = seriesOf(library, plan);
+  const from = scope === "all" ? 0 : all.findIndex((one) => one.id === plan.id);
+  return all.filter(
+    (one, index) => one.id === plan.id || (index >= from && !one.held),
+  );
+}
+
 // Who leads a planned meeting: whoever is in it as Lead, failing that as
 // Moderator.
 export function planLead(
@@ -848,7 +1586,7 @@ function planQuestions(library: SriLibrary, plan: SriPlan): string[] {
   return plan.items.map(
     (item) =>
       library.questions.find((one) => one.id === item.questionId)?.text ??
-      "A question since deleted",
+      "A topic since deleted",
   );
 }
 
@@ -878,14 +1616,30 @@ export function planName(
   const lead = planLead(library, plan);
   const more = questions.length > 1 ? ` (+${questions.length - 1} more)` : "";
   const led = lead ? ` · led by ${lead.name}` : "";
-  const start = project === "" ? "" : `${project}: `;
+  // A meeting whose own name begins with its project's (as the sprint
+  // planner names them) does not say the project twice.
+  const start =
+    project === "" ||
+    plan.title.trim().toLowerCase().startsWith(`${project.toLowerCase()}:`)
+      ? ""
+      : `${project}: `;
   const own = planNameIsBare(plan, questions) ? "" : plan.title.trim();
+  // A kick-off, a checkpoint or a round-off says so, with which of its
+  // series it is.
+  const {at, of} = seriesNeighbours(library, plan);
+  const kind =
+    plan.type === "plain"
+      ? ""
+      : `${sriPlanTypes[plan.type].toLowerCase()}${
+          plan.series === null ? "" : ` ${at} of ${of}`
+        }`;
+  const named = [plan.title.trim(), kind].filter(Boolean).join(", ");
   const about =
     questions.length === 0
-      ? plan.title.trim()
+      ? named
       : own === ""
-        ? questions[0]!
-        : `${own}: ${questions[0]!}`;
+        ? [questions[0]!, kind].filter(Boolean).join(", ")
+        : `${named}: ${questions[0]!}`;
   // What is cut short is the question, not who leads.
   const room = Math.max(20, limit - start.length - more.length - led.length);
   const cut =
@@ -911,17 +1665,28 @@ export function planAgenda(library: SriLibrary, plan: SriPlan): string {
     library.projects.find((one) => one.id === plan.projectId)?.title ?? "";
   const lead = planLead(library, plan);
   const questions = planQuestions(library, plan);
+  // The parts its type gives it, then the questions put on it.
+  const lines = [
+    ...plan.parts.map(
+      (part) =>
+        `${part.title}${part.minutes === null ? "" : ` (${part.minutes} min)`}`,
+    ),
+    ...questions.map((text, index) => {
+      const goal = plan.items[index]!.goal.trim().split("\n")[0] ?? "";
+      return `${text}${goal === "" ? "" : ` (goal: ${goal})`}`;
+    }),
+  ];
   return [
-    [project, lead ? `led by ${lead.name}` : ""].filter(Boolean).join(" · "),
-    ...(questions.length === 0
-      ? ["Agenda: no question yet."]
-      : [
-          "Agenda:",
-          ...questions.map((text, index) => {
-            const goal = plan.items[index]!.goal.trim().split("\n")[0] ?? "";
-            return `${index + 1}. ${text}${goal === "" ? "" : ` (goal: ${goal})`}`;
-          }),
-        ]),
+    [
+      project,
+      plan.type === "plain" ? "" : sriPlanTypes[plan.type],
+      lead ? `led by ${lead.name}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    ...(lines.length === 0
+      ? ["Agenda: no topic yet."]
+      : ["Agenda:", ...lines.map((line, index) => `${index + 1}. ${line}`)]),
   ]
     .filter(Boolean)
     .join("\n");
@@ -946,7 +1711,9 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
             : ` ${zonePlace(plan.zone)} time`
         }`;
   return [
-    `**${plan.held ? "Held" : "Planned"}:** ${when}${
+    `**${plan.held ? "Held" : "Planned"}${
+      plan.type === "plain" ? "" : ` ${sriPlanTypes[plan.type].toLowerCase()}`
+    }:** ${when}${
       plan.date !== null && plan.time !== null
         ? `, ${plan.minutes} minutes`
         : ""
@@ -968,14 +1735,26 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
                 ]),
           ].join(", ")}`,
         ]),
+    ...(plan.place.trim() === "" ? [] : [`**Where:** ${plan.place.trim()}`]),
+    ...(plan.objectives.trim() === ""
+      ? []
+      : ["", "**Objectives and deliverables**", plan.objectives.trim()]),
+    ...plan.parts.flatMap((part) => [
+      "",
+      `**${part.title}**${part.minutes === null ? "" : ` (${part.minutes} min)`}`,
+      ...(part.kind === "decision" && plan.decision !== ""
+        ? [`- **Decided:** ${sriDecisions[plan.decision]}`]
+        : []),
+      ...(part.notes.trim() === "" ? [] : [part.notes.trim()]),
+    ]),
     ...plan.items.flatMap((item, index) => {
       const question = library.questions.find(
         (one) => one.id === item.questionId,
       );
       return [
         "",
-        `**${index + 1}. ${question?.text ?? "A question since deleted"}**`,
-        ...line("Goal", item.goal),
+        `**${index + 1}. ${question?.text ?? "A topic since deleted"}**`,
+        ...line("Objectives", item.goal),
         ...line("Owner", name(item.ownerId)),
         ...line("Success", item.success),
         ...line("To try", item.toTry),
@@ -1002,7 +1781,23 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
           ...steps.map(
             (step) =>
               `- ${step.done ? "✔ " : ""}${step.text}${
-                name(step.ownerId) === "" ? "" : ` (${name(step.ownerId)})`
+                [
+                  name(step.ownerId),
+                  step.due === null ? "" : `by ${step.due}`,
+                  step.status === "risk" || step.status === "renegotiated"
+                    ? sriStepStatuses[step.status].toLowerCase()
+                    : "",
+                ].some(Boolean)
+                  ? ` (${[
+                      name(step.ownerId),
+                      step.due === null ? "" : `by ${step.due}`,
+                      step.status === "risk" || step.status === "renegotiated"
+                        ? sriStepStatuses[step.status].toLowerCase()
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(", ")})`
+                  : ""
               }`,
           ),
         ]),
@@ -1011,10 +1806,7 @@ export function planMarkdown(library: SriLibrary, plan: SriPlan): string {
 
 // What this side of the app is called where people read its name. The
 // code, the library's folder and the research collection keep "SRI".
-export const workspaceName = "Central command";
-
-// The channel folder in Zulip that the channels made for projects go into.
-export const projectsFolder = "Projects";
+export const workspaceName = "Central Command";
 
 export function emptyLibrary(): SriLibrary {
   return {
@@ -1407,6 +2199,10 @@ export type SriMeetingsRead =
   | {
       state: "ready";
       connected: boolean;
+      // Whether that sign-in may use the calendar: one from before the app
+      // asked for it may not, until Google is asked once more. Left out by
+      // what does not say, which is taken as yes.
+      calendar?: boolean;
       // The address of the Google account signed in; "" if none is, or it
       // was signed in before the address was kept.
       account: string;

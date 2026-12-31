@@ -17,6 +17,7 @@ import process from "node:process";
 import {z} from "zod";
 
 import {isOverlayUrl, overlayServiceUrl} from "../common/overlay-config.ts";
+
 import {
   type HeldMeeting,
   agentRequestSchema,
@@ -35,8 +36,19 @@ import {
 import {Google, googleEndpoints} from "./sri-meetings-google.ts";
 import {codexModel, codexStatus, stopModels} from "./sri-meetings-prepare.ts";
 import {Meetings} from "./sri-meetings.ts";
-import {cancelPlanEvent, sendPlanEvent} from "./sri-plan-events.ts";
+import {
+  cancelPlanEvent,
+  cancelSeriesEvent,
+  sendPlanEvent,
+  sendSeriesEvent,
+} from "./sri-plan-events.ts";
 import {SriAccounts} from "./sri-accounts.ts";
+import {
+  type FilesSettled,
+  fetchPaperFile,
+  filesAsk,
+  sendProjectFiles,
+} from "./sri-files.ts";
 import {SriShare} from "./sri-share.ts";
 import {SriStore, sriExtensions} from "./sri-store.ts";
 import {ipcMain, send} from "./typed-ipc-main.ts";
@@ -109,6 +121,10 @@ export function registerSri(window: BrowserWindow): void {
         return {library: share.end(asked.id), changes: [], revs: share.revs()};
       }
 
+      case "gone": {
+        return {library: share.gone(asked.id), changes: [], revs: share.revs()};
+      }
+
       case "pulled": {
         return {...share.pulled(asked.id, asked.answer), revs: share.revs()};
       }
@@ -177,8 +193,10 @@ export function registerSri(window: BrowserWindow): void {
       }
 
       const kept = new Map(there.data.files.map((file) => [file.id, file]));
+      // Only what is on this computer can be sent: an artifact someone
+      // else shared, not opened here yet, has its file in its project.
       const wanting = library.papers.filter(
-        (paper) => kept.get(paper.id)?.size !== paper.size,
+        (paper) => paper.here && kept.get(paper.id)?.size !== paper.size,
       );
       done.tooLarge = wanting.filter((paper) => paper.size > most).length;
       const sending = wanting.filter((paper) => paper.size <= most);
@@ -227,6 +245,38 @@ export function registerSri(window: BrowserWindow): void {
     }
 
     return done;
+  });
+  // Artifacts shared in projects: their files go to the service for the
+  // people of the project, and one someone else shared is fetched when it
+  // is first opened (sri-files.ts).
+  const filesSettled: FilesSettled = new Map();
+  ipcMain.handle("sri-project-files", async (event, token, limit) => {
+    authorize(event);
+    const sign = z.string().min(1).max(400).parse(token);
+    const most = z.number().int().positive().parse(limit);
+    try {
+      return await sendProjectFiles(
+        store,
+        filesAsk(overlayServiceUrl, sign),
+        most,
+        filesSettled,
+      );
+    } catch (error) {
+      return {
+        sent: 0,
+        left: 0,
+        tooLarge: 0,
+        problem: error instanceof Error ? error.message : "not reached",
+      };
+    }
+  });
+  ipcMain.handle("sri-paper-fetch", async (event, token, id) => {
+    authorize(event);
+    return fetchPaperFile(
+      store,
+      filesAsk(overlayServiceUrl, z.string().min(1).max(400).parse(token)),
+      z.uuid().parse(id),
+    );
   });
   ipcMain.handle("sri-file-add", async (event, token, file) => {
     authorize(event);
@@ -830,17 +880,42 @@ export function registerSri(window: BrowserWindow): void {
   });
   // A planned meeting is put in Google Calendar or brought up to date
   // there ("send"), or its event is cancelled.
+  ipcMain.handle("sri-open-link", async (event, url) => {
+    authorize(event);
+    await shell.openExternal(
+      z
+        .url({protocol: /^https$/v})
+        .max(2000)
+        .parse(url),
+    );
+  });
+  ipcMain.handle("sri-calendar-upcoming", async (event) => {
+    authorize(event);
+    return google.upcoming(70);
+  });
   ipcMain.handle("sri-plan-event", async (event, id, what) => {
     authorize(event);
     const planId = z.uuid().parse(id);
-    return z.enum(["send", "cancel"]).parse(what) === "send"
-      ? sendPlanEvent(
-          store,
-          google,
-          planId,
-          Intl.DateTimeFormat().resolvedOptions().timeZone,
-        )
-      : cancelPlanEvent(store, google, planId);
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    switch (
+      z.enum(["send", "cancel", "send-series", "cancel-series"]).parse(what)
+    ) {
+      case "send": {
+        return sendPlanEvent(store, google, planId, zone);
+      }
+
+      case "send-series": {
+        return sendSeriesEvent(store, google, planId, zone);
+      }
+
+      case "cancel-series": {
+        return cancelSeriesEvent(store, google, planId);
+      }
+
+      default: {
+        return cancelPlanEvent(store, google, planId);
+      }
+    }
   });
   ipcMain.handle("sri-meeting-publish", async (event, id, version, to) => {
     authorize(event);

@@ -32,6 +32,8 @@ import {
   agentRequestSchema,
   applyDocs,
   applySpaceDocs,
+  forgetProject,
+  shareKinds,
   merge3,
   same,
   shareKey,
@@ -184,6 +186,49 @@ export class SriShare {
     });
   }
 
+  // The service has the project no more for this person: they were taken
+  // out of it (by its manager, or because they left its Zulip channel), or
+  // it is gone there. It leaves this computer too, with its meetings, its
+  // topics and their answers; nothing is a project on this computer alone.
+  // The person's own artifacts stay, in no project; those that came from
+  // the project go. What it held is first written beside the library
+  // (`removed/`, the last twenty), so that a service emptied by mistake
+  // does not take everyone's copy with it.
+  gone(projectId: string): SriLibrary {
+    const state = this.read();
+    delete state.projects[projectId];
+    this.write(state);
+    const library = this.store.read();
+    if (
+      library.agents.space === projectId ||
+      library.projects.every((one) => one.id !== projectId)
+    ) {
+      return library;
+    }
+
+    try {
+      const folder = path.join(path.dirname(this.file), "removed");
+      fs.mkdirSync(folder, {recursive: true});
+      fs.writeFileSync(
+        path.join(
+          folder,
+          `${new Date().toISOString().replaceAll(":", "")}-${projectId}.json`,
+        ),
+        JSON.stringify(Object.fromEntries(sharedDocs(library, projectId))),
+        {mode: 0o600},
+      );
+      for (const old of fs.readdirSync(folder).toSorted().slice(0, -20)) {
+        fs.rmSync(path.join(folder, old), {force: true});
+      }
+    } catch {
+      // The copy is a precaution; without it the project goes all the same.
+    }
+
+    return this.store.change((draft) => {
+      forgetProject(draft, projectId);
+    });
+  }
+
   // What differs here from what the service was last seen to have.
   private changes(library: SriLibrary, projectId: string): ShareChange[] {
     const seen = this.read().projects[projectId];
@@ -222,6 +267,12 @@ export class SriShare {
           : [];
       }
       if (same(local, base?.body ?? undefined)) {
+        return [];
+      }
+
+      // A kind of document this version of the app does not write is a
+      // later version's: it is left as it is there, not taken away.
+      if (local === undefined && !shareKinds.has(splitKey(key).kind)) {
         return [];
       }
 

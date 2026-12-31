@@ -71,6 +71,36 @@ export async function zulipPost(message: {
     : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
 }
 
+// Sends a direct message to one person, as whoever is signed in. Says
+// whether Zulip took it.
+export async function zulipDirect(message: {
+  to: number;
+  content: string;
+}): Promise<unknown> {
+  const token = document.querySelector<HTMLInputElement>(
+    'input[name="csrfmiddlewaretoken"]',
+  )?.value;
+  if (token === undefined) {
+    return {ok: false, error: "Nobody is signed in to Zulip there."};
+  }
+
+  const response = await fetch("/json/messages", {
+    method: "POST",
+    headers: {"X-CSRFToken": token},
+    body: new URLSearchParams({
+      type: "direct",
+      to: JSON.stringify([message.to]),
+      content: message.content,
+    }),
+  });
+  const said: {id?: number; msg?: string} = await response
+    .json()
+    .catch(() => ({}));
+  return response.ok && typeof said.id === "number"
+    ? {ok: true, id: said.id}
+    : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
+}
+
 // Who is signed in to Zulip in this page, by Zulip number; that nobody is;
 // or null if Zulip could not be asked just now.
 export async function zulipMe(): Promise<unknown> {
@@ -99,16 +129,20 @@ export async function zulipChannelMembers(channel: number): Promise<unknown> {
 }
 
 // Makes a private channel with these people in it (the one signed in must
-// be among them), or joins them to the channel of that name if there is
-// one already. Says its number and where the organization is. A new one
-// goes into the organization's channel folder named `folder`, which is
-// made if it is not there and Zulip lets this person make it (`filed` says
-// whether it is in it).
+// be among them). Zulip, asked to make a channel of a name that is taken,
+// puts the people in the channel of that name instead, private or not, so
+// that is asked first: where one is there, nothing is done, and `taken`
+// says its name and whether everyone in the organization can read it
+// (`open`; null where Zulip does not say). Says its number and where the
+// organization is. A new one
+// goes into the organization's channel folder with the number `folder`, or
+// into none, which Zulip shows under "Other" (`filed` says whether it was
+// put in one).
 export async function zulipCreateChannel(channel: {
   name: string;
   description: string;
   members: number[];
-  folder: string;
+  folder: number | null;
 }): Promise<unknown> {
   const token = document.querySelector<HTMLInputElement>(
     'input[name="csrfmiddlewaretoken"]',
@@ -117,38 +151,27 @@ export async function zulipCreateChannel(channel: {
     return {ok: false, error: "Nobody is signed in to Zulip there."};
   }
 
-  let folder: number | undefined;
-  try {
-    const listed = await fetch("/json/channel_folders");
-    const folders: {
-      channel_folders?: Array<{
-        id?: number;
-        name?: string;
-        is_archived?: boolean;
-      }>;
-    } = listed.ok ? await listed.json() : {};
-    folder = (folders.channel_folders ?? []).find(
-      (one) =>
-        one.is_archived !== true &&
-        one.name?.trim().toLowerCase() === channel.folder.toLowerCase(),
-    )?.id;
-    if (folder === undefined && listed.ok) {
-      // Only an administrator's request is taken; anyone else's is refused.
-      const made = await fetch("/json/channel_folders/create", {
-        method: "POST",
-        headers: {"X-CSRFToken": token},
-        body: new URLSearchParams({
-          name: channel.folder,
-          description: "The channels of projects.",
-        }),
-      });
-      const said: {channel_folder_id?: number} = made.ok
-        ? await made.json()
-        : {};
-      folder = said.channel_folder_id;
-    }
-  } catch {
-    // An older Zulip has no folders: the channel is made without one.
+  const folder = channel.folder ?? undefined;
+  const address = `/json/get_stream_id?stream=${encodeURIComponent(channel.name)}`;
+  const before = await fetch(address);
+  const there: {stream_id?: number} = await before.json().catch(() => ({}));
+  if (before.ok && typeof there.stream_id === "number") {
+    const about = await fetch(`/json/streams/${there.stream_id}`);
+    const one: {stream?: {name?: unknown; invite_only?: unknown}} = await about
+      .json()
+      .catch(() => ({}));
+    return {
+      ok: false,
+      error: "A channel of that name is there already.",
+      taken: {
+        name:
+          typeof one.stream?.name === "string" ? one.stream.name : channel.name,
+        open:
+          typeof one.stream?.invite_only === "boolean"
+            ? !one.stream.invite_only
+            : null,
+      },
+    };
   }
 
   const response = await fetch("/json/users/me/subscriptions", {
@@ -175,9 +198,7 @@ export async function zulipCreateChannel(channel: {
     };
   }
 
-  const found = await fetch(
-    `/json/get_stream_id?stream=${encodeURIComponent(channel.name)}`,
-  );
+  const found = await fetch(address);
   const which: {stream_id?: number} = await found.json().catch(() => ({}));
   return typeof which.stream_id === "number"
     ? {
@@ -200,12 +221,52 @@ export async function zulipColors(): Promise<unknown> {
   }
 
   const said: {
-    subscriptions?: Array<{stream_id?: number; color?: string}>;
+    subscriptions?: Array<{
+      stream_id?: number;
+      color?: string;
+      folder_id?: number | null;
+      invite_only?: boolean;
+    }>;
   } = await response.json();
+  // The organization's channel folders, by number; none on an older Zulip.
+  let names: Array<[number, string]> = [];
+  try {
+    const listed = await fetch("/json/channel_folders");
+    const folders: {
+      channel_folders?: Array<{
+        id?: number;
+        name?: string;
+        is_archived?: boolean;
+      }>;
+    } = listed.ok ? await listed.json() : {};
+    names = (folders.channel_folders ?? []).flatMap((one) =>
+      one.is_archived !== true &&
+      typeof one.id === "number" &&
+      typeof one.name === "string"
+        ? [[one.id, one.name]]
+        : [],
+    );
+  } catch {
+    names = [];
+  }
+
   return {
     colors: (said.subscriptions ?? []).flatMap((one) =>
       typeof one.stream_id === "number" && typeof one.color === "string"
         ? [[one.stream_id, one.color]]
+        : [],
+    ),
+    // Which folder each channel is in, and what the folders are called.
+    filed: (said.subscriptions ?? []).flatMap((one) =>
+      typeof one.stream_id === "number" && typeof one.folder_id === "number"
+        ? [[one.stream_id, one.folder_id]]
+        : [],
+    ),
+    folders: names,
+    // The channels only those invited can read.
+    closed: (said.subscriptions ?? []).flatMap((one) =>
+      typeof one.stream_id === "number" && one.invite_only === true
+        ? [one.stream_id]
         : [],
     ),
   };
@@ -282,6 +343,39 @@ export async function zulipUpload(file: {
   return response.ok && typeof where === "string"
     ? {ok: true, url: new URL(where, location.origin).href}
     : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
+}
+
+// Asks Muse's compose API something, with the overlay's sign-in, through the
+// relay the overlay's own Ask Muse uses. Hands back {status, body}; a
+// status of -1 says the overlay is not signed in to its service here, or
+// this copy of the app has no way to Muse.
+export async function zulipMuse(request: {
+  method: string;
+  path: string;
+  body: unknown;
+}): Promise<unknown> {
+  const page = globalThis as {
+    __zulipOverlay?: {state?: {token?: string}};
+    zulip_overlay?: {
+      muse?: (
+        method: string,
+        path: string,
+        body: unknown,
+        token: string,
+      ) => Promise<unknown>;
+    };
+  };
+  const token = page.__zulipOverlay?.state?.token;
+  if (!page.zulip_overlay?.muse || token === undefined) {
+    return {status: -1, body: undefined};
+  }
+
+  return page.zulip_overlay.muse(
+    request.method,
+    request.path,
+    request.body ?? undefined,
+    token,
+  );
 }
 
 // Asks the overlay service something, with the sign-in to it that the

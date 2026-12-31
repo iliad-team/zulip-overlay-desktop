@@ -90,7 +90,30 @@ export type MainCall = {
     to: "drive" | "sri",
   ) => SriMeetingNotes;
   "sri-meeting-retry": (id: string) => SriMeeting[];
-  "sri-plan-event": (id: string, what: "send" | "cancel") => SriLibrary;
+  // Opens a page that is not Zulip's (a project's link to the wiki) in the
+  // person's browser.
+  "sri-open-link": (url: string) => void;
+  // What is in the person's Google Calendar in the weeks ahead, for making
+  // meetings of events that are there already.
+  "sri-calendar-upcoming": () => Array<{
+    id: string;
+    master: string;
+    title: string;
+    start: string;
+    end: string;
+    zone: string;
+    url: string;
+    meet: string;
+    organiser: string;
+    mine: boolean;
+    attendees: string[];
+  }>;
+  // A planned meeting's calendar event is sent or cancelled; for one of a
+  // series, the one repeating event its meetings are occurrences of.
+  "sri-plan-event": (
+    id: string,
+    what: "send" | "cancel" | "send-series" | "cancel-series",
+  ) => SriLibrary;
   "sri-google-sign-in": (what: "again" | "copy" | "cancel") => boolean;
   "sri-share": (step: ShareStepAsked) => ShareStepDone;
   // An artifact's file in base64, for putting it in Zulip where a meeting
@@ -108,6 +131,14 @@ export type MainCall = {
     token: string,
     limit: number,
   ) => {sent: number; left: number; tooLarge: number; problem: string};
+  // The files of the artifacts shared in projects go to the service, for
+  // the people of each project; said the same way.
+  "sri-project-files": (
+    token: string,
+    limit: number,
+  ) => {sent: number; left: number; tooLarge: number; problem: string};
+  // Fetches the file of an artifact someone else shared, from the service.
+  "sri-paper-fetch": (token: string, id: string) => SriLibrary;
   // Takes a file an agent put in that place into the library, as an
   // artifact or as an answer's file. `paper` is the id it has there.
   "sri-file-add": (
