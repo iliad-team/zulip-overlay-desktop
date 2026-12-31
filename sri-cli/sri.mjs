@@ -6308,6 +6308,7 @@ export async function run(argv, world = {}) {
         decisions: [],
         memo: null,
         reminded: "",
+        scheduled: null,
         charter: null,
         follow: null,
         thread: "",

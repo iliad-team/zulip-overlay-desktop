@@ -958,8 +958,31 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     before it starts; `remindMemos` in the owner's app sends the direct
     messages once, `reminded`), and for a kick-off the sprint's
     **charter** (`charter`; `sprintCharter` finds it for any meeting of
-    the series). The reminder is sent from the timer, so while the app
-    runs whichever side is shown and never while it is closed, and only
+    the series). **The reminder waits in Zulip.** So that it is sent
+    while no app is open, `scheduleReminders` (once a minute before
+    `remindMemos`, and two seconds after any action on a meeting) puts
+    it in Zulip ahead of time as scheduled direct messages from the
+    owner's account (`zulipSchedule`, `POST /json/scheduled_messages`),
+    one for each person, for the moment the memo is due, and notes them
+    on the meeting (`plan-scheduled`, `scheduled: {by, at, ids}`).
+    `scheduleReminder` keeps what waits the same as what the meeting
+    calls for: left alone while the time and the people are the same,
+    taken back (`zulipUnschedule`) and scheduled anew when they are not,
+    taken back when the memo is written or the meeting held, deleted or
+    someone else's. Once the time is past it asks Zulip what still
+    waits (`zulipScheduled`): gone from there means sent, and the
+    meeting is noted as reminded; marked failed, they are taken back and
+    `remindMemo` sends from here. `remindMemo` does nothing while
+    `scheduled` is not null, and sends directly only what was never
+    scheduled (a memo due within 90 seconds or overdue). Only the
+    account that scheduled a message can take it back, so `by` says
+    whose they are, and the numbers are also kept in `localStorage`
+    (`sri-scheduled:<Zulip id>`): a message whose meeting has left the
+    library is found there and taken back (`unscheduleStrays`). What
+    this cannot do: take a reminder back while the owner's app does not
+    run, which is why the scheduled text says that nothing is needed if
+    the memo has been written since. The reminder is scheduled, or sent,
+    only
     in a project whose Zulip channel is private: `remindMemo` returns
     before sending when the project has no channel, when its channel is
     not in `closedChannels`, or when Zulip has not said yet (`remindable`
