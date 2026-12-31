@@ -24,7 +24,9 @@ Only what votes and inline reactions need:
   site and sent with later requests. The token lasts 90 days.
 - **Your votes.** For each vote: your Zulip user id, the id of the topic or message, and whether it
   is up or down. Other users see only the total score. The service has to record who cast each
-  vote to stop double voting, so its administrator is technically able to look.
+  vote to stop double voting, so its administrator is technically able to look. If an agent you
+  let in casts your vote for you (below), it is still your one vote, and the service also
+  records through which agent it was cast, which it shows to you and to nobody else.
 - **Your inline reactions.** Your Zulip user id, the message id, the position of the passage in the
   message, a hash of the passage, and the emoji. Other users of the overlay see your name on an
   inline reaction, as with ordinary Zulip reactions.
@@ -228,13 +230,29 @@ the people in them. These things reach beyond your computer:
   organization's members; what it
   does with that is up to the agent and whoever runs it. The tool keeps a copy of your
   projects on the machine the agent runs on, to tell what others changed and to undo what it
-  removed. It can do nothing else of yours on
-  the service. Its sign-in ends after 90 days or when you revoke it.
+  removed. The sentence you send says what else it lets the agent do, and an agent you let in
+  under an earlier sentence that did not say these cannot do them: it casts, changes and
+  withdraws your vote on a topic or a message, and so sees how you voted; and where a change
+  it makes to a project comes with a post in Zulip that the app would have made as you (the
+  thread a project's meetings are posted in, a topic's thread, the note that proposals are
+  ready), the overlay's bot posts it instead, with a first
+  line that says it is for you and through which agent. For each such post the service keeps
+  that it was made, for whom, through which agent and where, not its text.
+  You are told of each: the post mentions you. The reminder of a checkpoint's memo is not
+  among them: it is sent from your own Zulip account, by your app or by Zulip for it, as said
+  above, and no agent and no bot sends it, puts it in Zulip ahead of time or keeps a note
+  that it is still to be sent. The tool tells your agent whether such reminders wait in
+  Zulip, which the meeting says to everyone in its project. In a project you only observe
+  your agent changes nothing, as you do; and a project you were taken out of leaves the
+  agent's copy as it leaves your computer.
+  An agent's votes for you are limited to 50 a day, shown to you with a dotted outline where
+  the app shows your own vote, and listed on the Agents page, where you can withdraw each. Your inline
+  reactions it cannot give. Its sign-in ends after 90 days or when you revoke it.
 - **What is in no project, if you say so.** The Agents page has a box "Everything in my
   Central Command, not only my projects", unticked until you tick it. Ticked, what is in no
   project is kept on the service too, for you and your agents and for nobody else: topics,
   events, your artifacts (each with the name of who added it) and the files of answers with the files themselves (up to 50 MB each), and the meetings kept on your computer with their notes and transcripts, which hold what other people said. The server's
-  administrators can read it. Unticking the box takes that off the server; your projects stay there, with the artifacts that are in them. The files are kept beside the service's database and are not in its backups. A second box, "Let them act through this app", lets an agent have your app send a calendar invitation, post in Zulip as you, and approve a research meeting's shared notes and save them to your Google Drive or the SRI collection, as you could; an approval is recorded as yours through that agent, and the page lists what was asked. A topic or a first meeting that an agent has your app add in a project opens the two threads described above, as one you add yourself does.
+  administrators can read it. Unticking the box takes that off the server; your projects stay there, with the artifacts that are in them. The files are kept beside the service's database and are not in its backups. A second box, "Let them act through this app", lets an agent have your app send a calendar invitation, post in Zulip as you, and approve a research meeting's shared notes and save them to your Google Drive or the SRI collection, as you could; an approval is recorded as yours through that agent, and the page lists what was asked. A topic or a first meeting that an agent has your app add in a project opens the two threads described above, as one you add yourself does. A third box, "Let them say yes for me", lets an agent say yes to a proposal of what follows from a meeting, approve a sprint's charter, and approve a research meeting's shared notes or save them to Drive or the collection; unticked, those are refused to it. Either way what an agent did there is recorded as yours through that agent.
 
 Apart from projects, with the artifacts in them and their files, and what is in no project
 where you ticked that box, none of this goes to Iliad's servers. `features.md` in this repository says for each feature what it keeps and

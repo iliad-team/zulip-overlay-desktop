@@ -24,7 +24,9 @@ says yes or no to each proposal, and only a yes does anything.
 lists the person's meetings that have started and have no proposals yet, each
 with its `id`, `title`, `date`, `time`, `zone`, `start` (UTC), `meet` (its
 Google Meet link) and `eventUrl` (its event in the calendar). If the list is
-empty you are done. If the tool says you are not signed in, stop and say so
+empty you are done. `unowned` beside the list counts meetings that took
+place and are nobody's: leave those, and say in your report how many there
+are (a person makes a meeting theirs in the app). If the tool says you are not signed in, stop and say so
 in your report: only the person can sign you in.
 
 **2. For each meeting, find its transcript.** Google Meet puts a document
@@ -75,7 +77,8 @@ meeting of the series).
      ]}
 
 An id (`step`, `question`) is as `context` gives it; its first eight
-characters are enough.
+characters are enough. `node sri.mjs meeting propose --form` prints the
+exact form of a card, as the app's own code has it.
 
 What to propose:
 
@@ -118,13 +121,24 @@ Rules, all of them:
   has cards nobody has decided yet, a person is at work on them: leave the
   meeting, and do not use `--replace`.
 
-**5. Carry nothing out yourself.** No `step add`, `step set`, `step done`,
-`meeting set`, `meeting question`, `meeting add`, `meeting memo`, `meeting
-charter`, `answer add`: the cards are all you write. A person decides each
-card in the app, and saying yes does what it says.
+**5. Carry nothing out yourself.** No `sri act` of any kind (no `add-task`,
+`set-task`, `save-plan`, `plan-item`, `plan-meeting`, `plan-memo`,
+`plan-charter`, `answer`): the cards are all you write. A person decides
+each card in the app, and saying yes does what it says.
 
-**6. Do not post in Zulip, and do not write to anyone.** The app of the
-meeting's owner says in the meeting's thread that proposals are ready.
+**6. Do not post in Zulip, and do not write to anyone.** That proposals are
+ready is said in the meeting's thread for the meeting's owner: by their app
+when it is open, and otherwise by the tool.
+
+**7. Last, run `node sri.mjs due`.** It does what is due for the person
+outside their SRI with their app closed: the note in a meeting's thread
+that proposals are ready is posted by the overlay's bot, marked as for the
+person and through you. That is the tool's doing and worded by the app, not
+a message of yours. What it could not do it lists as owed, with why: put
+that in your report, and leave it. A calendar event it lists is not yours
+to make here. Nor is the reminder that a checkpoint's memo is due, which it
+lists apart: that is sent by the person's own app, or by Zulip for it, and
+by nobody else.
 
 ## Your report
 
