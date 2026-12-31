@@ -1710,6 +1710,11 @@ export class SriStore {
         break;
       }
 
+      case "plan-scheduled": {
+        find(library.plans, action.id, "Meeting").scheduled = action.scheduled;
+        break;
+      }
+
       case "plan-charter": {
         const plan = find(library.plans, action.id, "Meeting");
         if (action.charter === null) {
@@ -2371,6 +2376,7 @@ export class SriStore {
       action.type !== "delete-project" &&
       action.type !== "sync-people" &&
       action.type !== "plan-reminded" &&
+      action.type !== "plan-scheduled" &&
       action.type !== "follow-announced"
     ) {
       for (const [id, was] of observed) {

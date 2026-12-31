@@ -1475,12 +1475,21 @@ meets. None of them has a switch.
   on its page in four short parts (current state, what changed, blockers,
   next week's to-dos): it is shown under what is to be read before
   the meeting, and its blockers stand in the agenda's part for them. If a
-  checkpoint has no memo a day before it starts, the app of whoever the
-  meeting is sends each other person of the project, but for its
-  observers, a direct message in
-  Zulip, once, as soon as that app is running, whichever side of it is
-  shown, and not after the meeting has
-  begun; while that app is closed nothing is sent, and with a memo nobody
+  checkpoint has no memo a day before it starts, each other person of the
+  project, but for its observers, gets a direct message in Zulip, once,
+  from the account of whoever the meeting is. It is sent also while no
+  app is open: the owner's app, the next time it runs after the meeting
+  has its day and time (whichever side of it is shown), puts the messages
+  in Zulip as scheduled messages for the moment the memo is due, and
+  Zulip sends them then. The owner sees them among their scheduled
+  messages in Zulip. They are taken back, by the owner's app when it next
+  runs, once the memo is written or the meeting is held, moved (and then
+  scheduled anew), deleted or someone else's; so a memo written while the
+  owner's app stays closed until the memo is due does not stop the
+  reminder, which says for that case that nothing is needed if the memo
+  has been written since. A memo that is due within a minute and a half,
+  or already was, is sent from the owner's app directly as soon as it
+  runs, and not after the meeting has begun. With a memo nobody
   is reminded. Reminders go only to the people of a project whose Zulip
   channel is private: in a project without a channel, or with a channel
   that is not private, nobody is reminded, and the memo's section says
@@ -1503,8 +1512,8 @@ meets. None of them has a switch.
   are listed on the page of artifacts.
 - **Where:** Desktop app, SRI side: a meeting's page, and the foot of
   the Artifacts page.
-- **Switch:** None. The reminder is sent by itself, by the app of the
-  meeting's owner alone; a meeting that is nobody's, has no day and time,
+- **Switch:** None. The reminder is scheduled and sent by itself, from
+  the account of the meeting's owner alone; the owner can delete a scheduled one in Zulip itself, and the app does not put it back (once the memo is due it takes it as sent). A meeting that is nobody's, has no day and time,
   is not a checkpoint, or is of a project whose Zulip channel is not
   private, reminds nobody.
 - **Data:** Owner, memo, charter, summary and decisions are part of the
@@ -1512,8 +1521,13 @@ meets. None of them has a switch.
   service (S11). The reminder is a direct message in Zulip from the
   owner's own account to each other person of the project who has a
   Zulip account and is not an observer of it (S5); it names the project,
-  the meeting and its time. It is sent while the owner's app runs,
-  whichever side of it is shown, and never while it is closed. That it
+  the meeting and its time. Ahead of time it is kept by Zulip as a
+  scheduled message of the owner's, one for each person, which Zulip
+  sends when the memo is due; Zulip's numbers for these, whom each is
+  for and whose account scheduled them are kept on the meeting, so with
+  its project on the overlay service, and on the owner's computer the
+  numbers are also kept beside the app's settings (so that one whose
+  meeting is gone can still be taken back). That the reminder
   was sent is kept on the meeting. Which of the person's channels are
   private is read from Zulip with their colours (S5), once a minute, and
   kept only while the app runs; until Zulip has said, nobody is
@@ -1533,19 +1547,23 @@ meets. None of them has a switch.
   decisions. S13's tool reads and writes memo and charter.
 - **Code:** `app/common/sri.ts` (`memoDue`, `sprintCharter`);
   `app/main/sri-store.ts` (`plan-owner`, `plan-memo`, `plan-reminded`,
+  `plan-scheduled`,
   `plan-charter`, `plan-charter-approve`, `plan-summary`, `plan-decided`);
-  `app/renderer/js/pages/sri.ts` (`remindMemos`, `remindMemo`,
-  `changePlanRecord`, `closedChannels`),
+  `app/renderer/js/pages/sri.ts` (`scheduleReminders`,
+  `scheduleReminder`, `unscheduleStrays`, `remindMemos`, `remindMemo`,
+  `memoReminder`, `changePlanRecord`, `closedChannels`),
   `sri-views.ts` (`memoSection`, `remindable`, `charterSection`,
   `recordSection`);
-  `app/renderer/js/pages/sri-zulip.ts` (`zulipDirect`, and `closed` of
-  `zulipColors`).
+  `app/renderer/js/pages/sri-zulip.ts` (`zulipDirect`, `zulipSchedule`,
+  `zulipScheduled`, `zulipUnschedule`, and `closed` of `zulipColors`).
 - **Checked by:** `tests/sri-store.test.mjs`, `tests/sri-share.test.mjs`
   and `tests/sri-ui.test.mjs` (among it the reminder only where the
   channel is private and while the Zulip side is shown, and a memo's and
   a charter's boxes saved one at a time), run by the pull-request
   checks, with a
-  stand-in Zulip. Tried by hand in the running app, before these last. The reminder was not
+  stand-in Zulip. Tried by hand in the running app, before these last. Scheduling, listing and taking back a message were tried against
+  Zulip itself through the app's page, between two test accounts, with a
+  message six days ahead that was taken back at once. The reminder was not
   sent to anyone for real. That observers are left out of it is not
   checked yet.
 - **Since:** Not released.

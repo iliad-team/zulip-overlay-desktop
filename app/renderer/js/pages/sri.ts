@@ -31,6 +31,7 @@ import {
   type SriOtherLibrary,
   type SriPlan,
   type SriPlanType,
+  type SriPerson,
   type SriProject,
   type SriProjectDraft,
   type SriQuestionDraft,
@@ -122,6 +123,9 @@ import {
   zulipColors,
   zulipCreateChannel,
   zulipDirect,
+  zulipSchedule,
+  zulipScheduled,
+  zulipUnschedule,
   zulipMuse,
   zulipUpload,
   zulipMe,
@@ -524,6 +528,10 @@ export class SriWorkspace {
     Promise<string | undefined>
   >();
   private reminding = false; // The memos' reminders are being sent
+  private scheduling = false; // And those not due yet put in Zulip
+  private scheduleTimer: ReturnType<typeof setTimeout> | undefined;
+  // People Zulip took no scheduled message for, by Zulip number.
+  private readonly unschedulable = new Set<number>();
   // Whom this window has reminded of a meeting's memo already, by meeting and
   // Zulip number, while the meeting is not yet noted as reminded: a reminder
   // that stopped half-way is finished, not sent again to those who have it.
@@ -1286,8 +1294,11 @@ export class SriWorkspace {
       if (ticks % 4 === 0) {
         void this.syncChannelPeople();
         void this.loadColors();
-        // What the owner of a meeting's app does for it while it is open.
-        void this.remindMemos();
+        // What the owner of a meeting's app does for it: the reminders of
+        // memos not due yet are kept waiting in Zulip, which sends them
+        // also while no app is open, and one that is due and waits
+        // nowhere is sent from here.
+        void this.scheduleReminders().then(async () => this.remindMemos());
         void this.announceDrafts();
       }
 
@@ -1339,6 +1350,24 @@ export class SriWorkspace {
       action.type === "plan-sprint"
     ) {
       void this.meetingsThread(action.projectId);
+    }
+
+    // A change to a meeting may call for another reminder to wait in
+    // Zulip, or for the one that waits to be taken back (its memo was
+    // written, it was moved, held or deleted): seen to in a moment, not at
+    // the next full minute, since the app may be closed by then.
+    if (
+      (action.type.startsWith("plan-") ||
+        action.type === "save-plan" ||
+        action.type === "delete-plan") &&
+      action.type !== "plan-scheduled" &&
+      action.type !== "plan-reminded"
+    ) {
+      clearTimeout(this.scheduleTimer);
+      this.scheduleTimer = setTimeout(() => {
+        void this.scheduleReminders();
+      }, 2000);
+      (this.scheduleTimer as {unref?: () => void}).unref?.();
     }
 
     // A topic is a conversation in Zulip: one that was just opened in a
@@ -5753,25 +5782,16 @@ export class SriWorkspace {
     }
   }
 
-  private async remindMemo(id: string, me: string): Promise<void> {
-    const plan = this.library.plans.find((one) => one.id === id);
-    const due = plan && memoDue(plan);
-    const times = plan && planTimes(plan);
-    const now = Date.now();
-    if (
-      !plan ||
-      !due ||
-      !times ||
-      plan.ownerId !== me ||
-      plan.held ||
-      plan.memo !== null ||
-      plan.reminded !== "" ||
-      now < due.getTime() ||
-      now >= times.start.getTime()
-    ) {
-      return;
-    }
-
+  // Whom the reminder of a meeting's memo goes to, and what it says: sent
+  // now, or written `ahead` for Zulip to send when the memo is due.
+  // Undefined where nobody is reminded.
+  private memoReminder(
+    plan: SriPlan,
+    me: string,
+    ahead: boolean,
+  ):
+    | {project: SriProject | undefined; people: SriPerson[]; content: string}
+    | undefined {
     const project = this.library.projects.find(
       (one) => one.id === plan.projectId,
     );
@@ -5781,7 +5801,7 @@ export class SriWorkspace {
     // channels are private, nobody is.
     const channel = zulipChannel(project?.channel ?? "");
     if (!channel || this.closedChannels?.has(channel.id) !== true) {
-      return;
+      return undefined;
     }
 
     const people = (project?.members ?? []).flatMap((member) => {
@@ -5799,10 +5819,402 @@ export class SriWorkspace {
     const content = [
       `The weekly memo for **${project?.title ?? "the project"}** is due: its checkpoint **${plan.title}** is on ${plan.date ?? ""} at ${plan.time ?? ""}${
         plan.zone === "" ? "" : ` (${zonePlace(plan.zone)} time)`
-      }, and nobody has written the memo yet.`,
+      }${ahead ? "." : ", and nobody has written the memo yet."}`,
       "It is three to five lines in all: current state, what changed, blockers, next week's to-dos.",
-      `Write it in ${workspaceName}, on that meeting's page (Meetings, then ${plan.title}). This reminder is sent by the app for ${this.myName()}, whose meeting it is.`,
+      `Write it in ${workspaceName}, on that meeting's page (Meetings, then ${plan.title}). ${
+        ahead
+          ? `This reminder was scheduled by the app for ${this.myName()}, whose meeting it is; if the memo has been written since, nothing is needed.`
+          : `This reminder is sent by the app for ${this.myName()}, whose meeting it is.`
+      }`,
     ].join("\n");
+    return {project, people, content};
+  }
+
+  // The reminders of memos that are not due yet are put in Zulip as
+  // scheduled direct messages, from the account of whoever each meeting
+  // is: Zulip sends them when the memo is due, whether or not an app is
+  // open then. This keeps what waits there the same as what the meetings
+  // call for: scheduled once a checkpoint has its time, taken back when
+  // its memo is written, it is held, moved or deleted, or other people
+  // are to be written to, and noted as sent once its time has come.
+  private async scheduleReminders(): Promise<void> {
+    const {me} = this.library;
+    const mine =
+      this.library.people.find((one) => one.id === me)?.zulipId ?? null;
+    if (me === null || mine === null || this.scheduling) {
+      return;
+    }
+
+    this.scheduling = true;
+    try {
+      if (!(await this.unscheduleStrays(mine))) {
+        return; // No Zulip tab to ask through: in a minute.
+      }
+
+      for (const {id} of this.library.plans) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.scheduleReminder(id, me, mine);
+      }
+
+      this.noteScheduled(mine);
+    } finally {
+      this.scheduling = false;
+    }
+  }
+
+  // Asks Zulip, through its page, about messages that wait to be sent.
+  private async askZulip(script: string): Promise<unknown> {
+    try {
+      return await this.hooks.inZulip(undefined, script);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async notePlanScheduled(
+    id: string,
+    scheduled: SriPlan["scheduled"],
+  ): Promise<void> {
+    await this.enqueue(async () =>
+      this.apply({type: "plan-scheduled", id, scheduled}),
+    ).catch(() => undefined);
+  }
+
+  private async scheduleReminder(
+    id: string,
+    me: string,
+    mine: number,
+  ): Promise<void> {
+    const plan = this.library.plans.find((one) => one.id === id);
+    if (!plan) {
+      return;
+    }
+
+    const now = Date.now();
+    const due = memoDue(plan);
+    const times = planTimes(plan);
+    const open =
+      plan.ownerId === me &&
+      due !== undefined &&
+      times !== undefined &&
+      !plan.held &&
+      plan.memo === null &&
+      plan.reminded === "";
+    // Scheduled only while the memo is not due for a minute and a half
+    // yet: nearer than that, it is sent from here as it always was.
+    const near = due !== undefined && due.getTime() <= now + 90_000;
+    const wanted =
+      open && !near ? this.memoReminder(plan, me, true) : undefined;
+    // Until Zulip has said which channels are private, it is not known
+    // whether a reminder is called for: what waits is left as it is.
+    if (open && !near && this.closedChannels === undefined) {
+      return;
+    }
+
+    const to = (wanted?.people ?? []).flatMap((one) =>
+      one.zulipId === null || this.unschedulable.has(one.zulipId)
+        ? []
+        : [one.zulipId],
+    );
+    let has = plan.scheduled;
+    if (has && has.by !== mine) {
+      if (plan.ownerId !== me) {
+        return; // Neither the meeting nor what waits is this person's.
+      }
+
+      // Scheduled from the account of whoever the meeting was before, who
+      // alone can take it back, and whose app does when it next runs. If
+      // they are in the project no more, that has happened (their app took
+      // back what it had scheduled when the project left it) or cannot be
+      // known: what they scheduled is not relied on, and the reminder is
+      // scheduled from here.
+      const by = has.by;
+      const theirs = this.library.projects
+        .find((one) => one.id === plan.projectId)
+        ?.members.some(
+          (member) =>
+            this.library.people.find((one) => one.id === member.personId)
+              ?.zulipId === by,
+        );
+      if (theirs !== true) {
+        await this.notePlanScheduled(id, null);
+        has = null;
+      } else {
+        // Still in the project: once its time is past it is taken as sent.
+        if (Date.parse(has.at) < now - 120_000) {
+          if (open) {
+            await this.enqueue(async () =>
+              this.apply({type: "plan-reminded", id}),
+            ).catch(() => undefined);
+          }
+
+          await this.notePlanScheduled(id, null);
+        }
+
+        return;
+      }
+    }
+
+    if (has) {
+      if (
+        wanted &&
+        due !== undefined &&
+        has.at === due.toISOString() &&
+        has.ids.length === to.length &&
+        has.ids.every((one) => to.includes(one.to))
+      ) {
+        return; // What waits in Zulip is what is called for.
+      }
+
+      if (open && near && has.at === due.toISOString()) {
+        // Its time has come, or is about to: Zulip sends it.
+        if (due.getTime() > now) {
+          return;
+        }
+
+        const said = z
+          .object({
+            waiting: z.array(z.object({id: z.number(), failed: z.boolean()})),
+          })
+          .safeParse(await this.askZulip(zulipScript(zulipScheduled)));
+        if (!said.success) {
+          return; // Zulip could not be asked: in a minute.
+        }
+
+        const waiting = new Map(
+          said.data.waiting.map((one) => [one.id, one.failed]),
+        );
+        const failed = has.ids.filter((one) => waiting.get(one.id) === true);
+        if (
+          has.ids.some((one) => waiting.get(one.id) === false) &&
+          now < due.getTime() + 600_000
+        ) {
+          return; // Zulip has not sent them yet.
+        }
+
+        for (const one of failed) {
+          // eslint-disable-next-line no-await-in-loop
+          await this.askZulip(zulipScript(zulipUnschedule, one.id));
+        }
+
+        // Sent to someone: the meeting's people were reminded. Where Zulip
+        // could send none of them, they are written to from here instead.
+        if (failed.length < has.ids.length) {
+          await this.enqueue(async () =>
+            this.apply({type: "plan-reminded", id}),
+          ).catch(() => undefined);
+        }
+
+        await this.notePlanScheduled(id, null);
+        this.forgetScheduled(
+          mine,
+          has.ids.map((one) => one.id),
+        );
+        this.redrawWhenIdle();
+        return;
+      }
+
+      // Not what is called for any more (the memo is written, the meeting
+      // was held or moved or is someone else's now, or other people are to
+      // be written to): taken back, and scheduled anew below if need be.
+      for (const one of has.ids) {
+        const back = z
+          .object({ok: z.boolean()})
+          // eslint-disable-next-line no-await-in-loop
+          .safeParse(await this.askZulip(zulipScript(zulipUnschedule, one.id)));
+        if (!back.success || !back.data.ok) {
+          return; // No Zulip tab to ask through: in a minute.
+        }
+
+        this.forgetScheduled(mine, [one.id]);
+      }
+
+      await this.notePlanScheduled(id, null);
+      this.redrawWhenIdle();
+    }
+
+    if (!wanted || due === undefined || to.length === 0) {
+      return;
+    }
+
+    const ids: Array<{to: number; id: number}> = [];
+    for (const person of to) {
+      // eslint-disable-next-line no-await-in-loop
+      const said = await this.askZulip(
+        zulipScript(zulipSchedule, {
+          to: person,
+          content: wanted.content,
+          at: due.getTime() / 1000,
+        }),
+      );
+      if (said === undefined) {
+        break; // No Zulip tab to schedule through.
+      }
+
+      const made = zulipPostedSchema.safeParse(said);
+      if (made.success && made.data.ok) {
+        ids.push({to: person, id: made.data.id});
+        // Known on this computer at once, before the meeting names it:
+        // if that cannot be noted (the meeting was deleted meanwhile, the
+        // app is closed just now), it is a stray and is taken back.
+        this.keepScheduled(mine, id, [made.data.id]);
+      } else {
+        // Zulip does not take a message for them: not tried every minute.
+        this.unschedulable.add(person);
+      }
+    }
+
+    if (ids.length > 0) {
+      await this.notePlanScheduled(id, {
+        by: mine,
+        at: due.toISOString(),
+        ids,
+      });
+      this.redrawWhenIdle();
+    }
+  }
+
+  // What this computer knows to wait in Zulip, by meeting: kept outside
+  // the library, so that a message whose meeting is gone from it (deleted
+  // by someone, or its project left) can still be taken back.
+  private scheduledKey(mine: number): string {
+    return `sri-scheduled:${mine}`;
+  }
+
+  private readScheduled(mine: number): Record<string, number[]> {
+    try {
+      return z
+        .record(z.string(), z.array(z.number()))
+        .catch({})
+        .parse(
+          JSON.parse(
+            globalThis.localStorage.getItem(this.scheduledKey(mine)) ?? "{}",
+          ),
+        );
+    } catch {
+      return {};
+    }
+  }
+
+  private writeScheduled(mine: number, known: Record<string, number[]>): void {
+    try {
+      globalThis.localStorage.setItem(
+        this.scheduledKey(mine),
+        JSON.stringify(known),
+      );
+    } catch {
+      // No place to keep it: strays are then not found after a restart.
+    }
+  }
+
+  // Adds to what is known to wait for a meeting.
+  private keepScheduled(mine: number, planId: string, ids: number[]): void {
+    const known = this.readScheduled(mine);
+    known[planId] = [...new Set([...(known[planId] ?? []), ...ids])];
+    this.writeScheduled(mine, known);
+  }
+
+  // What was taken back or sent waits no more, and is known no more.
+  private forgetScheduled(mine: number, ids: number[]): void {
+    const known = this.readScheduled(mine);
+    for (const [planId, kept] of Object.entries(known)) {
+      const left = kept.filter((one) => !ids.includes(one));
+      if (left.length === 0) {
+        delete known[planId];
+      } else {
+        known[planId] = left;
+      }
+    }
+
+    this.writeScheduled(mine, known);
+  }
+
+  // What the meetings name as waiting is known on this computer too. What
+  // is known and named by no meeting stays known until it was taken back
+  // (`unscheduleStrays`).
+  private noteScheduled(mine: number): void {
+    for (const plan of this.library.plans) {
+      if (plan.scheduled?.by === mine) {
+        this.keepScheduled(
+          mine,
+          plan.id,
+          plan.scheduled.ids.map((one) => one.id),
+        );
+      }
+    }
+  }
+
+  // Takes back what waits in Zulip for a meeting that no longer names it:
+  // its meeting was deleted or left this computer with its project, it
+  // was taken back or sent already (Zulip then says it is not there, which
+  // is as good), or it could never be noted on its meeting. False if
+  // Zulip could not be asked to.
+  private async unscheduleStrays(mine: number): Promise<boolean> {
+    const known = this.readScheduled(mine);
+    const named = new Set(
+      this.library.plans.flatMap((plan) =>
+        plan.scheduled?.by === mine
+          ? plan.scheduled.ids.map((one) => one.id)
+          : [],
+      ),
+    );
+    let asked = true;
+    for (const [planId, ids] of Object.entries(known)) {
+      const kept: number[] = [];
+      for (const id of ids) {
+        if (named.has(id) || !asked) {
+          kept.push(id);
+          continue;
+        }
+
+        const back = z
+          .object({ok: z.boolean()})
+          // eslint-disable-next-line no-await-in-loop
+          .safeParse(await this.askZulip(zulipScript(zulipUnschedule, id)));
+        if (!back.success || !back.data.ok) {
+          asked = false;
+          kept.push(id);
+        }
+      }
+
+      if (kept.length === 0) {
+        delete known[planId];
+      } else {
+        known[planId] = kept;
+      }
+    }
+
+    this.writeScheduled(mine, known);
+    return asked;
+  }
+
+  private async remindMemo(id: string, me: string): Promise<void> {
+    const plan = this.library.plans.find((one) => one.id === id);
+    const due = plan && memoDue(plan);
+    const times = plan && planTimes(plan);
+    const now = Date.now();
+    if (
+      !plan ||
+      !due ||
+      !times ||
+      plan.ownerId !== me ||
+      plan.held ||
+      plan.memo !== null ||
+      plan.reminded !== "" ||
+      // One that waits in Zulip is Zulip's to send (`scheduleReminders`).
+      plan.scheduled !== null ||
+      now < due.getTime() ||
+      now >= times.start.getTime()
+    ) {
+      return;
+    }
+
+    const reminder = this.memoReminder(plan, me, false);
+    if (!reminder) {
+      return;
+    }
+
+    const {project, people, content} = reminder;
     let sent = 0;
     const refused: string[] = [];
     // A direct message cannot be sent twice as one: whoever Zulip took it

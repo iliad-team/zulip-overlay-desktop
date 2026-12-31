@@ -787,6 +787,9 @@ export function applyDocs(
           ...(here && {
             objectives: here.objectives,
             place: here.place,
+            // Nor does it know of a reminder that waits in Zulip, which
+            // forgotten would be scheduled a second time.
+            scheduled: here.scheduled,
           }),
           ...body,
           // That the meeting's people were reminded of its memo is never

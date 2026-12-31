@@ -652,6 +652,27 @@ export const sriPlanSchema = z.object({
   // that there was none ("" if they were not).
   memo,
   reminded: z.string().default(""),
+  // The reminder of its memo as it waits in Zulip: direct messages that
+  // the app of whoever the meeting is scheduled there, from their account,
+  // for the moment the memo is due (`at`), so that Zulip sends them whether
+  // or not an app is open then. `by` is that person's Zulip number, since
+  // only they can take them back; `ids` are Zulip's numbers for them, one
+  // for each person written to. Null where none waits.
+  scheduled: z
+    .object({
+      by: z.number().int().positive(),
+      at: z.string().max(40),
+      ids: z
+        .array(
+          z.object({
+            to: z.number().int().positive(),
+            id: z.number().int().positive(),
+          }),
+        )
+        .max(300),
+    })
+    .nullable()
+    .default(null),
   // For a kick-off: the charter of the sprint it opens.
   charter,
   // What follows from it, once it was held and that was drafted.
@@ -1056,6 +1077,13 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     by: z.string().max(120).default(""),
   }),
   z.object({type: z.literal("plan-reminded"), id: z.uuid()}),
+  // The app notes which direct messages wait in Zulip to remind a
+  // meeting's people of its memo, or with null that none does any more.
+  z.object({
+    type: z.literal("plan-scheduled"),
+    id: z.uuid(),
+    scheduled: sriPlanSchema.shape.scheduled.unwrap().unwrap().nullable(),
+  }),
   // A kick-off's charter is written or changed (`fromNotes`: started from
   // what was noted under the kick-off's parts), taken away, or approved.
   z.object({

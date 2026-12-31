@@ -70,18 +70,34 @@ const {
   zulipMuse,
   zulipPeople,
   zulipPost,
+  zulipSchedule,
+  zulipScheduled,
   zulipScript,
+  zulipUnschedule,
   zulipUpload,
 } = await import("../app/renderer/js/pages/sri-zulip.ts");
 
 // What the page does by itself every quarter of a minute is run by a timer
 // that no test waits for. The timer is caught as the page sets it, so that
-// a test can let a quarter minute pass by hand.
+// a test can let a quarter minute pass by hand. The tests run for about as
+// long as a minute of that timer's is: a test that counts what the page
+// does in one holds the timer still meanwhile, so that only the quarter
+// minutes it lets pass by hand are any.
 const quarterMinutes = [];
+let quarterMinutesHeld = false;
 const setIntervalOfNode = globalThis.setInterval;
 globalThis.setInterval = (run, every, ...rest) => {
   if (every === 15_000) {
     quarterMinutes.push(run);
+    return setIntervalOfNode(
+      (...handed) => {
+        if (!quarterMinutesHeld) {
+          run(...handed);
+        }
+      },
+      every,
+      ...rest,
+    );
   }
 
   return setIntervalOfNode(run, every, ...rest);
@@ -988,6 +1004,9 @@ const zulipRuns = {
   zulipDirect,
   zulipPeople,
   zulipPost,
+  zulipSchedule,
+  zulipScheduled,
+  zulipUnschedule,
   zulipUpload,
 };
 const ran = (script) => {
@@ -13931,6 +13950,11 @@ const pairsOf = (list) =>
 // What the memo's section says about the memo, under its head.
 const memoAbout =
   "Three to five lines in all, a day before the meeting. It is read before the meeting, and its blockers stand in the agenda.";
+// And of reminding, while no reminder waits in Zulip yet: who is written to
+// in whose name, and that Zulip sends it once that person's app has put it
+// there.
+const memoAhead =
+  "If there is none by then, each other person of the project gets a direct message in Zulip from Ada Park, whose meeting this is. It is put in Zulip ahead of time once Ada Park's app has run, and Zulip then sends it whether or not any app is open.";
 
 test("a checkpoint has a weekly memo, typed where it stands: its blockers stand in the agenda, and it is the first thing to read beforehand", async (t) => {
   const library = () => store.read();
@@ -14019,10 +14043,7 @@ test("a checkpoint has a weekly memo, typed where it stands: its blockers stand 
   t.assert.strictEqual(text(".sri-plan-memo .sri-heading"), "Weekly memo");
   t.assert.strictEqual(text(".sri-plan-memo .sri-count"), none);
   const note = () => squashed($(".sri-memo-note"));
-  t.assert.strictEqual(
-    note(),
-    `${memoAbout} If there is none by then, the app of Ada Park, whose meeting this is, sends each other person of the project a direct message in Zulip, as soon as it is running.`,
-  );
+  t.assert.strictEqual(note(), `${memoAbout} ${memoAhead}`);
   // Its four parts are boxes to type into.
   const boxes = () => $$('.sri-plan-memo [data-change="plan-memo"]');
   const box = (field) =>
@@ -14370,8 +14391,7 @@ test("only the people of a project whose Zulip channel is private are reminded o
     return squashed($(".sri-memo-note")).slice(memoAbout.length + 1);
   };
 
-  const reminds =
-    "If there is none by then, the app of Ada Park, whose meeting this is, sends each other person of the project a direct message in Zulip, as soon as it is running.";
+  const reminds = memoAhead;
   const nobody =
     "Nobody is reminded of it: reminders go only to the people of a project whose Zulip channel is private.";
 
@@ -14821,6 +14841,1852 @@ test("a reminder of the memo that could not reach everyone at once is not sent a
   // And nobody after that.
   await byItself("remindMemos");
   t.assert.strictEqual(written().length, 3);
+});
+
+// ------------------------- the reminders of memos that wait in Zulip
+
+test("a reminder is put in Zulip to wait there, what waits is listed and one is taken back, each by a request under Zulip's own token", async (t) => {
+  const sent = [];
+  let answers = () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({scheduled_message_id: 71}),
+  });
+  t.mock.method(globalThis, "fetch", async (address, options) => {
+    sent.push([
+      address,
+      options?.method,
+      options?.headers,
+      options?.body === undefined ? undefined : [...options.body],
+    ]);
+    return answers();
+  });
+  const token = document.createElement("input");
+  token.name = "csrfmiddlewaretoken";
+  token.value = "tok";
+  document.body.append(token);
+  t.after(() => {
+    token.remove();
+  });
+
+  // Scheduled: a direct message to one person, for a moment said in whole
+  // seconds, which Zulip gives a number of its own.
+  const message = {to: 12, content: "Hello", at: 1_800_000_000.4};
+  t.assert.deepStrictEqual(await zulipSchedule(message), {ok: true, id: 71});
+  t.assert.deepStrictEqual(sent.splice(0), [
+    [
+      "/json/scheduled_messages",
+      "POST",
+      {"X-CSRFToken": "tok"},
+      [
+        ["type", "direct"],
+        ["to", "[12]"],
+        ["content", "Hello"],
+        ["scheduled_delivery_timestamp", "1800000000"],
+      ],
+    ],
+  ]);
+  // Refused, it says why, in Zulip's words where it has any.
+  answers = () => ({
+    ok: false,
+    status: 400,
+    json: async () => ({msg: "Invalid user"}),
+  });
+  t.assert.deepStrictEqual(await zulipSchedule(message), {
+    ok: false,
+    error: "Invalid user",
+  });
+  answers = () => ({
+    ok: false,
+    status: 502,
+    async json() {
+      throw new Error("Not JSON");
+    },
+  });
+  t.assert.deepStrictEqual(await zulipSchedule(message), {
+    ok: false,
+    error: "Zulip refused it (502).",
+  });
+  // An answer without a number is no message that waits.
+  answers = () => ({ok: true, status: 200, json: async () => ({})});
+  t.assert.deepStrictEqual(await zulipSchedule(message), {
+    ok: false,
+    error: "Zulip refused it (200).",
+  });
+
+  // Listed: of each message that waits its number, and whether Zulip
+  // could not send it. One without a number is left out.
+  sent.length = 0;
+  answers = () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      scheduled_messages: [
+        {scheduled_message_id: 71, to: [12], failed: false},
+        {scheduled_message_id: 72, to: [13], failed: true},
+        {scheduled_message_id: 73, to: [14]},
+        {failed: true},
+      ],
+    }),
+  });
+  t.assert.deepStrictEqual(await zulipScheduled(), {
+    waiting: [
+      {id: 71, failed: false},
+      {id: 72, failed: true},
+      {id: 73, failed: false},
+    ],
+  });
+  t.assert.deepStrictEqual(sent.splice(0), [
+    ["/json/scheduled_messages", undefined, undefined, undefined],
+  ]);
+  answers = () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({scheduled_messages: []}),
+  });
+  t.assert.deepStrictEqual(await zulipScheduled(), {waiting: []});
+  // Where Zulip does not say, nothing is known of what waits.
+  answers = () => ({
+    ok: false,
+    status: 401,
+    json: async () => ({msg: "Not logged in"}),
+  });
+  t.assert.strictEqual(await zulipScheduled(), null);
+
+  // Taken back: by its number. One that is there no more is as good as
+  // taken back; anything else Zulip refuses is not.
+  sent.length = 0;
+  answers = () => ({ok: true, status: 200, json: async () => ({})});
+  t.assert.deepStrictEqual(await zulipUnschedule(71), {ok: true});
+  t.assert.deepStrictEqual(sent.splice(0), [
+    [
+      "/json/scheduled_messages/71",
+      "DELETE",
+      {"X-CSRFToken": "tok"},
+      undefined,
+    ],
+  ]);
+  answers = () => ({ok: false, status: 404, json: async () => ({})});
+  t.assert.deepStrictEqual(await zulipUnschedule(71), {ok: true});
+  answers = () => ({ok: false, status: 500, json: async () => ({})});
+  t.assert.deepStrictEqual(await zulipUnschedule(71), {ok: false});
+
+  // With nobody signed in to Zulip there, nothing is scheduled or taken
+  // back, and Zulip is not asked to.
+  token.remove();
+  sent.length = 0;
+  answers = () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({scheduled_message_id: 74}),
+  });
+  t.assert.deepStrictEqual(await zulipSchedule(message), {
+    ok: false,
+    error: "Nobody is signed in to Zulip there.",
+  });
+  t.assert.deepStrictEqual(await zulipUnschedule(71), {ok: false});
+  t.assert.deepStrictEqual(sent, []);
+});
+
+// Zulip, stood in for where reminders wait in it: the messages of whoever
+// is signed in that wait there to be sent (`waiting`: Zulip's number for
+// each, whom it is to, what it says, the moment it is for in seconds, and
+// whether Zulip could not send it), those it has sent, the direct messages
+// it was handed to send at once, what was asked of the messages that wait,
+// and the channels it says only the people invited can read. It can be told
+// to take no message for someone (`refuses`), to take none back (`keeps`),
+// not to say what waits (`silent`), and not to be there at all, as with no
+// Zulip tab open: for everyone (`unreachable`) or from someone on
+// (`goneFor`).
+const zulipWithWaiting = () => {
+  const zulip = {
+    waiting: [],
+    sent: [],
+    directs: [],
+    asked: [],
+    closed: [88, 89],
+    refuses: new Set(),
+    goneFor: new Set(),
+    keeps: false,
+    silent: false,
+    unreachable: false,
+    numbered: 7000,
+    // What happens elsewhere while Zulip takes a message to schedule.
+    meanwhile() {},
+    says(script) {
+      const {name, argument} = ran(script);
+      switch (name) {
+        case "zulipColors": {
+          return zulip.unreachable
+            ? undefined
+            : {
+                colors: [],
+                ...(zulip.closed !== undefined && {closed: zulip.closed}),
+              };
+        }
+
+        case "zulipDirect": {
+          if (zulip.unreachable) {
+            return undefined;
+          }
+
+          zulip.directs.push(argument);
+          return {ok: true, id: 950};
+        }
+
+        case "zulipSchedule": {
+          zulip.asked.push(["schedule", argument.to]);
+          if (zulip.unreachable || zulip.goneFor.has(argument.to)) {
+            return undefined;
+          }
+
+          if (zulip.refuses.has(argument.to)) {
+            return {ok: false, error: "Not allowed"};
+          }
+
+          zulip.numbered += 1;
+          zulip.waiting.push({id: zulip.numbered, ...argument, failed: false});
+          zulip.meanwhile();
+          return {ok: true, id: zulip.numbered};
+        }
+
+        case "zulipScheduled": {
+          zulip.asked.push(["list"]);
+          if (zulip.unreachable) {
+            return undefined;
+          }
+
+          return zulip.silent
+            ? null
+            : {waiting: zulip.waiting.map(({id, failed}) => ({id, failed}))};
+        }
+
+        case "zulipUnschedule": {
+          zulip.asked.push(["unschedule", argument]);
+          if (zulip.unreachable) {
+            return undefined;
+          }
+
+          if (zulip.keeps) {
+            return {ok: false};
+          }
+
+          // (One that is there no more is as good as taken back.)
+          zulip.waiting = zulip.waiting.filter((one) => one.id !== argument);
+          return {ok: true};
+        }
+
+        default: {
+          return undefined;
+        }
+      }
+    },
+    // The time of what waits has come, as far as the clock says so: Zulip
+    // sends it, which takes it off the list, or cannot send what is to
+    // one of `failing`, which stays on the list as failed.
+    sends(failing = []) {
+      for (const one of zulip.waiting) {
+        if (one.at * 1000 <= Date.now() && failing.includes(one.to)) {
+          one.failed = true;
+        }
+      }
+
+      const gone = zulip.waiting.filter(
+        (one) => one.at * 1000 <= Date.now() && !one.failed,
+      );
+      zulip.sent.push(...gone);
+      zulip.waiting = zulip.waiting.filter((one) => !gone.includes(one));
+    },
+    // What was asked about the messages that wait, from `since` on.
+    askedSince(since) {
+      return zulip.asked.slice(since);
+    },
+  };
+  return zulip;
+};
+
+// The clock, held still at a full minute for a test, so that what is due
+// how many seconds from now is exact, and moved by hand: to so many
+// seconds after where it was stopped.
+const stoodStill = (t) => {
+  const start = Math.ceil(Date.now() / 60_000) * 60_000;
+  t.mock.timers.enable({apis: ["Date"], now: start});
+  t.after(() => {
+    t.mock.timers.reset();
+  });
+  const moment = (minutes) => new Date(start + minutes * 60_000);
+  return {
+    start,
+    at(seconds) {
+      t.mock.timers.setTime(start + seconds * 1000);
+    },
+    // The moment so many minutes after that, and the same as a meeting is
+    // given its day and time: in UTC.
+    moment,
+    when(minutes) {
+      const said = moment(minutes).toISOString();
+      return {date: said.slice(0, 10), time: said.slice(11, 16), zone: "UTC"};
+    },
+  };
+};
+
+// The project of the tests below: its channel, which Zulip says is private,
+// and in it Ada, who is signed in, Noor, and Lena who only looks on.
+const waitChannel =
+  "https://alignment-theory.zulipchat.com/#narrow/channel/89-reminder-study";
+const waitProject = () =>
+  store.read().projects.find((one) => one.title === "Reminder study");
+const waitPeople = () =>
+  waitProject().members.map((one) => {
+    const person = store.read().people.find((each) => each.id === one.personId);
+    return [person.name, person.zulipId, one.as];
+  });
+// A checkpoint in it, planned by Ada and so hers, which starts so many
+// minutes after the clock was stopped; and the meeting it is now.
+const waitCheckpoint = (clock, minutes, title = "Reminder sync") => {
+  const {id} = store
+    .act({
+      type: "plan-meeting",
+      projectId: waitProject().id,
+      questionId: null,
+      title,
+      planType: "checkpoint",
+    })
+    .plans.at(-1);
+  store.act({
+    type: "save-plan",
+    id,
+    title,
+    minutes: 45,
+    ...clock.when(minutes),
+  });
+  return id;
+};
+
+const planNow = (id) => store.read().plans.find((one) => one.id === id);
+// What this computer keeps, outside the library, of what waits in Zulip
+// from Ada's account: Zulip's numbers, by meeting.
+const waitKept = () => JSON.parse(localStorage.getItem("sri-scheduled:11"));
+// What a reminder says that was scheduled, and what one says that the app
+// sends when the memo is due.
+const memoLines =
+  "It is three to five lines in all: current state, what changed, blockers, next week's to-dos.";
+const scheduledText = (plan) =>
+  [
+    `The weekly memo for **Reminder study** is due: its checkpoint **${plan.title}** is on ${plan.date} at ${plan.time} (${zonePlace("UTC")} time).`,
+    memoLines,
+    `Write it in Central Command, on that meeting's page (Meetings, then ${plan.title}). This reminder was scheduled by the app for Ada Park, whose meeting it is; if the memo has been written since, nothing is needed.`,
+  ].join("\n");
+const directText = (plan) =>
+  [
+    `The weekly memo for **Reminder study** is due: its checkpoint **${plan.title}** is on ${plan.date} at ${plan.time} (${zonePlace("UTC")} time), and nobody has written the memo yet.`,
+    memoLines,
+    `Write it in Central Command, on that meeting's page (Meetings, then ${plan.title}). This reminder is sent by the app for Ada Park, whose meeting it is.`,
+  ].join("\n");
+// What the memo's section of a meeting's page says of reminding, after
+// what a memo is.
+const remindingSaid = async (id) => {
+  await openPlan(id);
+  return squashed($(".sri-memo-note")).slice(memoAbout.length + 1);
+};
+
+const oneWaits =
+  "If there is none by then, Zulip sends each other person of the project a direct message from Ada Park, whose meeting this is: 1 message waits there, and is taken back once the memo is written and Ada Park's app has run.";
+const twoWait =
+  "If there is none by then, Zulip sends each other person of the project a direct message from Ada Park, whose meeting this is: 2 messages wait there, and are taken back once the memo is written and Ada Park's app has run.";
+const nobodyReminded =
+  "Nobody is reminded of it: reminders go only to the people of a project whose Zulip channel is private.";
+
+// What was changed in the store behind the page, as by someone else whose
+// change was fetched, and looked at.
+const behindThePage = async (...actions) => {
+  for (const one of actions) {
+    store.act(one);
+  }
+
+  await lookAgain();
+};
+
+// A round of what the page does by itself for the reminders that wait in
+// Zulip; and a minute of the page's, by hand: that round, and then the
+// reminders of the memos that are due and wait nowhere.
+const waitRound = async () => byItself("scheduleReminders");
+const waitMinute = async () => {
+  await byItself("scheduleReminders");
+  await byItself("remindMemos");
+};
+
+// What the page noted of a meeting from `since` on: which messages wait
+// for it, and that its people were reminded.
+const notedSince = (since, id) =>
+  actionsSent
+    .slice(since)
+    .filter(
+      (one) =>
+        (one.type === "plan-scheduled" || one.type === "plan-reminded") &&
+        one.id === id,
+    );
+// A test of these begins with the page's own round not about to run by
+// itself (neither a moment after a meeting was changed in a test before,
+// nor at a minute of the page's own timer), with nobody whom Zulip was
+// found to take no message for, and with its stand-in for Zulip in place
+// of the page's Zulip tab.
+const waitingBegins = async (t) => {
+  await byItself("render");
+  clearTimeout(mounted.scheduleTimer);
+  mounted.unschedulable.clear();
+  quarterMinutesHeld = true;
+  // (Nor with anything left of a test before that did not get to its end.)
+  for (const one of store.read().plans) {
+    if (one.projectId === waitProject()?.id) {
+      store.act({type: "delete-plan", id: one.id});
+    }
+  }
+
+  localStorage.setItem("sri-scheduled:11", "{}");
+  const zulip = zulipWithWaiting();
+  zulipSays = zulip.says;
+  t.after(() => {
+    zulipSays = () => undefined;
+    quarterMinutesHeld = false;
+  });
+  return zulip;
+};
+
+// And ends with its meetings deleted, as by someone else, after which
+// nothing of them waits in Zulip any more and this computer keeps nothing.
+const waitingEnds = async (t, zulip, ids) => {
+  for (const id of ids) {
+    if (planNow(id) !== undefined) {
+      store.act({type: "delete-plan", id});
+    }
+  }
+
+  await lookAgain();
+  await waitRound();
+  t.assert.deepStrictEqual(zulip.waiting, []);
+  t.assert.deepStrictEqual(waitKept(), {});
+};
+
+test("the reminder of a memo that is not due yet is put in Zulip to wait there: one direct message to each other person of the project who is no observer, for the moment the memo is due, which the meeting notes and its page says", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  // The project, with a channel that is private, and its three people.
+  store.act({
+    type: "create-project",
+    title: "Reminder study",
+    description: "",
+    channel: waitChannel,
+  });
+  for (const name of ["Noor Haddad", "Lena Brandt"]) {
+    store.act({type: "add-member", id: waitProject().id, name});
+  }
+
+  store.act({
+    type: "member-as",
+    id: waitProject().id,
+    personId: known("Lena Brandt").id,
+    as: "observer",
+  });
+  t.assert.deepStrictEqual(waitPeople(), [
+    ["Ada Park", 11, ""],
+    ["Noor Haddad", 12, ""],
+    ["Lena Brandt", 13, "observer"],
+  ]);
+  // A checkpoint of Ada's in it, thirty hours from now: its memo is due
+  // in six hours.
+  const id = waitCheckpoint(clock, 30 * 60);
+  const plan = () => planNow(id);
+  const due = clock.moment(6 * 60);
+  t.assert.deepStrictEqual(
+    [plan().ownerId, plan().type, plan().memo, plan().reminded, plan().held],
+    [store.read().me, "checkpoint", null, "", false],
+  );
+  t.assert.strictEqual(plan().scheduled, null);
+  await lookAgain();
+  // Nothing waits yet, which its page says with what will.
+  t.assert.strictEqual(await remindingSaid(id), memoAhead);
+  t.assert.deepStrictEqual([zulip.waiting, zulip.asked], [[], []]);
+  // (What this computer keeps of what waits cannot be read, as after
+  // something else wrote there: it is taken as nothing kept.)
+  localStorage.setItem("sri-scheduled:11", '{"unfinished": [7');
+
+  // This does not wait for Central Command to be looked at. With the Zulip
+  // side in front, the quarter minutes of the page's own timer pass: in a
+  // minute of them the reminder is put in Zulip.
+  const [from, noted] = [zulipAsked.length, actionsSent.length];
+  await click('[data-workspace="zulip"]');
+  t.assert.strictEqual($("#sri").hidden, true);
+  await flush();
+  await wait(50);
+  await flush();
+  for (let quarter = 0; quarter < 4; quarter++) {
+    quarterMinutes[0]();
+    // eslint-disable-next-line no-await-in-loop
+    await flush();
+  }
+
+  await until(() => plan().scheduled !== null);
+  t.assert.strictEqual($("#sri").hidden, true);
+  // One message waits: to Noor, who is neither Ada nor an observer, for
+  // the moment the memo is due, in whole seconds. It says which memo, when
+  // the meeting is, what a memo is made of, where it is written, who
+  // scheduled it, and that it may have been written since.
+  const content = scheduledText(plan());
+  t.assert.strictEqual(
+    content,
+    [
+      `The weekly memo for **Reminder study** is due: its checkpoint **Reminder sync** is on ${plan().date} at ${plan().time} (${zonePlace("UTC")} time).`,
+      "It is three to five lines in all: current state, what changed, blockers, next week's to-dos.",
+      "Write it in Central Command, on that meeting's page (Meetings, then Reminder sync). This reminder was scheduled by the app for Ada Park, whose meeting it is; if the memo has been written since, nothing is needed.",
+    ].join("\n"),
+  );
+  t.assert.strictEqual(due.getTime(), startOf(plan()).getTime() - 86_400_000);
+  t.assert.strictEqual(Number.isInteger(due.getTime() / 1000), true);
+  t.assert.deepStrictEqual(zulip.waiting, [
+    {id: 7001, to: 12, content, at: due.getTime() / 1000, failed: false},
+  ]);
+  // (As it was handed to the Zulip page, to run there.)
+  t.assert.deepStrictEqual(zulipRan("zulipSchedule", from), [
+    [undefined, {to: 12, content, at: due.getTime() / 1000}],
+  ]);
+  t.assert.deepStrictEqual(zulip.asked, [["schedule", 12]]);
+  // The meeting notes it: from whose account, for when, and Zulip's number
+  // of the message to each person. Its people are not thereby reminded,
+  // and nobody was written to at once.
+  const scheduled = {
+    by: 11,
+    at: due.toISOString(),
+    ids: [{to: 12, id: 7001}],
+  };
+  t.assert.deepStrictEqual(plan().scheduled, scheduled);
+  t.assert.deepStrictEqual(notedSince(noted, id), [
+    {type: "plan-scheduled", id, scheduled},
+  ]);
+  t.assert.strictEqual(plan().reminded, "");
+  t.assert.deepStrictEqual(zulip.directs, []);
+  // This computer keeps Zulip's number too, by the meeting.
+  await until(() => Object.keys(waitKept()).length > 0);
+  t.assert.deepStrictEqual(waitKept(), {[id]: [7001]});
+  await click('[data-workspace="sri"]');
+  await flush();
+  // Its page says that the message waits, and when it is taken back.
+  t.assert.strictEqual(await remindingSaid(id), oneWaits);
+  t.assert.strictEqual(
+    text(".sri-plan-memo .sri-count"),
+    `None yet · due ${momentShown(due)}`,
+  );
+
+  // A minute later, and at every minute after it, nothing more is
+  // scheduled: Zulip is asked nothing, and nothing is noted.
+  for (let minutes = 0; minutes < 3; minutes++) {
+    // eslint-disable-next-line no-await-in-loop
+    await waitMinute();
+  }
+
+  await lookAgain();
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.asked, [["schedule", 12]]);
+  t.assert.deepStrictEqual(notedSince(noted, id), [
+    {type: "plan-scheduled", id, scheduled},
+  ]);
+  t.assert.deepStrictEqual(plan().scheduled, scheduled);
+  t.assert.strictEqual(zulip.waiting.length, 1);
+  t.assert.deepStrictEqual(zulip.directs, []);
+  t.assert.strictEqual(await remindingSaid(id), oneWaits);
+
+  await waitingEnds(t, zulip, [id]);
+  t.assert.deepStrictEqual(zulip.asked, [
+    ["schedule", 12],
+    ["unschedule", 7001],
+  ]);
+});
+
+test("nothing is put in Zulip for a meeting that is someone else's, is no checkpoint or has no time, whose memo is there, whose project has no channel that Zulip says is private or nobody to write to, or whose memo is due within a minute and a half", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  const [ada, noor] = [known("Ada Park"), known("Noor Haddad")];
+  const id = waitCheckpoint(clock, 30 * 60);
+  const plan = () => planNow(id);
+  // What is so of the meeting or its project; a minute passes on the page;
+  // what was scheduled then, or tried to be.
+  const scheduledWith = async (...changes) => {
+    await behindThePage(...changes);
+    const before = zulip.asked.length;
+    await waitMinute();
+    t.assert.strictEqual(plan().scheduled, null);
+    return [zulip.askedSince(before), zulip.waiting];
+  };
+
+  const nothing = [[], []];
+  const whose = (ownerId) => ({type: "plan-owner", id, ownerId});
+  const {title, description, notes, tasks} = waitProject();
+  const channelled = (channel) => ({
+    type: "save-project",
+    id: waitProject().id,
+    title,
+    description,
+    notes,
+    tasks,
+    channel,
+  });
+  const typed = (planType, when = clock.when(30 * 60)) => ({
+    type: "save-plan",
+    id,
+    title: "Reminder sync",
+    minutes: 45,
+    planType,
+    ...when,
+  });
+  const seat = (person, as) => ({
+    type: "member-as",
+    id: waitProject().id,
+    personId: person.id,
+    as,
+  });
+
+  // A meeting that is someone else's, or nobody's: it is the app of
+  // whoever the meeting is that schedules.
+  t.assert.deepStrictEqual(await scheduledWith(whose(noor.id)), nothing);
+  t.assert.deepStrictEqual(await scheduledWith(whose(null)), nothing);
+  // Ada's again, in a project with no channel, which says nothing of who
+  // reads it; with its channel, which Zulip says is not private (it names
+  // others, or none): its page says that nobody is reminded.
+  t.assert.deepStrictEqual(
+    await scheduledWith(whose(ada.id), channelled("")),
+    nothing,
+  );
+  t.assert.strictEqual(await remindingSaid(id), nobodyReminded);
+  zulip.closed = [77, 88];
+  t.assert.deepStrictEqual(
+    await scheduledWith(channelled(waitChannel)),
+    nothing,
+  );
+  t.assert.strictEqual(await remindingSaid(id), nobodyReminded);
+  zulip.closed = [];
+  t.assert.deepStrictEqual(await scheduledWith(), nothing);
+  // Before Zulip has said which channels are private, as when the app has
+  // just started with no Zulip tab loaded yet: nothing is scheduled, while
+  // the page goes by the channel there is.
+  zulip.closed = undefined;
+  mounted.closedChannels = undefined;
+  t.assert.deepStrictEqual(await scheduledWith(), nothing);
+  t.assert.strictEqual(mounted.closedChannels, undefined);
+  t.assert.strictEqual(await remindingSaid(id), memoAhead);
+  // Zulip says, and the channel is private. A meeting that is no
+  // checkpoint has no memo to remind anyone of.
+  zulip.closed = [88, 89];
+  t.assert.deepStrictEqual(await scheduledWith(typed("plain")), nothing);
+  t.assert.deepStrictEqual([...mounted.closedChannels], [88, 89]);
+  t.assert.deepStrictEqual(await scheduledWith(typed("roundoff")), nothing);
+  // A checkpoint with no day and no time has no moment its memo is due at.
+  t.assert.deepStrictEqual(
+    await scheduledWith(typed("checkpoint", {date: null, time: null})),
+    nothing,
+  );
+  // One that was held, or whose memo is there, calls for none.
+  t.assert.deepStrictEqual(
+    await scheduledWith(typed("checkpoint"), {
+      type: "plan-held",
+      id,
+      held: true,
+    }),
+    nothing,
+  );
+  t.assert.deepStrictEqual(
+    await scheduledWith(
+      {type: "plan-held", id, held: false},
+      {
+        type: "plan-memo",
+        id,
+        memo: {state: "On track.", changed: "", blockers: "", next: ""},
+        by: "Noor Haddad",
+      },
+    ),
+    nothing,
+  );
+  // Nor does one whose project has nobody to write to: beside Ada herself
+  // only people who look on, and one with no Zulip account.
+  store.act({type: "add-member", id: waitProject().id, name: "Sam Visitor"});
+  t.assert.deepStrictEqual(
+    await scheduledWith(
+      {type: "plan-memo", id, memo: null},
+      seat(noor, "observer"),
+    ),
+    nothing,
+  );
+  t.assert.deepStrictEqual(waitPeople(), [
+    ["Ada Park", 11, ""],
+    ["Noor Haddad", 12, "observer"],
+    ["Lena Brandt", 13, "observer"],
+    ["Sam Visitor", null, ""],
+  ]);
+  // With all of that as it was to begin with, save that someone without a
+  // Zulip account is in the project too, the reminder is scheduled: to
+  // Noor alone.
+  const [asked, waiting] = await (async () => {
+    await behindThePage(seat(noor, ""));
+    const before = zulip.asked.length;
+    await waitMinute();
+    return [zulip.askedSince(before), zulip.waiting];
+  })();
+  t.assert.deepStrictEqual(asked, [["schedule", 12]]);
+  t.assert.deepStrictEqual(
+    waiting.map((one) => [one.id, one.to, one.at]),
+    [[7001, 12, clock.moment(6 * 60).getTime() / 1000]],
+  );
+  t.assert.deepStrictEqual(plan().scheduled.ids, [{to: 12, id: 7001}]);
+  store.act({
+    type: "drop-member",
+    id: waitProject().id,
+    personId: known("Sam Visitor").id,
+  });
+
+  // A memo that is due in a minute and a half or less is not scheduled:
+  // the app sends its reminder itself, as it always did, when it is due.
+  // Half a minute has passed, and a checkpoint starts a day and two
+  // minutes after the clock was stopped: its memo is due in exactly ninety
+  // seconds.
+  clock.at(30);
+  const near = waitCheckpoint(clock, 24 * 60 + 2, "Near sync");
+  const nearDue = clock.moment(2);
+  t.assert.strictEqual(nearDue.getTime() - Date.now(), 90_000);
+  await lookAgain();
+  const before = zulip.asked.length;
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.askedSince(before), []);
+  t.assert.strictEqual(planNow(near).scheduled, null);
+  // Nor in the last second before it is due, when nobody is written to
+  // yet either.
+  clock.at(119);
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.askedSince(before), []);
+  t.assert.deepStrictEqual(zulip.directs, []);
+  t.assert.deepStrictEqual(
+    [planNow(near).scheduled, planNow(near).reminded],
+    [null, ""],
+  );
+  // The memo is due: Noor gets the direct message from the app, at once,
+  // in the words it always had, and the meeting's people are reminded.
+  clock.at(120);
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.askedSince(before), []);
+  t.assert.deepStrictEqual(zulip.directs, [
+    {to: 12, content: directText(planNow(near))},
+  ]);
+  t.assert.strictEqual(planNow(near).scheduled, null);
+  t.assert.strictEqual(planNow(near).reminded, nearDue.toISOString());
+  // A thousandth of a second more than a minute and a half is enough to
+  // schedule.
+  const far = waitCheckpoint(clock, 24 * 60 + 4, "Far sync");
+  clock.at(149.999);
+  await lookAgain();
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.askedSince(before), [["schedule", 12]]);
+  t.assert.deepStrictEqual(planNow(far).scheduled, {
+    by: 11,
+    at: clock.moment(4).toISOString(),
+    ids: [{to: 12, id: 7002}],
+  });
+  // What waits for the first meeting was left as it is through all this.
+  t.assert.deepStrictEqual(
+    zulip.waiting.map((one) => one.id),
+    [7001, 7002],
+  );
+  t.assert.strictEqual(zulip.directs.length, 1);
+
+  await waitingEnds(t, zulip, [id, near, far]);
+});
+
+test("a reminder that waits in Zulip is taken back, and not scheduled again, once its memo is written, the meeting is held, is someone else's or no checkpoint, its project's channel is not private, or the meeting is deleted", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  const [ada, noor] = [known("Ada Park"), known("Noor Haddad")];
+  const id = waitCheckpoint(clock, 30 * 60);
+  const plan = () => planNow(id);
+  const due = clock.moment(6 * 60);
+  const waits = (number) => ({
+    by: 11,
+    at: due.toISOString(),
+    ids: [{to: 12, id: number}],
+  });
+  await lookAgain();
+  await waitMinute();
+  t.assert.deepStrictEqual(plan().scheduled, waits(7001));
+  t.assert.deepStrictEqual(waitKept(), {[id]: [7001]});
+
+  // Ada types the memo on the meeting's page. The reminder is taken back a
+  // moment after that, by itself, not at the page's next full minute: the
+  // app may be closed again by then, and Zulip would send it.
+  await openPlan(id);
+  let [asked, noted] = [zulip.asked.length, actionsSent.length];
+  await typedInto(
+    $('.sri-plan-memo [data-change="plan-memo"][data-field="state"]'),
+    "The sweep ran at three widths.",
+  );
+  t.assert.strictEqual(plan().memo.state, "The sweep ran at three widths.");
+  t.assert.deepStrictEqual(
+    zulip.waiting.map((one) => one.id),
+    [7001],
+  );
+  await wait(2300);
+  await flush();
+  t.assert.deepStrictEqual(zulip.askedSince(asked), [["unschedule", 7001]]);
+  t.assert.deepStrictEqual(zulip.waiting, []);
+  t.assert.strictEqual(plan().scheduled, null);
+  t.assert.deepStrictEqual(notedSince(noted, id), [
+    {type: "plan-scheduled", id, scheduled: null},
+  ]);
+  t.assert.deepStrictEqual(waitKept(), {});
+  // And none is scheduled in its place, at this minute or a later one.
+  // The meeting's page says of the memo what it is, and no more.
+  await waitMinute();
+  await lookAgain();
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.askedSince(asked), [["unschedule", 7001]]);
+  t.assert.strictEqual(plan().scheduled, null);
+  await openPlan(id);
+  t.assert.strictEqual(squashed($(".sri-memo-note")), memoAbout);
+
+  // What is so of the meeting or its project from now on, as changed by
+  // someone else; a minute passes on the page; what was asked of Zulip.
+  const minuteWith = async (...changes) => {
+    await behindThePage(...changes);
+    [asked, noted] = [zulip.asked.length, actionsSent.length];
+    await waitMinute();
+    // (A minute more changes nothing.)
+    const after = [zulip.asked.length, plan()?.scheduled];
+    await waitMinute();
+    t.assert.deepStrictEqual([zulip.asked.length, plan()?.scheduled], after);
+    return zulip.askedSince(asked);
+  };
+
+  // The memo taken away, the meeting calls for a reminder again: another
+  // is scheduled, which Zulip gives another number.
+  t.assert.deepStrictEqual(
+    await minuteWith({type: "plan-memo", id, memo: null}),
+    [["schedule", 12]],
+  );
+  t.assert.deepStrictEqual(plan().scheduled, waits(7002));
+  // The meeting is marked held: taken back.
+  t.assert.deepStrictEqual(
+    await minuteWith({type: "plan-held", id, held: true}),
+    [["unschedule", 7002]],
+  );
+  t.assert.deepStrictEqual([plan().scheduled, zulip.waiting], [null, []]);
+  t.assert.deepStrictEqual(notedSince(noted, id), [
+    {type: "plan-scheduled", id, scheduled: null},
+  ]);
+  t.assert.deepStrictEqual(
+    await minuteWith({type: "plan-held", id, held: false}),
+    [["schedule", 12]],
+  );
+  t.assert.deepStrictEqual(plan().scheduled, waits(7003));
+  // It is given to Noor: what waits from Ada's account is taken back by
+  // Ada's app, which schedules nothing for a meeting that is not hers.
+  t.assert.deepStrictEqual(
+    await minuteWith({type: "plan-owner", id, ownerId: noor.id}),
+    [["unschedule", 7003]],
+  );
+  t.assert.deepStrictEqual([plan().scheduled, zulip.waiting], [null, []]);
+  t.assert.deepStrictEqual(
+    await minuteWith({type: "plan-owner", id, ownerId: ada.id}),
+    [["schedule", 12]],
+  );
+  t.assert.deepStrictEqual(plan().scheduled, waits(7004));
+  // It is made a plain meeting, which has no memo.
+  const typed = (planType) => ({
+    type: "save-plan",
+    id,
+    title: "Reminder sync",
+    minutes: 45,
+    planType,
+    ...clock.when(30 * 60),
+  });
+  t.assert.deepStrictEqual(await minuteWith(typed("plain")), [
+    ["unschedule", 7004],
+  ]);
+  t.assert.deepStrictEqual([plan().scheduled, zulip.waiting], [null, []]);
+  t.assert.deepStrictEqual(await minuteWith(typed("checkpoint")), [
+    ["schedule", 12],
+  ]);
+  t.assert.deepStrictEqual(plan().scheduled, waits(7005));
+  // Zulip says the project's channel is private no more: only the people
+  // of a private channel are reminded, so it is taken back, and the
+  // meeting's page says that nobody is reminded.
+  zulip.closed = [88];
+  t.assert.deepStrictEqual(await minuteWith(), [["unschedule", 7005]]);
+  t.assert.deepStrictEqual([plan().scheduled, zulip.waiting], [null, []]);
+  t.assert.strictEqual(await remindingSaid(id), nobodyReminded);
+  zulip.closed = [88, 89];
+  t.assert.deepStrictEqual(await minuteWith(), [["schedule", 12]]);
+  t.assert.deepStrictEqual(plan().scheduled, waits(7006));
+  // So it is where the project is left with no channel.
+  const {title, description, notes, tasks} = waitProject();
+  const channelled = (channel) => ({
+    type: "save-project",
+    id: waitProject().id,
+    title,
+    description,
+    notes,
+    tasks,
+    channel,
+  });
+  t.assert.deepStrictEqual(await minuteWith(channelled("")), [
+    ["unschedule", 7006],
+  ]);
+  t.assert.deepStrictEqual([plan().scheduled, zulip.waiting], [null, []]);
+  t.assert.deepStrictEqual(await minuteWith(channelled(waitChannel)), [
+    ["schedule", 12],
+  ]);
+  t.assert.deepStrictEqual(plan().scheduled, waits(7007));
+  // But where Zulip has not said which channels are private (the app has
+  // just started, with what waits noted on the meeting from before), it is
+  // not known whether the reminder is called for: what waits is left.
+  zulip.closed = undefined;
+  mounted.closedChannels = undefined;
+  t.assert.deepStrictEqual(await minuteWith(), []);
+  t.assert.deepStrictEqual(plan().scheduled, waits(7007));
+  t.assert.deepStrictEqual(
+    zulip.waiting.map((one) => one.id),
+    [7007],
+  );
+  zulip.closed = [88, 89];
+  t.assert.deepStrictEqual(await minuteWith(), []);
+  t.assert.deepStrictEqual([...mounted.closedChannels], [88, 89]);
+  t.assert.strictEqual(await remindingSaid(id), oneWaits);
+
+  // The meeting is deleted, on someone else's computer: no meeting names
+  // the message any more. This computer still knows Zulip's number for
+  // it, and takes it back with that; then it keeps the number no longer.
+  store.act({type: "delete-plan", id});
+  await lookAgain();
+  t.assert.strictEqual(plan(), undefined);
+  t.assert.deepStrictEqual(waitKept(), {[id]: [7007]});
+  asked = zulip.asked.length;
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.askedSince(asked), [["unschedule", 7007]]);
+  t.assert.deepStrictEqual(zulip.waiting, []);
+  t.assert.deepStrictEqual(waitKept(), {});
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.askedSince(asked), [["unschedule", 7007]]);
+  // Nobody was written to at once in all of this.
+  t.assert.deepStrictEqual(zulip.directs, []);
+});
+
+test("a reminder that waits in Zulip is taken back and scheduled anew when its meeting is moved to another time, and when other people are to be written to", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  const [noor, lena, reader] = [
+    known("Noor Haddad"),
+    known("Lena Brandt"),
+    known("Reader 1"),
+  ];
+  t.assert.strictEqual(reader.zulipId, 201);
+  const id = waitCheckpoint(clock, 30 * 60);
+  const plan = () => planNow(id);
+  await lookAgain();
+  await waitMinute();
+  t.assert.deepStrictEqual(plan().scheduled, {
+    by: 11,
+    at: clock.moment(6 * 60).toISOString(),
+    ids: [{to: 12, id: 7001}],
+  });
+
+  // What is so from now on; a minute passes on the page; what was asked of
+  // Zulip then, and what waits there after it: Zulip's number of each
+  // message, whom it is to, and the moment it is for.
+  const minuteWith = async (...changes) => {
+    await behindThePage(...changes);
+    const asked = zulip.asked.length;
+    await waitMinute();
+    const after = [zulip.asked.length, plan().scheduled];
+    await waitMinute();
+    t.assert.deepStrictEqual([zulip.asked.length, plan().scheduled], after);
+    // What the meeting notes is what waits in Zulip, and what this
+    // computer keeps of it.
+    t.assert.deepStrictEqual(
+      plan().scheduled?.ids ?? [],
+      zulip.waiting.map((one) => ({to: one.to, id: one.id})),
+    );
+    t.assert.deepStrictEqual(
+      waitKept(),
+      zulip.waiting.length === 0
+        ? {}
+        : {[id]: zulip.waiting.map((one) => one.id)},
+    );
+    return [
+      zulip.askedSince(asked),
+      zulip.waiting.map((one) => [one.id, one.to, one.at * 1000]),
+    ];
+  };
+
+  const moved = (minutes) => ({
+    type: "save-plan",
+    id,
+    title: "Reminder sync",
+    minutes: 45,
+    ...clock.when(minutes),
+  });
+  const inProject = {id: waitProject().id};
+
+  // The meeting is moved an hour and a quarter later: the message for the
+  // old moment is taken back, and one is scheduled for the new one, which
+  // says the meeting's new time.
+  let due = clock.moment(7 * 60 + 15);
+  t.assert.deepStrictEqual(await minuteWith(moved(31 * 60 + 15)), [
+    [
+      ["unschedule", 7001],
+      ["schedule", 12],
+    ],
+    [[7002, 12, due.getTime()]],
+  ]);
+  t.assert.deepStrictEqual(plan().scheduled, {
+    by: 11,
+    at: due.toISOString(),
+    ids: [{to: 12, id: 7002}],
+  });
+  t.assert.strictEqual(zulip.waiting[0].content, scheduledText(plan()));
+  t.assert.match(
+    zulip.waiting[0].content,
+    new RegExp(` at ${plan().time} `, "v"),
+  );
+  t.assert.strictEqual(await remindingSaid(id), oneWaits);
+  t.assert.strictEqual(
+    text(".sri-plan-memo .sri-count"),
+    `None yet · due ${momentShown(due)}`,
+  );
+
+  // Someone joins the project: there are two people to write to. What
+  // waits is taken back, and both get one, which the page says.
+  t.assert.deepStrictEqual(
+    await minuteWith({type: "add-member", ...inProject, name: "Reader 1"}),
+    [
+      [
+        ["unschedule", 7002],
+        ["schedule", 12],
+        ["schedule", 201],
+      ],
+      [
+        [7003, 12, due.getTime()],
+        [7004, 201, due.getTime()],
+      ],
+    ],
+  );
+  t.assert.deepStrictEqual(plan().scheduled, {
+    by: 11,
+    at: due.toISOString(),
+    ids: [
+      {to: 12, id: 7003},
+      {to: 201, id: 7004},
+    ],
+  });
+  t.assert.strictEqual(zulip.waiting[1].content, zulip.waiting[0].content);
+  t.assert.strictEqual(await remindingSaid(id), twoWait);
+  // Lena, who only looked on, is made a member like the others: three.
+  t.assert.deepStrictEqual(
+    await minuteWith({
+      type: "member-as",
+      ...inProject,
+      personId: lena.id,
+      as: "",
+    }),
+    [
+      [
+        ["unschedule", 7003],
+        ["unschedule", 7004],
+        ["schedule", 12],
+        ["schedule", 13],
+        ["schedule", 201],
+      ],
+      [
+        [7005, 12, due.getTime()],
+        [7006, 13, due.getTime()],
+        [7007, 201, due.getTime()],
+      ],
+    ],
+  );
+  // Noor leaves the project, and Lena looks on again: one.
+  t.assert.deepStrictEqual(
+    await minuteWith(
+      {type: "drop-member", ...inProject, personId: noor.id},
+      {type: "member-as", ...inProject, personId: lena.id, as: "observer"},
+    ),
+    [
+      [
+        ["unschedule", 7005],
+        ["unschedule", 7006],
+        ["unschedule", 7007],
+        ["schedule", 201],
+      ],
+      [[7008, 201, due.getTime()]],
+    ],
+  );
+  t.assert.strictEqual(await remindingSaid(id), oneWaits);
+  // The last of them leaves: taken back, and nobody is left to schedule
+  // one for.
+  t.assert.deepStrictEqual(
+    await minuteWith({type: "drop-member", ...inProject, personId: reader.id}),
+    [[["unschedule", 7008]], []],
+  );
+  t.assert.strictEqual(plan().scheduled, null);
+  // Noor is in the project again, as at first.
+  t.assert.deepStrictEqual(
+    await minuteWith({type: "add-member", ...inProject, name: "Noor Haddad"}),
+    [[["schedule", 12]], [[7009, 12, due.getTime()]]],
+  );
+  t.assert.deepStrictEqual(waitPeople(), [
+    ["Ada Park", 11, ""],
+    ["Lena Brandt", 13, "observer"],
+    ["Noor Haddad", 12, ""],
+  ]);
+
+  // Moved to within a day from now, its memo is due already: what waits is
+  // taken back and none is scheduled; the app writes to Noor itself, in
+  // the same minute, and the meeting's people are reminded.
+  due = clock.moment(-60);
+  t.assert.deepStrictEqual(zulip.directs, []);
+  t.assert.deepStrictEqual(await minuteWith(moved(23 * 60)), [
+    [["unschedule", 7009]],
+    [],
+  ]);
+  t.assert.strictEqual(plan().scheduled, null);
+  t.assert.deepStrictEqual(zulip.directs, [
+    {to: 12, content: directText(plan())},
+  ]);
+  t.assert.strictEqual(plan().reminded, new Date(clock.start).toISOString());
+  t.assert.deepStrictEqual(zulip.sent, []);
+
+  await waitingEnds(t, zulip, [id]);
+});
+
+test("with no Zulip tab to ask through, nothing is noted as scheduled or as taken back, and the page's next round does it", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  const id = waitCheckpoint(clock, 30 * 60);
+  const plan = () => planNow(id);
+  const due = clock.moment(6 * 60);
+  const waits = (...ids) => ({by: 11, at: due.toISOString(), ids});
+  // A minute passes on the page: what was asked of Zulip in it.
+  const minute = async () => {
+    const asked = zulip.asked.length;
+    await waitMinute();
+    return zulip.askedSince(asked);
+  };
+
+  // No Zulip tab: scheduling is tried, and nothing is noted.
+  zulip.unreachable = true;
+  await lookAgain();
+  t.assert.deepStrictEqual(await minute(), [["schedule", 12]]);
+  t.assert.deepStrictEqual([plan().scheduled, zulip.waiting], [null, []]);
+  t.assert.deepStrictEqual(waitKept(), {});
+  t.assert.strictEqual(await remindingSaid(id), memoAhead);
+  // A minute later it is there, and the reminder is scheduled.
+  zulip.unreachable = false;
+  t.assert.deepStrictEqual(await minute(), [["schedule", 12]]);
+  t.assert.deepStrictEqual(plan().scheduled, waits({to: 12, id: 7001}));
+  t.assert.deepStrictEqual(
+    zulip.waiting.map((one) => one.id),
+    [7001],
+  );
+
+  // The meeting is held, and the Zulip tab is gone again: the message
+  // cannot be taken back, so the meeting goes on saying that it waits, and
+  // this computer keeps its number.
+  zulip.unreachable = true;
+  await behindThePage({type: "plan-held", id, held: true});
+  t.assert.deepStrictEqual(await minute(), [["unschedule", 7001]]);
+  t.assert.deepStrictEqual(plan().scheduled, waits({to: 12, id: 7001}));
+  t.assert.deepStrictEqual(waitKept(), {[id]: [7001]});
+  t.assert.strictEqual(zulip.waiting.length, 1);
+  // So it is where the tab is there and Zulip does not take it back (as
+  // with nobody signed in to it there).
+  zulip.unreachable = false;
+  zulip.keeps = true;
+  t.assert.deepStrictEqual(await minute(), [["unschedule", 7001]]);
+  t.assert.deepStrictEqual(plan().scheduled, waits({to: 12, id: 7001}));
+  t.assert.strictEqual(zulip.waiting.length, 1);
+  // The next minute it does.
+  zulip.keeps = false;
+  t.assert.deepStrictEqual(await minute(), [["unschedule", 7001]]);
+  t.assert.deepStrictEqual([plan().scheduled, zulip.waiting], [null, []]);
+  t.assert.deepStrictEqual(waitKept(), {});
+  t.assert.deepStrictEqual(await minute(), []);
+
+  // The tab goes while the reminders are being scheduled: Noor's is in
+  // Zulip, the next person's is not. What is there is noted, and at the
+  // next minute it is taken back and both are scheduled.
+  zulip.goneFor.add(201);
+  await behindThePage(
+    {type: "plan-held", id, held: false},
+    {type: "add-member", id: waitProject().id, name: "Reader 1"},
+  );
+  t.assert.deepStrictEqual(await minute(), [
+    ["schedule", 12],
+    ["schedule", 201],
+  ]);
+  t.assert.deepStrictEqual(plan().scheduled, waits({to: 12, id: 7002}));
+  t.assert.deepStrictEqual(waitKept(), {[id]: [7002]});
+  zulip.goneFor.clear();
+  t.assert.deepStrictEqual(await minute(), [
+    ["unschedule", 7002],
+    ["schedule", 12],
+    ["schedule", 201],
+  ]);
+  t.assert.deepStrictEqual(
+    plan().scheduled,
+    waits({to: 12, id: 7003}, {to: 201, id: 7004}),
+  );
+  t.assert.deepStrictEqual(
+    zulip.waiting.map((one) => [one.id, one.to]),
+    [
+      [7003, 12],
+      [7004, 201],
+    ],
+  );
+  t.assert.deepStrictEqual(await minute(), []);
+
+  // The meeting is deleted, with another checkpoint there that calls for
+  // a reminder, and no Zulip tab: what waits for the deleted one cannot be
+  // taken back, and the round stops at that. This computer goes on keeping
+  // the numbers.
+  const other = waitCheckpoint(clock, 31 * 60, "Other sync");
+  store.act({type: "delete-plan", id});
+  zulip.unreachable = true;
+  await lookAgain();
+  t.assert.deepStrictEqual(await minute(), [["unschedule", 7003]]);
+  t.assert.deepStrictEqual(waitKept(), {[id]: [7003, 7004]});
+  t.assert.strictEqual(planNow(other).scheduled, null);
+  zulip.unreachable = false;
+  zulip.keeps = true;
+  t.assert.deepStrictEqual(await minute(), [["unschedule", 7003]]);
+  t.assert.deepStrictEqual(waitKept(), {[id]: [7003, 7004]});
+  t.assert.strictEqual(planNow(other).scheduled, null);
+  // With Zulip there again both are taken back, and the other meeting's
+  // reminders are scheduled.
+  zulip.keeps = false;
+  t.assert.deepStrictEqual(await minute(), [
+    ["unschedule", 7003],
+    ["unschedule", 7004],
+    ["schedule", 12],
+    ["schedule", 201],
+  ]);
+  t.assert.deepStrictEqual(planNow(other).scheduled, {
+    by: 11,
+    at: clock.moment(7 * 60).toISOString(),
+    ids: [
+      {to: 12, id: 7005},
+      {to: 201, id: 7006},
+    ],
+  });
+  t.assert.deepStrictEqual(waitKept(), {[other]: [7005, 7006]});
+  t.assert.deepStrictEqual(zulip.directs, []);
+
+  store.act({
+    type: "drop-member",
+    id: waitProject().id,
+    personId: known("Reader 1").id,
+  });
+  await waitingEnds(t, zulip, [other]);
+});
+
+test("once a memo is due whose reminder waited in Zulip: while Zulip still lists the message nothing is done; once it is gone from there the meeting's people are noted as reminded; and where Zulip could not send it, the app sends the direct message itself", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  // Four checkpoints of Ada's, an hour apart: their memos are due in six,
+  // seven, eight and nine hours. Noor is to be reminded of each.
+  const titles = ["Sent sync", "Failed sync", "Slow sync", "Mixed sync"];
+  const [sent, failed, slow, mixed] = titles.map((title, at) =>
+    waitCheckpoint(clock, (30 + at) * 60, title),
+  );
+  const dueAt = (hours) => new Date(clock.start + hours * 3_600_000);
+  await lookAgain();
+  await waitMinute();
+  t.assert.deepStrictEqual(
+    zulip.waiting.map((one) => [one.id, one.to, one.at * 1000]),
+    [
+      [7001, 12, dueAt(6).getTime()],
+      [7002, 12, dueAt(7).getTime()],
+      [7003, 12, dueAt(8).getTime()],
+      [7004, 12, dueAt(9).getTime()],
+    ],
+  );
+  const waits = (hours, ...ids) => ({
+    by: 11,
+    at: dueAt(hours).toISOString(),
+    ids,
+  });
+  t.assert.deepStrictEqual(
+    planNow(sent).scheduled,
+    waits(6, {to: 12, id: 7001}),
+  );
+  // A minute passes on the page: what was asked of Zulip in it, and what
+  // the page noted of a meeting.
+  let noted = actionsSent.length;
+  const minute = async () => {
+    const asked = zulip.asked.length;
+    noted = actionsSent.length;
+    await waitMinute();
+    return zulip.askedSince(asked);
+  };
+
+  // What the app itself handed Zulip to send at once, by whom it was to.
+  const directs = () => zulip.directs.map((one) => one.to);
+  const direct = zulipAsked.length;
+
+  // A minute and a half before the first memo is due, and a second before:
+  // it is Zulip's to send, and Zulip is not even asked.
+  clock.at(6 * 3600 - 90);
+  t.assert.deepStrictEqual(await minute(), []);
+  clock.at(6 * 3600 - 1);
+  t.assert.deepStrictEqual(await minute(), []);
+  // It is due. Zulip is asked what still waits: the message does, so
+  // nothing is noted, and the app writes to nobody itself.
+  clock.at(6 * 3600);
+  t.assert.deepStrictEqual(await minute(), [["list"]]);
+  t.assert.deepStrictEqual(
+    [planNow(sent).scheduled, planNow(sent).reminded],
+    [waits(6, {to: 12, id: 7001}), ""],
+  );
+  t.assert.deepStrictEqual(notedSince(noted, sent), []);
+  // Nor where Zulip cannot be asked just then: no tab, or no answer.
+  clock.at(6 * 3600 + 20);
+  zulip.unreachable = true;
+  t.assert.deepStrictEqual(await minute(), [["list"]]);
+  zulip.unreachable = false;
+  zulip.silent = true;
+  t.assert.deepStrictEqual(await minute(), [["list"]]);
+  zulip.silent = false;
+  t.assert.deepStrictEqual(
+    [planNow(sent).scheduled, planNow(sent).reminded],
+    [waits(6, {to: 12, id: 7001}), ""],
+  );
+  t.assert.deepStrictEqual(directs(), []);
+  t.assert.deepStrictEqual(zulipRan("zulipDirect", direct), []);
+  // Zulip has sent it: it is on the list no more. The meeting's people are
+  // noted as reminded, nothing waits for it, and the app sends nothing.
+  clock.at(6 * 3600 + 40);
+  zulip.sends();
+  t.assert.deepStrictEqual(
+    zulip.sent.map((one) => [one.id, one.to]),
+    [[7001, 12]],
+  );
+  t.assert.deepStrictEqual(await minute(), [["list"]]);
+  t.assert.deepStrictEqual(notedSince(noted, sent), [
+    {type: "plan-reminded", id: sent},
+    {type: "plan-scheduled", id: sent, scheduled: null},
+  ]);
+  t.assert.deepStrictEqual(
+    [planNow(sent).scheduled, planNow(sent).reminded],
+    [null, new Date(clock.start + (6 * 3600 + 40) * 1000).toISOString()],
+  );
+  t.assert.deepStrictEqual(directs(), []);
+  t.assert.deepStrictEqual(waitKept(), {
+    [failed]: [7002],
+    [slow]: [7003],
+    [mixed]: [7004],
+  });
+  await openPlan(sent);
+  t.assert.strictEqual(
+    squashed($(".sri-memo-note")),
+    `${memoAbout} The project's people were reminded today.`,
+  );
+  // Nor a minute later.
+  t.assert.deepStrictEqual(await minute(), []);
+  t.assert.deepStrictEqual(directs(), []);
+
+  // The second memo is due, and Zulip could not send its reminder: the
+  // message stays on its list, marked as failed. It is taken off there,
+  // nothing waits for the meeting and its people are not noted as
+  // reminded.
+  clock.at(7 * 3600);
+  zulip.sends([12]);
+  t.assert.deepStrictEqual(
+    zulip.waiting.map((one) => [one.id, one.failed]),
+    [
+      [7002, true],
+      [7003, false],
+      [7004, false],
+    ],
+  );
+  const asked = zulip.asked.length;
+  noted = actionsSent.length;
+  await waitRound();
+  t.assert.deepStrictEqual(zulip.askedSince(asked), [
+    ["list"],
+    ["unschedule", 7002],
+  ]);
+  t.assert.deepStrictEqual(notedSince(noted, failed), [
+    {type: "plan-scheduled", id: failed, scheduled: null},
+  ]);
+  t.assert.deepStrictEqual(
+    [planNow(failed).scheduled, planNow(failed).reminded],
+    [null, ""],
+  );
+  t.assert.deepStrictEqual(
+    zulip.waiting.map((one) => one.id),
+    [7003, 7004],
+  );
+  t.assert.deepStrictEqual(directs(), []);
+  // So the app writes to Noor itself, as it does for a memo that is due
+  // and waits nowhere: once.
+  await byItself("remindMemos");
+  t.assert.deepStrictEqual(zulip.directs, [
+    {to: 12, content: directText(planNow(failed))},
+  ]);
+  t.assert.strictEqual(
+    planNow(failed).reminded,
+    new Date(clock.start + 7 * 3_600_000).toISOString(),
+  );
+  t.assert.deepStrictEqual(await minute(), []);
+  t.assert.deepStrictEqual(directs(), [12]);
+  t.assert.deepStrictEqual(zulip.sent.length, 1);
+
+  // The third is due, and Zulip neither sends it nor says that it failed.
+  // For ten minutes the app waits for it; then the meeting's people are
+  // taken to be reminded, and the app writes to nobody itself.
+  clock.at(8 * 3600 + 599.999);
+  t.assert.deepStrictEqual(await minute(), [["list"]]);
+  t.assert.deepStrictEqual(
+    [planNow(slow).scheduled, planNow(slow).reminded],
+    [waits(8, {to: 12, id: 7003}), ""],
+  );
+  clock.at(8 * 3600 + 600);
+  t.assert.deepStrictEqual(await minute(), [["list"]]);
+  t.assert.deepStrictEqual(notedSince(noted, slow), [
+    {type: "plan-reminded", id: slow},
+    {type: "plan-scheduled", id: slow, scheduled: null},
+  ]);
+  t.assert.deepStrictEqual(
+    [planNow(slow).scheduled, planNow(slow).reminded],
+    [null, new Date(clock.start + (8 * 3600 + 600) * 1000).toISOString()],
+  );
+  t.assert.deepStrictEqual(directs(), [12]);
+  zulip.sends();
+  t.assert.deepStrictEqual(
+    zulip.sent.map((one) => one.id),
+    [7001, 7003],
+  );
+
+  // The fourth has two people to remind by now: someone joined the project
+  // before its memo was due. Zulip sends Noor's and cannot send the
+  // other's. The one that failed is taken off Zulip's list, and the
+  // meeting's people are noted as reminded, since one of them was.
+  await behindThePage({
+    type: "add-member",
+    id: waitProject().id,
+    name: "Reader 1",
+  });
+  t.assert.deepStrictEqual(await minute(), [
+    ["unschedule", 7004],
+    ["schedule", 12],
+    ["schedule", 201],
+  ]);
+  t.assert.deepStrictEqual(
+    planNow(mixed).scheduled,
+    waits(9, {to: 12, id: 7005}, {to: 201, id: 7006}),
+  );
+  clock.at(9 * 3600 + 5);
+  zulip.sends([201]);
+  t.assert.deepStrictEqual(await minute(), [["list"], ["unschedule", 7006]]);
+  t.assert.deepStrictEqual(notedSince(noted, mixed), [
+    {type: "plan-reminded", id: mixed},
+    {type: "plan-scheduled", id: mixed, scheduled: null},
+  ]);
+  t.assert.deepStrictEqual(
+    [planNow(mixed).scheduled, planNow(mixed).reminded],
+    [null, new Date(clock.start + (9 * 3600 + 5) * 1000).toISOString()],
+  );
+  t.assert.deepStrictEqual(
+    zulip.sent.map((one) => [one.id, one.to]),
+    [
+      [7001, 12],
+      [7003, 12],
+      [7005, 12],
+    ],
+  );
+  t.assert.deepStrictEqual(zulip.waiting, []);
+  t.assert.deepStrictEqual(waitKept(), {});
+  // In all of it the app itself wrote once, to Noor, for the meeting whose
+  // scheduled reminder Zulip could not send.
+  t.assert.deepStrictEqual(await minute(), []);
+  t.assert.deepStrictEqual(directs(), [12]);
+  t.assert.deepStrictEqual(
+    zulipRan("zulipDirect", direct).map(([, said]) => said.to),
+    [12],
+  );
+
+  store.act({
+    type: "drop-member",
+    id: waitProject().id,
+    personId: known("Reader 1").id,
+  });
+  await waitingEnds(t, zulip, [sent, failed, slow, mixed]);
+});
+
+test("a reminder that waits in Zulip from the account of whoever the meeting was before is left to them: its new owner's app takes nothing back and schedules nothing, and two minutes after its time notes the meeting's people as reminded", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  const [ada, noor] = [known("Ada Park"), known("Noor Haddad")];
+  // Three checkpoints, whose memos are due in six hours. Each was Noor's,
+  // whose app scheduled the reminder from her account (to Ada, who was in
+  // the project with her): Zulip's list for Ada, who is signed in here, has
+  // none of them. The first is Ada's now and the second too, with its memo
+  // written since; the third is still Noor's.
+  const [given, written, hers] = ["Given", "Written", "Hers"].map((name) =>
+    waitCheckpoint(clock, 30 * 60, `${name} sync`),
+  );
+  const due = clock.moment(6 * 60);
+  const byNoor = (number) => ({
+    by: 12,
+    at: due.toISOString(),
+    ids: [{to: 11, id: number}],
+  });
+  store.act({type: "plan-scheduled", id: given, scheduled: byNoor(9001)});
+  store.act({type: "plan-scheduled", id: written, scheduled: byNoor(9002)});
+  store.act({type: "plan-scheduled", id: hers, scheduled: byNoor(9003)});
+  store.act({
+    type: "plan-memo",
+    id: written,
+    memo: {state: "On track.", changed: "", blockers: "", next: ""},
+    by: "Noor Haddad",
+  });
+  store.act({type: "plan-owner", id: hers, ownerId: noor.id});
+  t.assert.deepStrictEqual(
+    [given, written, hers].map((id) => planNow(id).ownerId),
+    [ada.id, ada.id, noor.id],
+  );
+  const state = () =>
+    [given, written, hers].map((id) => [
+      planNow(id).scheduled?.ids[0].id ?? null,
+      planNow(id).reminded,
+    ]);
+  const untouched = [
+    [9001, ""],
+    [9002, ""],
+    [9003, ""],
+  ];
+  const noted = actionsSent.length;
+  const notedOfAny = () =>
+    [given, written, hers].flatMap((id) => notedSince(noted, id));
+  await lookAgain();
+
+  // A minute passes, and more: Ada's app asks Zulip nothing. It schedules
+  // no reminder of its own beside the one that waits, and takes none back,
+  // not even the one whose memo is written: only Noor's app can.
+  await waitMinute();
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.asked, []);
+  t.assert.deepStrictEqual(state(), untouched);
+  t.assert.deepStrictEqual(notedOfAny(), []);
+  t.assert.deepStrictEqual(waitKept(), {});
+  // The page of the one that is Ada's now says what waits for it.
+  t.assert.strictEqual(await remindingSaid(given), oneWaits);
+
+  // The memo is due: Zulip sends the reminder from Noor's account, and
+  // Ada's app does not send one of its own beside it, then or in the two
+  // minutes after.
+  for (const seconds of [6 * 3600, 6 * 3600 + 60, 6 * 3600 + 120]) {
+    clock.at(seconds);
+    // eslint-disable-next-line no-await-in-loop
+    await waitMinute();
+    t.assert.deepStrictEqual(zulip.asked, [], String(seconds));
+    t.assert.deepStrictEqual(state(), untouched, String(seconds));
+    t.assert.deepStrictEqual(zulip.directs, [], String(seconds));
+  }
+
+  t.assert.deepStrictEqual(notedOfAny(), []);
+  // More than two minutes after it, the reminder is taken as sent: the
+  // people of the meeting that is Ada's and still has no memo are noted as
+  // reminded, and nothing waits for it any more. Of the one whose memo is
+  // there, only that nothing waits. The meeting that is Noor's is hers to
+  // see to.
+  clock.at(6 * 3600 + 120.001);
+  await waitMinute();
+  const then = new Date(clock.start + (6 * 3600 + 120.001) * 1000);
+  t.assert.deepStrictEqual(state(), [
+    [null, then.toISOString()],
+    [null, ""],
+    [9003, ""],
+  ]);
+  t.assert.deepStrictEqual(notedOfAny(), [
+    {type: "plan-reminded", id: given},
+    {type: "plan-scheduled", id: given, scheduled: null},
+    {type: "plan-scheduled", id: written, scheduled: null},
+  ]);
+  // Zulip was asked nothing in all of it, and the app wrote to nobody.
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.asked, []);
+  t.assert.deepStrictEqual(zulip.directs, []);
+  t.assert.deepStrictEqual(planNow(hers).scheduled, byNoor(9003));
+
+  await waitingEnds(t, zulip, [given, written, hers]);
+  t.assert.deepStrictEqual(zulip.asked, []);
+});
+
+// The page of a meeting is drawn afresh when a reminder is scheduled for it
+// and when its people are noted as reminded. So it should be when what
+// waited is taken back with nothing scheduled in its place: or the page
+// goes on saying that a message waits in Zulip which does not.
+test("the page of a meeting whose reminder was taken back from Zulip, with none scheduled in its place, says so without being opened again", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  const noor = known("Noor Haddad");
+  const id = waitCheckpoint(clock, 30 * 60);
+  const seat = (as) => ({
+    type: "member-as",
+    id: waitProject().id,
+    personId: noor.id,
+    as,
+  });
+  t.after(() => {
+    store.act(seat(""));
+  });
+  await lookAgain();
+  await waitMinute();
+  t.assert.strictEqual(await remindingSaid(id), oneWaits);
+  const said = () => squashed($(".sri-memo-note"));
+  t.assert.strictEqual(said(), `${memoAbout} ${oneWaits}`);
+
+  // On someone else's computer Noor is made an observer, which is fetched
+  // and drawn: there is nobody to write to any more. At the page's next
+  // minute the message is taken back, and nothing waits.
+  store.act(seat("observer"));
+  await fetchedUnderThePage();
+  await byItself("render");
+  t.assert.strictEqual(said(), `${memoAbout} ${oneWaits}`);
+  await waitMinute();
+  t.assert.deepStrictEqual([planNow(id).scheduled, zulip.waiting], [null, []]);
+  // The page, left as it is, says what is so now.
+  t.assert.strictEqual(said(), `${memoAbout} ${memoAhead}`);
+
+  store.act(seat(""));
+  await waitingEnds(t, zulip, [id]);
+});
+
+// What waits in Zulip is known from the meeting that notes it, and by this
+// computer from then on. A message that Zulip took and that could then not
+// be noted on its meeting (the meeting went in that moment) is known
+// nowhere: nothing would ever take it back, and Zulip would send it.
+test("a reminder that Zulip took for a meeting which was deleted in that moment is not left waiting there", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  const id = waitCheckpoint(clock, 30 * 60);
+  t.after(() => {
+    if (planNow(id) !== undefined) {
+      store.act({type: "delete-plan", id});
+    }
+  });
+  await lookAgain();
+  // While Zulip takes the message, the meeting is deleted on someone
+  // else's computer, and that reaches this one: there is no meeting to
+  // note the message on.
+  zulip.meanwhile = () => {
+    store.act({type: "delete-plan", id});
+    zulip.meanwhile = () => undefined;
+  };
+
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.asked.slice(0, 1), [["schedule", 12]]);
+  t.assert.strictEqual(planNow(id), undefined);
+  // The message is taken back: then, or at the page's next minute.
+  await lookAgain();
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.waiting, []);
+});
+
+// What waits from someone else's account is left to their app, which takes
+// it back and says so on the meeting once the meeting is not theirs. But
+// the app of someone who has left the project has the meeting no more: it
+// takes back what it scheduled (the project left that computer, as in the
+// test below) and can say so nowhere. Their note stays on the meeting, and
+// a new owner's app that goes by it leaves the reminder to a message that
+// waits no longer, sends none itself, and then notes the people as
+// reminded whom nobody wrote to.
+test("a reminder noted as waiting from the account of someone who is in the project no more is not relied on: the meeting's people are still reminded", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  const [noor, lena] = [known("Noor Haddad"), known("Lena Brandt")];
+  const inProject = {id: waitProject().id};
+  // The checkpoint was Noor's, whose app scheduled its reminder from her
+  // account: to Ada and to Lena, who is a member here. Then Noor left the
+  // project, and the meeting was made Ada's.
+  const id = waitCheckpoint(clock, 30 * 60);
+  const due = clock.moment(6 * 60);
+  t.after(() => {
+    if (planNow(id) !== undefined) {
+      store.act({type: "delete-plan", id});
+    }
+
+    store.act({
+      type: "member-as",
+      ...inProject,
+      personId: lena.id,
+      as: "observer",
+    });
+    if (waitProject().members.every((one) => one.personId !== noor.id)) {
+      store.act({type: "add-member", ...inProject, name: "Noor Haddad"});
+    }
+  });
+  store.act({type: "member-as", ...inProject, personId: lena.id, as: ""});
+  store.act({type: "drop-member", ...inProject, personId: noor.id});
+  store.act({
+    type: "plan-scheduled",
+    id,
+    scheduled: {
+      by: 12,
+      at: due.toISOString(),
+      ids: [
+        {to: 11, id: 9001},
+        {to: 13, id: 9002},
+      ],
+    },
+  });
+  t.assert.deepStrictEqual(waitPeople(), [
+    ["Ada Park", 11, ""],
+    ["Lena Brandt", 13, ""],
+  ]);
+  t.assert.strictEqual(planNow(id).ownerId, store.read().me);
+  await lookAgain();
+
+  // Ada's app runs through the day: now, when the memo is due, and in the
+  // minutes after, with Zulip sending what waits in it from her account.
+  for (const seconds of [0, 60, 6 * 3600, 6 * 3600 + 60, 6 * 3600 + 180]) {
+    clock.at(seconds);
+    zulip.sends();
+    // eslint-disable-next-line no-await-in-loop
+    await waitMinute();
+  }
+
+  zulip.sends();
+  // Lena was written to, once: by a message that waited from Ada's
+  // account, or by the app when the memo was due.
+  t.assert.deepStrictEqual(
+    [...zulip.sent, ...zulip.directs].map((one) => one.to),
+    [13],
+  );
+  t.assert.notStrictEqual(planNow(id).reminded, "");
+});
+
+test("someone Zulip takes no scheduled message for is not tried again at every round; and what waits for the meetings of a project that leaves this computer is taken back", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  t.after(() => {
+    mounted.unschedulable.clear();
+    // (The project goes with these tests, however this one ends.)
+    if (waitProject() !== undefined) {
+      store.act({type: "delete-project", id: waitProject().id});
+    }
+  });
+  const [noor, reader] = [known("Noor Haddad"), known("Reader 2")];
+  t.assert.strictEqual(reader.zulipId, 202);
+  const inProject = {id: waitProject().id};
+  store.act({type: "add-member", ...inProject, name: "Reader 2"});
+  const id = waitCheckpoint(clock, 30 * 60);
+  const plan = () => planNow(id);
+  const due = clock.moment(6 * 60);
+  const minute = async () => {
+    const asked = zulip.asked.length;
+    await waitMinute();
+    return zulip.askedSince(asked);
+  };
+
+  // Zulip takes the message for Noor and refuses the one for the other:
+  // what it took is what waits, which the page says.
+  zulip.refuses.add(202);
+  await lookAgain();
+  t.assert.deepStrictEqual(await minute(), [
+    ["schedule", 12],
+    ["schedule", 202],
+  ]);
+  const scheduled = {by: 11, at: due.toISOString(), ids: [{to: 12, id: 7001}]};
+  t.assert.deepStrictEqual(plan().scheduled, scheduled);
+  t.assert.strictEqual(await remindingSaid(id), oneWaits);
+  // At the minutes after that, the one refused is not asked for again, and
+  // Noor's message is left as it is.
+  t.assert.deepStrictEqual(await minute(), []);
+  await lookAgain();
+  t.assert.deepStrictEqual(await minute(), []);
+  t.assert.deepStrictEqual(plan().scheduled, scheduled);
+  // Nor for another meeting.
+  const next = waitCheckpoint(clock, 31 * 60, "Next sync");
+  await lookAgain();
+  t.assert.deepStrictEqual(await minute(), [["schedule", 12]]);
+  t.assert.deepStrictEqual(planNow(next).scheduled.ids, [{to: 12, id: 7002}]);
+  store.act({type: "delete-plan", id: next});
+  await lookAgain();
+  t.assert.deepStrictEqual(await minute(), [["unschedule", 7002]]);
+
+  // With Noor only looking on, the one Zulip refuses is the only person to
+  // write to: what waits for Noor is taken back, and nothing is asked for
+  // the other.
+  await behindThePage({
+    type: "member-as",
+    ...inProject,
+    personId: noor.id,
+    as: "observer",
+  });
+  t.assert.deepStrictEqual(await minute(), [["unschedule", 7001]]);
+  t.assert.deepStrictEqual([plan().scheduled, zulip.waiting], [null, []]);
+  t.assert.deepStrictEqual(await minute(), []);
+  // When the memo is due, the app writes to that person itself, as it does
+  // where nothing waits.
+  clock.at(6 * 3600);
+  t.assert.deepStrictEqual(await minute(), []);
+  t.assert.deepStrictEqual(zulip.directs, [
+    {to: 202, content: directText(plan())},
+  ]);
+  t.assert.strictEqual(plan().reminded, due.toISOString());
+
+  // The project as it was: Noor a member, and the other not in it.
+  await behindThePage(
+    {type: "member-as", ...inProject, personId: noor.id, as: ""},
+    {type: "drop-member", ...inProject, personId: reader.id},
+  );
+  await waitingEnds(t, zulip, [id]);
+
+  // Two checkpoints with a reminder waiting for each. Ada is taken out of
+  // the project, or it is deleted on the service: it leaves this computer,
+  // its meetings with it. What waits for them in Zulip, from her account,
+  // is taken back by the numbers this computer kept; then it keeps none.
+  const [first, second] = [
+    waitCheckpoint(clock, 40 * 60, "First sync"),
+    waitCheckpoint(clock, 41 * 60, "Second sync"),
+  ];
+  await lookAgain();
+  t.assert.deepStrictEqual(await minute(), [
+    ["schedule", 12],
+    ["schedule", 12],
+  ]);
+  t.assert.deepStrictEqual(
+    zulip.waiting.map((one) => [one.id, one.to, one.at * 1000]),
+    [
+      [7003, 12, clock.moment(16 * 60).getTime()],
+      [7004, 12, clock.moment(17 * 60).getTime()],
+    ],
+  );
+  t.assert.deepStrictEqual(waitKept(), {[first]: [7003], [second]: [7004]});
+  await byItself("shareStep", {step: "gone", id: inProject.id});
+  t.assert.strictEqual(waitProject(), undefined);
+  t.assert.deepStrictEqual(
+    [planNow(first), planNow(second)],
+    [undefined, undefined],
+  );
+  t.assert.deepStrictEqual(waitKept(), {[first]: [7003], [second]: [7004]});
+  t.assert.deepStrictEqual(await minute(), [
+    ["unschedule", 7003],
+    ["unschedule", 7004],
+  ]);
+  t.assert.deepStrictEqual(zulip.waiting, []);
+  t.assert.deepStrictEqual(waitKept(), {});
+  t.assert.deepStrictEqual(await minute(), []);
+  t.assert.strictEqual(zulip.directs.length, 1);
+
+  // (As the tests go on from: the page as it was, with Zulip saying of its
+  // channels what it said before these tests.)
+  zulip.closed = [88];
+  await lookAgain();
+  t.assert.deepStrictEqual([...mounted.closedChannels], [88]);
 });
 
 test("a project made of a Zulip channel says how many people it takes in, and takes in more than forty only when the person says all of them are meant", async (t) => {

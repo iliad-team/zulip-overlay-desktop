@@ -3019,7 +3019,9 @@ function memoSection(view: View, plan: SriPlan): Html {
               ? "Give the meeting a day and a time, and its people are reminded a day before it if there is no memo."
               : owner
                 ? remindable(view, plan)
-                  ? `If there is none by then, the app of ${owner.name}, whose meeting this is, sends each other person of the project a direct message in Zulip, as soon as it is running.`
+                  ? plan.scheduled === null
+                    ? `If there is none by then, each other person of the project gets a direct message in Zulip from ${owner.name}, whose meeting this is. It is put in Zulip ahead of time once ${owner.name}'s app has run, and Zulip then sends it whether or not any app is open.`
+                    : `If there is none by then, Zulip sends each other person of the project a direct message from ${owner.name}, whose meeting this is: ${plural(plan.scheduled.ids.length, "message waits", "messages wait")} there, and ${plan.scheduled.ids.length === 1 ? "is" : "are"} taken back once the memo is written and ${owner.name}'s app has run.`
                   : "Nobody is reminded of it: reminders go only to the people of a project whose Zulip channel is private."
                 : "This meeting has nobody whose it is, so nobody is reminded: choose someone under Add members."
             : `The project's people were reminded ${ago(plan.reminded)}.`

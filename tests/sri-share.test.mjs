@@ -2329,6 +2329,237 @@ test("a service put back to how it was before a meeting's people were reminded d
   t.assert.strictEqual(kept().body.reminded, reminded);
 });
 
+// A project of Ada's with a sprint laid out in it, shared with Noor, on both
+// their computers; its checkpoint, which is Ada's and a week and more off.
+async function sharedCheckpoint(t) {
+  const service = new FakeShareService();
+  const ada = await computer(t, 11);
+  const noor = await computer(t, 12);
+  const [project] = ada.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  }).projects;
+  const {id} = project;
+  const [, second] = ada.store.act({
+    type: "plan-sprint",
+    projectId: id,
+    title: "Sprint sync",
+    zone: "Europe/Amsterdam",
+    meetings: [
+      {time: "15:30", minutes: 45, date: "2027-01-05", planType: "kickoff"},
+      {time: "15:30", minutes: 45, date: "2027-01-12", planType: "checkpoint"},
+      {time: "15:30", minutes: 45, date: "2027-01-19", planType: "roundoff"},
+    ],
+  }).plans;
+  const checkpoint = second.id;
+  service.request(11, "POST", "/projects", {id});
+  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
+  ada.share.begin(id);
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  noor.share.begin(id);
+  t.assert.strictEqual(sync(service, noor, id), 0);
+  const planOf = ({store}) =>
+    store.read().plans.find((one) => one.id === checkpoint);
+  const docOf = ({store}) =>
+    sharedDocs(store.read(), id).get(`plan/${checkpoint}`);
+  // What the service has of the checkpoint.
+  const kept = () => service.projects.get(id).docs.get(`plan/${checkpoint}`);
+  const everyone = () => {
+    t.assert.strictEqual(sync(service, ada, id), 0);
+    t.assert.strictEqual(sync(service, noor, id), 0);
+    t.assert.strictEqual(sync(service, ada, id), 0);
+  };
+
+  // The reminder of its memo as Ada's app has it wait in Zulip: one direct
+  // message from her account to Noor, for a day before the meeting.
+  const scheduled = {
+    by: 11,
+    at: "2027-01-11T14:30:00.000Z",
+    ids: [{to: 12, id: 7001}],
+  };
+  return {
+    service,
+    ada,
+    noor,
+    id,
+    checkpoint,
+    planOf,
+    docOf,
+    kept,
+    everyone,
+    scheduled,
+  };
+}
+
+test("which reminders of a meeting's memo wait in Zulip reaches the others with the meeting, and so does that none waits any more; an observer's computer takes it, and says it of a meeting that is theirs", async (t) => {
+  const {
+    service,
+    ada,
+    noor,
+    id,
+    checkpoint,
+    planOf,
+    docOf,
+    kept,
+    everyone,
+    scheduled,
+  } = await sharedCheckpoint(t);
+  // A meeting is shared saying that none waits.
+  t.assert.deepStrictEqual(
+    [planOf(ada).scheduled, planOf(noor).scheduled, kept().body.scheduled],
+    [null, null, null],
+  );
+
+  // Ada's app notes what it scheduled. It is shared as it is kept: Zulip's
+  // numbers are the same on every computer.
+  ada.store.act({type: "plan-scheduled", id: checkpoint, scheduled});
+  t.assert.deepStrictEqual(docOf(ada).scheduled, scheduled);
+  everyone();
+  t.assert.deepStrictEqual(kept().body.scheduled, scheduled);
+  t.assert.deepStrictEqual(planOf(noor).scheduled, scheduled);
+  t.assert.deepStrictEqual(docOf(noor), docOf(ada));
+  // Nobody is thereby reminded, on either computer.
+  t.assert.deepStrictEqual(
+    [planOf(ada).reminded, planOf(noor).reminded],
+    ["", ""],
+  );
+  // What Noor changes of the meeting leaves it waiting.
+  noor.store.act({
+    type: "plan-memo",
+    id: checkpoint,
+    memo: {state: "On track.", changed: "", blockers: "", next: ""},
+    by: "Noor Haddad",
+  });
+  everyone();
+  t.assert.strictEqual(planOf(ada).memo.state, "On track.");
+  t.assert.deepStrictEqual(planOf(ada).scheduled, scheduled);
+  t.assert.deepStrictEqual(kept().body.scheduled, scheduled);
+
+  // Ada's app has taken it back, and says that none waits: nor on Noor's.
+  ada.store.act({type: "plan-scheduled", id: checkpoint, scheduled: null});
+  everyone();
+  t.assert.strictEqual(kept().body.scheduled, null);
+  t.assert.strictEqual(planOf(noor).scheduled, null);
+  t.assert.strictEqual(planOf(noor).memo.state, "On track.");
+
+  // The meeting is given to Noor, who only looks on in the project: what
+  // Ada's app scheduled before that reaches her computer as it does any
+  // other, ...
+  ada.store.act({type: "plan-scheduled", id: checkpoint, scheduled});
+  ada.store.act({
+    type: "plan-owner",
+    id: checkpoint,
+    ownerId: named(ada.store, "Noor Haddad").id,
+  });
+  ada.store.act({
+    type: "member-as",
+    id,
+    personId: named(ada.store, "Noor Haddad").id,
+    as: "observer",
+  });
+  everyone();
+  t.assert.strictEqual(planOf(noor).ownerId, noor.store.read().me);
+  t.assert.deepStrictEqual(planOf(noor).scheduled, scheduled);
+  t.assert.throws(
+    () => noor.store.act({type: "plan-held", id: checkpoint, held: true}),
+    /^Error: You are an observer of Probe study: /v,
+  );
+  // ... and what her own app then schedules from her account, and takes
+  // back, is noted there and reaches Ada's: it is the app's change to her
+  // meeting, not hers to the project.
+  const hers = {
+    by: 12,
+    at: "2027-01-11T14:30:00.000Z",
+    ids: [{to: 11, id: 7002}],
+  };
+  noor.store.act({type: "plan-scheduled", id: checkpoint, scheduled: hers});
+  t.assert.deepStrictEqual(planOf(noor).scheduled, hers);
+  everyone();
+  t.assert.deepStrictEqual(planOf(ada).scheduled, hers);
+  t.assert.deepStrictEqual(kept().body.scheduled, hers);
+  noor.store.act({type: "plan-scheduled", id: checkpoint, scheduled: null});
+  everyone();
+  t.assert.strictEqual(planOf(ada).scheduled, null);
+  t.assert.strictEqual(kept().body.scheduled, null);
+  t.assert.strictEqual(
+    service.projects.get(id).docs.has(`plan/${checkpoint}`),
+    true,
+  );
+});
+
+test("a meeting's document written by an app from before, which says nothing of a reminder waiting in Zulip, is read as a meeting with none waiting", async (t) => {
+  const {service, ada, noor, id, checkpoint, planOf, kept} =
+    await sharedCheckpoint(t);
+  // The meeting as an earlier app writes it: with no `scheduled` at all,
+  // and a word of its name changed.
+  const {scheduled: _, ...older} = kept().body;
+  t.assert.strictEqual("scheduled" in older, false);
+  t.assert.strictEqual(
+    service.request(12, "POST", `/projects/${id}/docs`, {
+      changes: [
+        {
+          kind: "plan",
+          id: checkpoint,
+          body: {...older, title: "Sprint sync, renamed"},
+          base: kept().version,
+        },
+      ],
+    }).body.results[0].accepted,
+    true,
+  );
+  t.assert.strictEqual("scheduled" in kept().body, false);
+  // It is taken on both computers, the change with it, and none waits.
+  for (const one of [ada, noor]) {
+    sync(service, one, id);
+    t.assert.strictEqual(planOf(one).title, "Sprint sync, renamed");
+    t.assert.strictEqual(planOf(one).scheduled, null);
+  }
+
+  // So it is on a computer the project is new to.
+  const sam = await computer(t, 13);
+  service.request(11, "PUT", `/projects/${id}/members/13`, {role: "member"});
+  sam.share.begin(id);
+  sync(service, sam, id);
+  t.assert.strictEqual(planOf(sam).title, "Sprint sync, renamed");
+  t.assert.strictEqual(planOf(sam).scheduled, null);
+});
+
+// As with `reminded` above. Ada's app scheduled the reminder and was then
+// closed, which is what scheduling is for. If the note of it is lost from
+// her library, her app, opened after the memo was due, finds an open
+// checkpoint with nothing waiting and nobody reminded, and writes to
+// everyone from there: a second reminder, after the one Zulip sent.
+test("a meeting's document written by an app from before, which says nothing of a reminder waiting in Zulip, does not make the app that scheduled one forget it", async (t) => {
+  const {service, ada, id, checkpoint, planOf, kept, scheduled} =
+    await sharedCheckpoint(t);
+  ada.store.act({type: "plan-scheduled", id: checkpoint, scheduled});
+  t.assert.strictEqual(sync(service, ada, id), 0);
+  t.assert.deepStrictEqual(kept().body.scheduled, scheduled);
+
+  // Noor's app is an earlier one: it writes the meeting as it knows it,
+  // without `scheduled`, with a word of its name changed.
+  const {scheduled: _, ...older} = kept().body;
+  t.assert.strictEqual(
+    service.request(12, "POST", `/projects/${id}/docs`, {
+      changes: [
+        {
+          kind: "plan",
+          id: checkpoint,
+          body: {...older, title: "Sprint sync, renamed"},
+          base: kept().version,
+        },
+      ],
+    }).body.results[0].accepted,
+    true,
+  );
+  sync(service, ada, id);
+  // The change arrives, and what waits in Zulip from Ada's account is
+  // still known on her computer.
+  t.assert.strictEqual(planOf(ada).title, "Sprint sync, renamed");
+  t.assert.deepStrictEqual(planOf(ada).scheduled, scheduled);
+});
+
 test("what a meeting is to bring and where it is held reach the others, as does a meeting that repeats as the same meeting again", async (t) => {
   const service = new FakeShareService();
   const ada = await computer(t, 11);

@@ -101,6 +101,85 @@ export async function zulipDirect(message: {
     : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
 }
 
+// Schedules a direct message to one person, from whoever is signed in, for
+// Zulip to send at `at` (seconds since 1970, in the future): it is sent
+// then whether or not an app is open. Says Zulip's number for it.
+export async function zulipSchedule(message: {
+  to: number;
+  content: string;
+  at: number;
+}): Promise<unknown> {
+  const token = document.querySelector<HTMLInputElement>(
+    'input[name="csrfmiddlewaretoken"]',
+  )?.value;
+  if (token === undefined) {
+    return {ok: false, error: "Nobody is signed in to Zulip there."};
+  }
+
+  const response = await fetch("/json/scheduled_messages", {
+    method: "POST",
+    headers: {"X-CSRFToken": token},
+    body: new URLSearchParams({
+      type: "direct",
+      to: JSON.stringify([message.to]),
+      content: message.content,
+      scheduled_delivery_timestamp: String(Math.round(message.at)),
+    }),
+  });
+  const said: {scheduled_message_id?: number; msg?: string} = await response
+    .json()
+    .catch(() => ({}));
+  return response.ok && typeof said.scheduled_message_id === "number"
+    ? {ok: true, id: said.scheduled_message_id}
+    : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
+}
+
+// The messages of whoever is signed in that wait in Zulip to be sent: for
+// each its number and whether Zulip could not send it. Null if Zulip
+// could not be asked.
+export async function zulipScheduled(): Promise<unknown> {
+  const response = await fetch("/json/scheduled_messages");
+  if (!response.ok) {
+    return null;
+  }
+
+  const said: {
+    scheduled_messages?: Array<{
+      scheduled_message_id?: number;
+      failed?: boolean;
+    }>;
+  } = await response.json().catch(() => ({}));
+  // An answer that does not list them says nothing: not that none waits.
+  if (!Array.isArray(said.scheduled_messages)) {
+    return null;
+  }
+
+  return {
+    waiting: said.scheduled_messages.flatMap((one) =>
+      typeof one.scheduled_message_id === "number"
+        ? [{id: one.scheduled_message_id, failed: one.failed === true}]
+        : [],
+    ),
+  };
+}
+
+// Takes back a message that waits in Zulip to be sent. One that is there
+// no more (sent, or taken back already) is as good as taken back.
+export async function zulipUnschedule(id: number): Promise<unknown> {
+  const token = document.querySelector<HTMLInputElement>(
+    'input[name="csrfmiddlewaretoken"]',
+  )?.value;
+  if (token === undefined) {
+    return {ok: false};
+  }
+
+  const response = await fetch(`/json/scheduled_messages/${id}`, {
+    method: "DELETE",
+    headers: {"X-CSRFToken": token},
+  });
+  return {ok: response.ok || response.status === 404};
+}
+
 // Who is signed in to Zulip in this page, by Zulip number; that nobody is;
 // or null if Zulip could not be asked just now.
 export async function zulipMe(): Promise<unknown> {

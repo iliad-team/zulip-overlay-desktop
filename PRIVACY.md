@@ -123,12 +123,18 @@ the people in them. These things reach beyond your computer:
   agent is told to leave out personal details and what does not bear on the project, and to
   quote nothing. What was said in a meeting is other people's words too: they should know
   that it is transcribed and read this way.
-- **What your app sends for a meeting that is yours.** While the app is running, whichever
-  of its two sides is shown, with the organization's tab signed in, and never while the app
-  is closed: a direct message in Zulip, from your account, to each other person of the
-  project, but for its observers, when its checkpoint has no weekly memo a day before it;
-  and a line in the meeting's thread when proposals for what follows from it are there to be
-  decided. The reminder is sent only in a project whose Zulip channel is private: in a
+- **What your app sends for a meeting that is yours.** A direct message in Zulip, from your
+  account, to each other person of the project, but for its observers, when its checkpoint
+  has no weekly memo a day before it. Your app puts these messages in Zulip ahead of time,
+  as scheduled messages of yours (you see them under your scheduled messages in Zulip), the
+  next time it runs after the meeting has its day and time, whichever of its two sides is
+  shown, with the organization's tab signed in; Zulip then sends them when the memo is due,
+  also while your app is closed. Your app takes them back when it next runs after the memo
+  was written or the meeting was held, moved, deleted or given to someone else; if it does
+  not run between then and the moment the memo is due, they are sent all the same. Zulip's
+  numbers for them are kept on the meeting (with its project, on Iliad's server) and beside
+  the app's settings on your computer. And, only while the app is running: a line in the
+  meeting's thread when proposals for what follows from it are there to be decided. The reminder is sent only in a project whose Zulip channel is private: in a
   project with no channel, or with a channel that is not private, nobody is reminded. Both
   say that the app sent them. You do not press anything for these.
 - **Meetings with a transcript.** Once you connect your Google account and Codex, the app

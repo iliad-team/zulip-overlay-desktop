@@ -2234,6 +2234,8 @@ test("saying yes to a card does what it says: an agreement, a to-do, an answer, 
     decisions: [],
     memo: null,
     reminded: "",
+    // Nor does a reminder of its memo wait in Zulip.
+    scheduled: null,
     charter: null,
     follow: null,
     thread: "",
@@ -5510,6 +5512,111 @@ test("a checkpoint's memo is written, changed and taken away, and says who wrote
   t.assert.deepStrictEqual(new SriStore(library).read(), store.read());
 });
 
+test("the reminder of a memo that waits in Zulip is noted on its meeting: who scheduled it, for when, and Zulip's number of each message; and that none waits any more", async (t) => {
+  const {store, library} = await fixture(t);
+  const {ids} = signedInSprint(store);
+  const [, id] = ids;
+  const plan = (which = id) =>
+    store.read().plans.find((one) => one.id === which);
+  // No meeting starts out with one.
+  t.assert.deepStrictEqual(
+    ids.map((one) => plan(one).scheduled),
+    [null, null, null, null],
+  );
+
+  // Noted, it is kept as it was said: the Zulip number of whoever's
+  // account the messages wait in, the moment they are for, and for each
+  // person written to the number Zulip gave their message.
+  const scheduled = {
+    by: 11,
+    at: memoDue(plan()).toISOString(),
+    ids: [
+      {to: 12, id: 7001},
+      {to: 13, id: 7002},
+    ],
+  };
+  t.assert.strictEqual(scheduled.at, "2027-01-11T14:30:00.000Z");
+  const before = plan();
+  store.act({type: "plan-scheduled", id, scheduled});
+  t.assert.deepStrictEqual(plan().scheduled, scheduled);
+  // Nothing else of the meeting changes with it: its people are not
+  // thereby reminded. Nor does any other meeting.
+  t.assert.deepStrictEqual({...plan(), scheduled: null}, before);
+  t.assert.strictEqual(plan().reminded, "");
+  t.assert.deepStrictEqual(
+    ids.map((one) => plan(one).scheduled === null),
+    [true, false, true, true],
+  );
+  // It is kept with the library.
+  t.assert.deepStrictEqual(new SriStore(library).read(), store.read());
+  t.assert.deepStrictEqual(
+    new SriStore(library).read().plans.find((one) => one.id === id).scheduled,
+    scheduled,
+  );
+
+  // Said again, the later one stands: other people, at another moment.
+  const moved = {
+    by: 11,
+    at: "2027-01-12T09:00:00.000Z",
+    ids: [{to: 12, id: 8}],
+  };
+  store.act({type: "plan-scheduled", id, scheduled: moved});
+  t.assert.deepStrictEqual(plan().scheduled, moved);
+  // That its people were reminded leaves it as it is, and so does a memo:
+  // the app takes it back in Zulip first, and then says that none waits.
+  store.act({type: "plan-reminded", id});
+  store.act({
+    type: "plan-memo",
+    id,
+    memo: {state: "On track.", changed: "", blockers: "", next: ""},
+    by: "Ada Park",
+  });
+  t.assert.deepStrictEqual(plan().scheduled, moved);
+  // With null none waits any more; what else the meeting says stays.
+  const waiting = plan();
+  store.act({type: "plan-scheduled", id, scheduled: null});
+  t.assert.strictEqual(plan().scheduled, null);
+  t.assert.deepStrictEqual(plan(), {...waiting, scheduled: null});
+  t.assert.notStrictEqual(plan().reminded, "");
+  store.act({type: "plan-scheduled", id, scheduled: null});
+  t.assert.strictEqual(plan().scheduled, null);
+  // Of a meeting there is not, and what is no such note, nothing is kept.
+  const kept = JSON.stringify(store.read());
+  t.assert.throws(
+    () =>
+      store.act({
+        type: "plan-scheduled",
+        id: crypto.randomUUID(),
+        scheduled,
+      }),
+    /Meeting not found\./v,
+  );
+  for (const wrong of [
+    undefined,
+    {},
+    {...scheduled, by: 0},
+    {...scheduled, by: "11"},
+    {...scheduled, at: undefined},
+    {...scheduled, at: "x".repeat(41)},
+    {...scheduled, ids: undefined},
+    {...scheduled, ids: [{to: 12}]},
+    {...scheduled, ids: [{to: 12, id: 0}]},
+    {...scheduled, ids: [{to: 1.5, id: 7}]},
+    {
+      ...scheduled,
+      ids: Array.from({length: 301}, (_, at) => ({to: 12, id: at + 1})),
+    },
+  ]) {
+    t.assert.throws(
+      () => store.act({type: "plan-scheduled", id, scheduled: wrong}),
+      {name: "ZodError"},
+      JSON.stringify(wrong),
+    );
+  }
+
+  t.assert.strictEqual(JSON.stringify(store.read()), kept);
+});
+
 test("a sprint's charter is kept on its kick-off: started from what was noted there, changed, approved, and to be approved again once it is changed", async (t) => {
   const {store, library} = await fixture(t);
   const {project, ids} = signedInSprint(store);
@@ -6401,6 +6508,7 @@ test("an event that is in Google Calendar already becomes a meeting, and one tha
     decisions: [],
     memo: null,
     reminded: "",
+    scheduled: null,
     charter: null,
     follow: null,
     thread: "",
@@ -7808,6 +7916,7 @@ test("a meeting written before meetings had an owner, a record, a memo and a cha
     "decisions",
     "memo",
     "reminded",
+    "scheduled",
     "charter",
   ]) {
     t.assert.ok(later in plan, later);
@@ -7836,9 +7945,10 @@ test("a meeting written before meetings had an owner, a record, a memo and a cha
       read.decisions,
       read.memo,
       read.reminded,
+      read.scheduled,
       read.charter,
     ],
-    [null, "", [], null, "", null],
+    [null, "", [], null, "", null, null],
   );
   t.assert.deepStrictEqual(read.follow, {
     ...plan.follow,
@@ -9360,6 +9470,25 @@ test("that a memo's reminder was sent is not an observer's change: it is noted o
   t.assert.strictEqual(store.read().plans[0].reminded, "");
   store.act({type: "plan-reminded", id: plan.id});
   t.assert.notStrictEqual(store.read().plans[0].reminded, "");
+});
+
+// Before the memo is due, that app puts the reminder in Zulip to wait there
+// and notes on the meeting which messages those are, and takes them back
+// and notes that too. Refused, it would know of none and schedule another
+// for everyone at each round, and could take none of them back.
+test("which reminders of a memo wait in Zulip is not an observer's change: it is noted on a meeting that is theirs, and noted as gone", async (t) => {
+  const {store, plan, ada} = await observing(t);
+  t.assert.strictEqual(store.read().plans[0].ownerId, ada.id);
+  t.assert.strictEqual(store.read().plans[0].scheduled, null);
+  const scheduled = {
+    by: 11,
+    at: "2027-01-11T14:30:00.000Z",
+    ids: [{to: 12, id: 7001}],
+  };
+  store.act({type: "plan-scheduled", id: plan.id, scheduled});
+  t.assert.deepStrictEqual(store.read().plans[0].scheduled, scheduled);
+  store.act({type: "plan-scheduled", id: plan.id, scheduled: null});
+  t.assert.strictEqual(store.read().plans[0].scheduled, null);
 });
 
 // The same of a draft of what follows from a meeting: the app of whoever the
