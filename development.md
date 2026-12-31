@@ -180,6 +180,11 @@ is found at `releases/latest`, which is never a pre-release, and no test
 build looks there. There is one such place for every branch, so whoever
 publishes last is what every following test build becomes: say so where the
 people using them will read it before publishing from another branch.
+Publishes happen one at a time, and one whose version is lower than the
+newest test build's is refused, since installed copies take only a higher
+version: after a release has changed the version in `package.json`, merge
+`overlay` into a branch before its next test build, and start a new run
+rather than an old one again (a run started again keeps its number).
 
 A release cannot be one: the file is ignored by git, the step that writes it
 does not run for a tag, the script refuses a tag, and a tag's build fails if
