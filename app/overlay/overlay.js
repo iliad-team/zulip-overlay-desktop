@@ -165,7 +165,7 @@
     museChannels: new Map(), // Channel id -> its name, for the panel's heading
     museStock: false, // Whether Zulip's row of compose buttons was found
   };
-  const VERSION = "0.3.6-alpha";
+  const VERSION = "0.4.0-alpha";
   // A sign-in that failed for a passing reason is tried again this many
   // times, this far apart.
   const SIGN_IN_RETRIES = 5;

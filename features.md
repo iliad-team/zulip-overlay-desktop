@@ -398,7 +398,7 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   app, run by hand; the dialog in `tests/sri-ui.test.mjs`, run by the
   pull-request checks. Tried by hand in the app against the real
   organization.
-- **Since:** Not released.
+- **Since:** 0.4.0.
 
 ## The desktop app around it
 
@@ -1045,7 +1045,7 @@ meets. None of them has a switch.
 - **Checked by:** `tests/sri-store.test.mjs` and `tests/sri-ui.test.mjs`,
   run by the pull-request checks, with a stand-in Zulip. Tried once by
   hand against the real organization.
-- **Since:** Not released.
+- **Since:** 0.4.0.
 
 ### S10 · Planned meetings
 
@@ -1284,7 +1284,7 @@ meets. None of them has a switch.
   moved and shortened, one brought up to date alone, and the whole
   cancelled. The sprint planner's add and remove and the delete dialog
   were looked at in the running app without a service.
-- **Since:** Not released.
+- **Since:** 0.4.0.
 
 ### S11 · Shared projects
 
@@ -1436,7 +1436,7 @@ meets. None of them has a switch.
   before artifacts were shared; what was tried of those since is said
   under S4. That an app from before this takes the artifacts' documents
   away follows from its code and was not tried.
-- **Since:** Not released. Needs a version of the overlay service that
+- **Since:** 0.4.0. Needs a version of the overlay service that
   keeps projects.
 
 ### S15 · A project and its Zulip channel have the same people
@@ -1488,7 +1488,7 @@ meets. None of them has a switch.
   with a stand-in Zulip and a stand-in service. Not tried against the real
   Zulip: the accounts this was built with may not change who is in a
   channel.
-- **Since:** Not released.
+- **Since:** 0.4.0.
 
 ### S17 · A sprint's meetings: owner, weekly memo, charter and record
 
@@ -1595,7 +1595,7 @@ meets. None of them has a switch.
   message six days ahead that was taken back at once. The reminder was not
   sent to anyone for real. That observers are left out of it is not
   checked yet.
-- **Since:** Not released.
+- **Since:** 0.4.0.
 
 ### S16 · The follow-up of a meeting, drafted by Muse
 
@@ -1676,7 +1676,7 @@ meets. None of them has a switch.
   does, the button says so and nothing else happens. A summary going
   into the project's meetings thread is checked with a stand-in Zulip and
   was not tried against Zulip itself.
-- **Since:** Not released.
+- **Since:** 0.4.0.
 
 ### S12 · The library of whoever is signed in to Zulip
 
@@ -1723,7 +1723,7 @@ meets. None of them has a switch.
   run by the pull-request checks, with a stand-in Zulip. Tried by hand
   that a library from before goes to the signed-in account; signing out
   and in as another was not tried by hand.
-- **Since:** Not released.
+- **Since:** 0.4.0.
 
 ### S13 · An agent in a person's Central Command (`sri-cli`)
 
@@ -1906,7 +1906,7 @@ restore`) and the library as it was when it last asked what changed.
   window doing what an agent left owed), run by the pull-request checks. Tried by
   hand against the service's test copy with a real sign-in: a project
   made, changed and read with no app open.
-- **Since:** Not released. Needs a version of the overlay service that
+- **Since:** 0.4.0. Needs a version of the overlay service that
   lets agents sign in; the bot's posts and an agent's votes need the
   version after that (the service's `/health` says `"posts": true`).
 
@@ -1998,7 +1998,7 @@ restore`) and the library as it was when it last asked what changed.
   page, the switches, requests carried out and refused, taking it all off
   again) and `tests/sri-cli.test.mjs` (the tool against the same code),
   run by the pull-request checks.
-- **Since:** Not released. Needs a version of the overlay service that
+- **Since:** 0.4.0. Needs a version of the overlay service that
   lets agents sign in.
 
 ## The browser extension
