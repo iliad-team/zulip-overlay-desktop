@@ -485,13 +485,13 @@ function stepRow(
             }</span
           >`
         : html`<select
-              class="sri-select sri-step-owner"
+              class="sri-select sri-step-owner ${step.ownerId === null ? "sri-step-unclaimed" : ""}"
               data-change="step-owner"
               data-id="${step.id}"
               aria-label="Whose this is to do"
-              title="Whose this is to do"
+              title="${step.ownerId === null ? "Nobody has claimed this yet: choose whose it is" : "Whose this is to do"}"
             >
-              <option value="">Nobody's yet</option>
+              <option value="">Unclaimed</option>
               ${join(
                 owners.map(
                   (one) =>
@@ -2007,14 +2007,41 @@ function projectPanel(view: View): Html {
         >
           Edit
         </button>
-        <button
-          class="sri-button sri-danger"
-          data-act="delete-project"
-          data-id="${project.id}"
-          data-confirm="Really delete?"
-        >
-          Delete
-        </button>
+        ${
+          // On the service a project is deleted, for everyone, by its
+          // manager alone, who is asked first; anyone else leaves it.
+          project.shared
+            ? project.members.some(
+                (member) =>
+                  member.personId === view.library.me &&
+                  member.role === "owner",
+              )
+              ? html`<button
+                  class="sri-button sri-danger"
+                  data-act="delete-project"
+                  data-id="${project.id}"
+                  title="Deletes the project for everyone in it"
+                >
+                  Delete…
+                </button>`
+              : html`<button
+                  class="sri-button sri-danger"
+                  data-act="delete-project"
+                  data-id="${project.id}"
+                  data-confirm="Really leave?"
+                  title="Takes you out of the project; it stays for the others. Only its manager can delete it."
+                >
+                  Leave
+                </button>`
+            : html`<button
+                class="sri-button sri-danger"
+                data-act="delete-project"
+                data-id="${project.id}"
+                data-confirm="Really delete?"
+              >
+                Delete
+              </button>`
+        }
       </div>
     </div>
     <div class="sri-columns">

@@ -837,7 +837,52 @@ export class SriWorkspace {
       this.projectDialog(this.library.projects.find((item) => item.id === id));
     },
     "delete-project": (id) => {
-      void this.deleteProject(id);
+      const project = this.library.projects.find((one) => one.id === id);
+      const manager = project?.members.some(
+        (member) =>
+          member.personId === this.library.me && member.role === "owner",
+      );
+      // Refused before anything is asked, of the person or of the
+      // service (as `deleteProject` refuses it too).
+      if (
+        !project?.shared ||
+        manager !== true ||
+        this.library.plans.some(
+          (plan) => plan.projectId === id && plan.event !== null,
+        )
+      ) {
+        void this.deleteProject(id);
+        return;
+      }
+
+      // Its manager deletes it for everyone, which is asked first.
+      const others = project.members.length - 1;
+      let sure = false;
+      const dialog = this.showDialog({
+        title: "Delete project",
+        submit: "Delete for everyone",
+        body: html`<p class="sri-dialog-note">
+          ${project.title} is deleted for everyone:
+          ${
+            others === 0
+              ? "nobody else is in it."
+              : `${plural(others, "other person", "other people")} ${others === 1 ? "is" : "are"} taken out of it, and it goes from their ${workspaceName} too.`
+          }
+          Its meetings, topics, to-dos and notes go, and the files of its
+          artifacts go from Iliad's server (each person keeps the artifacts they
+          added themselves, unshared). Its Zulip channel and what was posted
+          there stay as they are. This cannot be undone.
+        </p>`,
+        values: {},
+        onSubmit: async () => {
+          sure = true;
+        },
+      });
+      dialog.addEventListener("close", () => {
+        if (sure) {
+          void this.deleteProject(id);
+        }
+      });
     },
     // A copy of another library on this computer becomes this account's.
     "adopt-library": (id) => {
@@ -2343,28 +2388,88 @@ export class SriWorkspace {
     }
 
     if (project?.shared && this.library.me !== null) {
-      // Out of it on the service first. The bringing up to date that
-      // follows leaves it to this deleting, which takes it from this
-      // computer in its own way (its topics stay, in no project).
+      // A project that is on the service is deleted there, for everyone,
+      // by its manager alone: everyone else is taken out of it, then the
+      // manager, and the service keeps nothing of a project nobody is in.
+      // Anyone else leaves it: it goes from their computer and stays for
+      // the others. Either way it leaves this computer as a project does
+      // that the service no longer has for the person (a copy of what it
+      // held is kept beside the library).
+      const zulip = (personId: string): number | null =>
+        this.library.people.find((one) => one.id === personId)?.zulipId ?? null;
+      const mine = zulip(this.library.me);
+      const manager = project.members.some(
+        (member) =>
+          member.personId === this.library.me && member.role === "owner",
+      );
+      if (mine === null) {
+        this.notify(
+          "Open the organization in the Zulip tab once, so that the app knows which account is yours.",
+          true,
+        );
+        return;
+      }
+
       this.leaving.add(id);
       try {
-        if (!(await this.shareMember(id, this.library.me, null))) {
-          return;
+        const out = [
+          ...(manager
+            ? project.members.flatMap((member) => {
+                const one = zulip(member.personId);
+                return one === null || one === mine ? [] : [one];
+              })
+            : []),
+          mine,
+        ];
+        const taken: number[] = [];
+        for (const one of out) {
+          // eslint-disable-next-line no-await-in-loop
+          const done = await this.service(
+            "PUT",
+            `/projects/${id}/members/${one}`,
+            {role: null},
+          );
+          if (done.status !== 200) {
+            // Refused half-way: whoever was taken out already is put back,
+            // so that the project is as it was, and its channel's people
+            // are not taken out of the channel for it afterwards.
+            for (const back of taken) {
+              // eslint-disable-next-line no-await-in-loop
+              await this.service("PUT", `/projects/${id}/members/${back}`, {
+                role: "member",
+              });
+            }
+
+            this.notify(
+              `${manager ? "Not deleted" : "Not left"}: ${this.refusal(done)}.`,
+              true,
+            );
+            // eslint-disable-next-line no-await-in-loop
+            await this.syncShared();
+            return;
+          }
+
+          taken.push(one);
         }
 
-        await this.shareStep({step: "end", id});
+        await this.shareStep({step: "gone", id});
       } finally {
         this.leaving.delete(id);
       }
+
+      this.page = "projects";
+      this.projectId = undefined;
+      this.changed();
+      this.notify(
+        manager
+          ? `${project.title} is deleted, for everyone who was in it.`
+          : `You left ${project.title}. It stays for the others in it.`,
+      );
+      return;
     }
 
     this.page = "projects";
-    if (this.library.projects.some((one) => one.id === id)) {
-      await this.send({type: "delete-project", id}, "Project deleted.");
-    } else {
-      this.changed();
-      this.notify("Project deleted.");
-    }
+    await this.send({type: "delete-project", id}, "Project deleted.");
   }
 
   // `form` is the one-line form the change was typed into: once the change
@@ -7292,7 +7397,14 @@ export class SriWorkspace {
     const own = project?.members.find(
       (one) => byPerson.get(one.personId)?.zulipId === mine,
     );
-    if (!project?.shared || !channel || own?.role !== "owner") {
+    // (Nor for a project that is being deleted just now: its people are
+    // being taken out of it, and are not to be taken out of its channel.)
+    if (
+      !project?.shared ||
+      !channel ||
+      own?.role !== "owner" ||
+      this.leaving.has(id)
+    ) {
       return;
     }
 

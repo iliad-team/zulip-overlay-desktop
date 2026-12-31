@@ -1340,7 +1340,7 @@ test("a project keeps to-dos and saves notes as they are typed", async (t) => {
         option.textContent.trim(),
       ),
     ),
-    [["Nobody's yet"], ["Nobody's yet"]],
+    [["Unclaimed"], ["Unclaimed"]],
   );
   t.assert.strictEqual($(".sri-step .sri-step-plan"), null);
 
@@ -4542,7 +4542,7 @@ test("a project has people, who are the organization's Zulip accounts", async (t
       option.selected,
     ]),
     [
-      ["Nobody's yet", true],
+      ["Unclaimed", true],
       ["Ada Park", false],
       ["Noor Haddad", false],
     ],
@@ -5533,7 +5533,7 @@ test("a meeting has what is to be done after it and what is to be read before it
   const owners = () => $$(".sri-plan-todos .sri-step .sri-step-owner");
   t.assert.deepStrictEqual(
     [...owners()[0].options].map((option) => option.textContent.trim()),
-    ["Nobody's yet", "Ada Park", "Noor Haddad"],
+    ["Unclaimed", "Ada Park", "Noor Haddad"],
   );
   t.assert.strictEqual(owners()[0].dataset.change, "step-owner");
   const give = async (index, person) => {
@@ -5551,7 +5551,7 @@ test("a meeting has what is to be done after it and what is to be read before it
   );
   t.assert.deepStrictEqual(
     owners().map((box) => box.selectedOptions[0].textContent.trim()),
-    ["Noor Haddad", "Ada Park", "Nobody's yet"],
+    ["Noor Haddad", "Ada Park", "Unclaimed"],
   );
   // One is ticked off where it stands, and one too many taken away.
   fill(".sri-plan-todos .sri-step-input", "One too many");
@@ -7663,10 +7663,18 @@ test("a project's page says where the project is kept, whichever way that is", (
 const overlay = new FakeShareService();
 const asAda = (request) =>
   overlay.request(11, request.method, request.path, request.body ?? undefined);
-// What the page said when a project that is on the server was deleted
-// here, in the test below; held against what it should say in the test
-// after it.
-const sharedDeleted = {said: undefined, topics: undefined};
+// What became of a project that is on the server and is someone else's to
+// manage when the person left it here, in the test below: what the button
+// said, what the service was asked, which steps the library took, what the
+// page said and what is left of the project's topics; held against what
+// it should be in the test after it.
+const sharedDeleted = {
+  button: undefined,
+  asked: undefined,
+  steps: undefined,
+  said: undefined,
+  topics: undefined,
+};
 // What became of a project that an earlier version of the app kept here
 // after the person was taken out of it on the server, when they asked for
 // it to be saved there again; held against what it should be likewise.
@@ -8259,17 +8267,51 @@ test("a project is saved on Iliad's server by itself, for the people in it, and 
     /only an owner of the project says who is in it/v,
   );
 
-  // Deleted here, a shared project is left, not deleted: Noor keeps it.
-  await click('[data-act="delete-project"]');
-  await click('[data-act="delete-project"]');
+  // A project on the server is deleted by its manager alone. Ada, who is
+  // a member of this one, leaves it instead, which its button says and
+  // asks a second time: Noor keeps it.
+  const leave = $('[data-act="delete-project"]');
+  sharedDeleted.button = [
+    leave.textContent.trim(),
+    leave.dataset.confirm,
+    leave.title,
+  ];
+  const leftAt = shareSteps.length;
+  const leaveAsked = [];
+  serviceSays = (request) => {
+    if (request.method !== "GET") {
+      leaveAsked.push([request.method, request.path, request.body]);
+    }
+
+    return asAda(request);
+  };
+
+  await click(leave);
+  // (Asked a second time, nothing is asked of the service yet.)
+  t.assert.deepStrictEqual(
+    [leave.textContent.trim(), leaveAsked],
+    ["Really leave?", []],
+  );
+  await click(leave);
   await flush();
   await flush();
-  // (What the page says of it, and what becomes of the project's topics,
-  // is held against what it should be in the test after this one, so that
-  // this one goes on either way.)
+  serviceSays = asAda;
+  // (What the service was asked, what the page says of it, and what becomes
+  // of the project's topics, is held against what it should be in the test
+  // after this one, so that this one goes on either way.)
+  sharedDeleted.asked = leaveAsked.map(([method, address, body]) => [
+    method,
+    address.replace(theirs, "theirs"),
+    body,
+  ]);
+  sharedDeleted.steps = shareSteps
+    .slice(leftAt)
+    .filter(([, which]) => which === theirs)
+    .map(([step]) => step);
   sharedDeleted.said = [
     text(".sri-status"),
     $(".sri-status").classList.contains("sri-error"),
+    text(".sri-title"),
   ];
   sharedDeleted.topics = library()
     .questions.filter((one) => one.text === "Asked on Noor's computer")
@@ -8279,7 +8321,7 @@ test("a project is saved on Iliad's server by itself, for the people in it, and 
     [...service.projects.get(theirs).members.keys()],
     [12],
   );
-  // Nothing of it was deleted on the service by its being deleted here.
+  // Nothing of it was deleted on the service by its being left here.
   const kept = noor("GET", `/projects/${theirs}`).body.docs;
   t.assert.ok(kept.every((doc) => doc.body !== null));
   t.assert.deepStrictEqual(
@@ -8448,16 +8490,33 @@ test("a project is saved on Iliad's server by itself, for the people in it, and 
   );
 });
 
-test("a project on Iliad's server that is deleted here is said to be deleted, as one that is not there yet is", (t) => {
-  // The person takes themself out of it on the server, which is what
-  // deleting it here does, and the page says that it is deleted: not that
-  // there is no such project, which is what the library answers when it is
-  // asked to delete a project that the bringing up to date has taken away
-  // a moment before.
-  t.assert.deepStrictEqual(sharedDeleted.said, ["Project deleted.", false]);
-  // And it goes as any project deleted here does: its topics stay, in no
-  // project. (Taken out of it by someone else, they would go with it.)
-  t.assert.deepStrictEqual(sharedDeleted.topics, [null]);
+test("a project on Iliad's server that is someone else's to manage is left, not deleted: the person alone is taken out of it, and it leaves this computer with its topics", (t) => {
+  // Its button says what it does, and that only the manager deletes it.
+  t.assert.deepStrictEqual(sharedDeleted.button, [
+    "Leave",
+    "Really leave?",
+    "Takes you out of the project; it stays for the others. Only its manager can delete it.",
+  ]);
+  // The service is asked one thing: to take this person (11) out of it.
+  // Nobody else is taken out, and nothing of the project is deleted there.
+  t.assert.deepStrictEqual(sharedDeleted.asked, [
+    ["PUT", "/projects/theirs/members/11", {role: null}],
+  ]);
+  // The page says that the person left and that the others keep it, on the
+  // list of projects: not that the project is deleted, and not that there
+  // is no such project, which is what the library answers when it is asked
+  // to delete a project that the bringing up to date has taken away a
+  // moment before.
+  t.assert.deepStrictEqual(sharedDeleted.said, [
+    "You left Noor's project. It stays for the others in it.",
+    false,
+    "Projects",
+  ]);
+  // It leaves this computer as a project does that the person was taken
+  // out of by someone else: in one step, and its topics go with it. (Those
+  // of a project that is not on the server stay, in no project.)
+  t.assert.deepStrictEqual(sharedDeleted.steps, ["gone"]);
+  t.assert.deepStrictEqual(sharedDeleted.topics, []);
 });
 
 test("a project kept here from before, which cannot be saved on Iliad's server again because the person is not in it there, stays here when that is asked for", (t) => {
@@ -9561,6 +9620,647 @@ test("who is in a project and who is in its Zulip channel are kept the same, bot
   t.assert.deepStrictEqual(
     project().members.map((member) => member.role),
     ["owner", "owner"],
+  );
+});
+
+// -------------------------------- a project on the server is deleted, or left
+
+// A project of Ada's on the service for the tests below, which delete one:
+// with a Zulip channel, a meeting, a topic and a to-do. Zulip is stood in
+// for by who is in that channel. What the service answers passes through
+// `answers`, which a test replaces to have it refuse or wait; what it was
+// asked about who is in a project is kept, in the order it was asked.
+const deleting = (title, number) => {
+  const kit = {
+    title,
+    channel: `https://alignment-theory.zulipchat.com/#narrow/channel/${number}-${title.toLowerCase().replaceAll(" ", "-")}`,
+    inChannel: new Set([11]),
+    asked: [],
+    answers: (request) => asAda(request),
+    since: 0,
+    project: () => store.read().projects.find((one) => one.title === title),
+    // Who is in it, here and on the service.
+    names: () =>
+      kit
+        .project()
+        .members.map(
+          (member) =>
+            store.read().people.find((one) => one.id === member.personId).name,
+        ),
+    there: () => [...(overlay.projects.get(kit.id)?.members ?? [])],
+    // What Zulip was asked since the test began: to put people in the
+    // channel or take them out of it, and how often who is in it.
+    changes: () =>
+      zulipRan("zulipChannelPeople", kit.since)
+        .map(([, asked]) => asked)
+        .filter((asked) => asked.channel === number),
+    looks: () =>
+      zulipRan("zulipChannelMembers", kit.since).filter(
+        ([, channel]) => channel === number,
+      ).length,
+    // The stand-ins are put in place for one test, which begins with
+    // nothing asked. (Nothing is done at a quarter minute of the page's own
+    // timer meanwhile: what the page does by itself is run by hand.)
+    begin(t) {
+      kit.since = zulipAsked.length;
+      kit.asked.length = 0;
+      kit.answers = (request) => asAda(request);
+      quarterMinutesHeld = true;
+      serviceSays = (request) => {
+        if (request.path.includes("/members/")) {
+          kit.asked.push([request.method, request.path, request.body]);
+        }
+
+        return kit.answers(request);
+      };
+
+      zulipSays = (script) => {
+        const {name, argument} = ran(script);
+        if (name === "zulipChannelMembers") {
+          return argument === number ? {members: [...kit.inChannel]} : null;
+        }
+
+        if (name === "zulipChannelPeople" && argument.channel === number) {
+          for (const one of argument.people) {
+            if (argument.in) {
+              kit.inChannel.add(one);
+            } else {
+              kit.inChannel.delete(one);
+            }
+          }
+
+          return {ok: true};
+        }
+
+        return undefined;
+      };
+
+      t.after(() => {
+        serviceSays = () => undefined;
+        zulipSays = () => undefined;
+        quarterMinutesHeld = false;
+      });
+    },
+    // It is made here, and put on the service by the bringing up to date.
+    async make() {
+      store.act({
+        type: "create-project",
+        title,
+        description: "",
+        channel: kit.channel,
+      });
+      kit.id = kit.project().id;
+      store.act({
+        type: "plan-meeting",
+        projectId: kit.id,
+        questionId: null,
+        title: `${title}: a meeting`,
+      });
+      store.act({
+        type: "ask",
+        text: `Asked in ${title}`,
+        detail: "",
+        projectId: kit.id,
+      });
+      store.act({type: "add-task", projectId: kit.id, text: `Of ${title}`});
+      await lookAgain();
+      await upToDate();
+      await upToDate();
+    },
+    // Its manager puts someone in it, who is in its channel too.
+    async put(account, role = "member") {
+      overlay.request(11, "PUT", `/projects/${kit.id}/members/${account}`, {
+        role,
+      });
+      kit.inChannel.add(account);
+      await upToDate();
+    },
+    // A minute passes, as far as who is in the project and who is in its
+    // channel goes: the two are compared.
+    async compared() {
+      const before = kit.looks();
+      void byItself("syncChannelPeople");
+      await until(() => kit.looks() > before);
+      await wait(40);
+      await flush();
+      await flush();
+    },
+    // What the library has of it: itself, its meetings and its topics.
+    here: () => ({
+      project: kit.project()?.title,
+      meetings: store
+        .read()
+        .plans.filter((one) => one.projectId === kit.id)
+        .map((one) => one.title),
+      topics: store
+        .read()
+        .questions.filter((one) => one.text === `Asked in ${title}`)
+        .map((one) => one.projectId === kit.id),
+    }),
+    whole: {
+      project: title,
+      meetings: [`${title}: a meeting`],
+      topics: [true],
+    },
+    // The button of its page, and what it says it does.
+    button: () => $('.sri-main [data-act="delete-project"]'),
+    says: () => [
+      kit.button().textContent.trim(),
+      kit.button().dataset.confirm,
+      kit.button().title,
+    ],
+    // Its manager says yes to what the dialog asks.
+    async deleted() {
+      $(".sri-status").textContent = "";
+      await click(kit.button());
+      await submit("dialog form");
+      await until(() => text(".sri-status") !== "");
+    },
+    // Whatever a test left of it goes, from the service and from here.
+    async away() {
+      if (kit.id !== undefined) {
+        overlay.projects.delete(kit.id);
+        share.gone(kit.id);
+        await lookAgain();
+      }
+    },
+  };
+  return kit;
+};
+
+// What the dialog says that asks a project's manager before it is deleted,
+// after it has said who else is taken out of it.
+const deletedWith =
+  "Its meetings, topics, to-dos and notes go, and the files of its artifacts go from Iliad's server (each person keeps the artifacts they added themselves, unshared). Its Zulip channel and what was posted there stay as they are. This cannot be undone.";
+const taking = (member) => [
+  "PUT",
+  `/projects/${member.project}/members/${member.account}`,
+  {role: null},
+];
+
+test("a project on Iliad's server is deleted by its manager alone, for everyone, who is asked first: its people are taken out of it there, the manager last, and it leaves this computer with its meetings and topics; nobody is taken out of its Zulip channel", async (t) => {
+  const service = overlay;
+  const kit = deleting("Doomed study", 98);
+  kit.begin(t);
+  t.after(async () => kit.away());
+  const noor = (method, address, body) =>
+    service.request(12, method, address, body);
+  await kit.make();
+  const {id} = kit;
+  await openProject("Doomed study");
+  t.assert.deepStrictEqual(
+    [kit.project().shared, kit.there()],
+    [true, [[11, "owner"]]],
+  );
+
+  // To its manager the button says that the project goes for everyone. It
+  // asks nothing a second time where it stands: a dialog asks, which says
+  // what goes and what stays, and how many people it is taken from.
+  const manager = [
+    "Delete…",
+    undefined,
+    "Deletes the project for everyone in it",
+  ];
+  t.assert.deepStrictEqual(kit.says(), manager);
+  const asks = async () => {
+    await click(kit.button());
+    const said = [
+      text("dialog .sri-dialog-title"),
+      text("dialog .sri-dialog-note").trim(),
+      text("dialog [type=submit]").trim(),
+    ];
+    await click("dialog [data-cancel]");
+    await flush();
+    return said;
+  };
+
+  const asked = (who) => [
+    "Delete project",
+    `Doomed study is deleted for everyone: ${who} ${deletedWith}`,
+    "Delete for everyone",
+  ];
+  // Given up, nothing is done: the service is asked nothing, the project
+  // is as it was, and the button is as it was.
+  const held = JSON.stringify(store.read());
+  $(".sri-status").textContent = "";
+  t.assert.deepStrictEqual(await asks(), asked("nobody else is in it."));
+  t.assert.strictEqual($("dialog"), null);
+  await wait(40);
+  await flush();
+  t.assert.deepStrictEqual(kit.asked, []);
+  t.assert.strictEqual(JSON.stringify(store.read()), held);
+  t.assert.deepStrictEqual(kit.there(), [[11, "owner"]]);
+  t.assert.deepStrictEqual(
+    [text(".sri-status"), text(".sri-title")],
+    ["", " Doomed study "],
+  );
+  t.assert.deepStrictEqual(kit.says(), manager);
+  // With one other person in it, and with two.
+  await kit.put(12);
+  t.assert.deepStrictEqual(kit.names(), ["Ada Park", "Noor Haddad"]);
+  t.assert.deepStrictEqual(
+    await asks(),
+    asked(
+      "1 other person is taken out of it, and it goes from their Central Command too.",
+    ),
+  );
+  await kit.put(13);
+  t.assert.deepStrictEqual(kit.names(), [
+    "Ada Park",
+    "Noor Haddad",
+    "Lena Brandt",
+  ]);
+  t.assert.deepStrictEqual(
+    await asks(),
+    asked(
+      "2 other people are taken out of it, and it goes from their Central Command too.",
+    ),
+  );
+  t.assert.deepStrictEqual(kit.asked, []);
+
+  // Were someone else its manager, Ada would leave it, on a second click,
+  // and no dialog would ask.
+  await kit.put(12, "owner");
+  await kit.put(11, "member");
+  t.assert.deepStrictEqual(kit.says(), [
+    "Leave",
+    "Really leave?",
+    "Takes you out of the project; it stays for the others. Only its manager can delete it.",
+  ]);
+  noor("PUT", `/projects/${id}/members/11`, {role: "owner"});
+  noor("PUT", `/projects/${id}/members/12`, {role: "member"});
+  await upToDate();
+  t.assert.deepStrictEqual(kit.says(), manager);
+  t.assert.deepStrictEqual(kit.there(), [
+    [11, "owner"],
+    [12, "member"],
+    [13, "member"],
+  ]);
+
+  // The same people are in its Zulip channel, which the page has noted.
+  await kit.compared();
+  t.assert.deepStrictEqual(kit.project().channelPeople, [11, 12, 13]);
+  t.assert.deepStrictEqual(kit.changes(), []);
+  t.assert.deepStrictEqual(kit.here(), kit.whole);
+  t.assert.ok(share.revs()[id] > 0);
+
+  // She says yes. The service is asked to take the others out, one after
+  // the other, and her last: it keeps nothing of a project nobody is in.
+  // (Before it takes her out, a quarter minute passes: the project is
+  // brought up to date, so that the others are out of it here as well, and
+  // who is in it is compared with who is in its channel.)
+  const midway = [];
+  const looked = kit.looks();
+  kit.answers = async (request) => {
+    if (request.method === "PUT" && request.path.endsWith("/members/11")) {
+      await mounted.syncShared();
+      await mounted.syncChannelPeople();
+      await flush();
+      midway.push([
+        kit.names(),
+        kit.project().channelPeople,
+        kit.there(),
+        kit.looks() - looked,
+      ]);
+    }
+
+    return asAda(request);
+  };
+
+  const steps = shareSteps.length;
+  const sent = actionsSent.length;
+  const made = () =>
+    service.asked.filter(
+      ([, method, address]) => method === "POST" && address === "/projects",
+    ).length;
+  const put = made();
+  await kit.deleted();
+  await until(() => kit.project() === undefined);
+  t.assert.deepStrictEqual(kit.asked, [
+    taking({project: id, account: 12}),
+    taking({project: id, account: 13}),
+    taking({project: id, account: 11}),
+  ]);
+  // It is gone from the service, for everyone who was in it: Noor's
+  // computer finds it there no more at its next bringing up to date, and
+  // lets go of it as this one does of a project deleted there (the test
+  // of a project that is the person's no more, above).
+  t.assert.strictEqual(service.projects.has(id), false);
+  t.assert.deepStrictEqual(
+    noor("GET", "/projects").body.projects.filter((one) => one.id === id),
+    [],
+  );
+  t.assert.strictEqual(noor("GET", `/projects/${id}`).status, 404);
+  t.assert.strictEqual(
+    service.request(13, "GET", `/projects/${id}`).status,
+    404,
+  );
+  // The page says so, on the list of projects, where it is no more.
+  t.assert.deepStrictEqual(
+    [
+      text(".sri-status"),
+      $(".sri-status").classList.contains("sri-error"),
+      text(".sri-title"),
+      $(`[data-act="show-project"][data-id="${id}"]`),
+      $("dialog"),
+    ],
+    [
+      "Doomed study is deleted, for everyone who was in it.",
+      false,
+      "Projects",
+      null,
+      null,
+    ],
+  );
+  // It left this computer as a project does that the service has no more
+  // for the person: in one step, with its meeting and its topic, and not
+  // as a project that is deleted here, whose topics stay.
+  t.assert.deepStrictEqual(kit.here(), {
+    project: undefined,
+    meetings: [],
+    topics: [],
+  });
+  t.assert.deepStrictEqual(
+    shareSteps
+      .slice(steps)
+      .filter(
+        ([step, which]) =>
+          which === id && step !== "pulled" && step !== "pushed",
+      ),
+    [["gone", id]],
+  );
+  t.assert.deepStrictEqual(
+    actionsSent.slice(sent).filter((one) => one.type === "delete-project"),
+    [],
+  );
+  t.assert.strictEqual(share.revs()[id], undefined);
+  // What it held is written beside the library first.
+  const removed = path.join(store.where(), "removed");
+  const copies = (await fs.readdir(removed)).filter((name) =>
+    name.endsWith(`-${id}.json`),
+  );
+  t.assert.strictEqual(copies.length, 1);
+  const copy = JSON.parse(
+    await fs.readFile(path.join(removed, copies[0]), "utf8"),
+  );
+  t.assert.deepStrictEqual(
+    [copy[`project/${id}`].title, copy[`project/${id}`].tasks[0].text],
+    ["Doomed study", "Of Doomed study"],
+  );
+  // Midway the others were out of the project, here as on the service,
+  // and still noted as in its channel: Zulip was not asked who is in the
+  // channel, and nobody was taken out of it for being taken out of the
+  // project. The channel has the people it had.
+  t.assert.deepStrictEqual(midway, [
+    [["Ada Park"], [11, 12, 13], [[11, "owner"]], 0],
+  ]);
+  t.assert.deepStrictEqual(kit.changes(), []);
+  t.assert.deepStrictEqual([...kit.inChannel], [11, 12, 13]);
+  // Brought up to date again, it is not put back there, and stays away.
+  await upToDate();
+  t.assert.strictEqual(made(), put);
+  t.assert.strictEqual(service.projects.has(id), false);
+  t.assert.strictEqual(kit.project(), undefined);
+  t.assert.deepStrictEqual(kit.changes(), []);
+});
+
+test("a project with nobody else in it is deleted by taking its manager out of it, which is all the service is asked", async (t) => {
+  const kit = deleting("Solitary study", 98);
+  kit.begin(t);
+  t.after(async () => kit.away());
+  await kit.make();
+  const {id} = kit;
+  await openProject("Solitary study");
+  await kit.deleted();
+  await until(() => kit.project() === undefined);
+  t.assert.deepStrictEqual(kit.asked, [taking({project: id, account: 11})]);
+  t.assert.strictEqual(overlay.projects.has(id), false);
+  t.assert.deepStrictEqual(
+    [text(".sri-status"), $(".sri-status").classList.contains("sri-error")],
+    ["Solitary study is deleted, for everyone who was in it.", false],
+  );
+  t.assert.deepStrictEqual(kit.here(), {
+    project: undefined,
+    meetings: [],
+    topics: [],
+  });
+});
+
+// The project of the three tests below, whose deleting is refused half-way.
+const halfStudy = deleting("Half study", 99);
+
+test("a deleting that the service refuses half-way says so and stops there: whoever was taken out before is put back, nobody else is taken out, and the project is still here as it was", async (t) => {
+  const kit = halfStudy;
+  kit.begin(t);
+  await kit.make();
+  const {id} = kit;
+  await kit.put(12);
+  await kit.put(13);
+  await kit.compared();
+  t.assert.deepStrictEqual(kit.project().channelPeople, [11, 12, 13]);
+  await openProject("Half study");
+  // The service takes Noor out and refuses to take Lena out.
+  kit.answers = (request) =>
+    request.method === "PUT" && request.path.endsWith("/members/13")
+      ? {status: 503, body: {detail: "the service is restarting"}}
+      : asAda(request);
+  const steps = shareSteps.length;
+  await kit.deleted();
+  await until(() => text(".sri-status").startsWith("Not deleted"));
+  // Nothing more is taken out once one is refused, not the manager either;
+  // and whoever was taken out before is put back, as a member.
+  t.assert.deepStrictEqual(kit.asked, [
+    taking({project: id, account: 12}),
+    taking({project: id, account: 13}),
+    ["PUT", `/projects/${id}/members/12`, {role: "member"}],
+  ]);
+  t.assert.deepStrictEqual(
+    [text(".sri-status"), $(".sri-status").classList.contains("sri-error")],
+    ["Not deleted: the service is restarting.", true],
+  );
+  t.assert.deepStrictEqual(
+    kit.there().toSorted(([a], [b]) => a - b),
+    [
+      [11, "owner"],
+      [12, "member"],
+      [13, "member"],
+    ],
+  );
+  // The project is here as it was, on its page: with everyone who was in
+  // it, and with all that was in it.
+  await until(() => kit.project().members.length === 3);
+  t.assert.deepStrictEqual(kit.names().toSorted(), [
+    "Ada Park",
+    "Lena Brandt",
+    "Noor Haddad",
+  ]);
+  t.assert.deepStrictEqual(
+    [kit.project().shared, kit.project().left, text(".sri-title")],
+    [true, false, " Half study "],
+  );
+  t.assert.deepStrictEqual(kit.here(), kit.whole);
+  t.assert.deepStrictEqual(
+    shareSteps
+      .slice(steps)
+      .filter(
+        ([step, which]) => which === id && (step === "gone" || step === "end"),
+      ),
+    [],
+  );
+  t.assert.ok(share.revs()[id] > 0);
+  // Nobody was taken out of its Zulip channel meanwhile.
+  t.assert.deepStrictEqual(kit.changes(), []);
+  t.assert.deepStrictEqual([...kit.inChannel], [11, 12, 13]);
+});
+
+test("whoever a deleting took out of a project before it was refused is not taken out of the project's Zulip channel for it afterwards", async (t) => {
+  const kit = halfStudy;
+  kit.begin(t);
+  // Noor was taken out of the project and put back, as the test above
+  // left it, and is in its channel, where the page noted her the last time
+  // it compared the two.
+  t.assert.deepStrictEqual(kit.names().toSorted(), [
+    "Ada Park",
+    "Lena Brandt",
+    "Noor Haddad",
+  ]);
+  t.assert.deepStrictEqual(kit.project().channelPeople, [11, 12, 13]);
+  // A minute passes: the two are the same people, and nobody is taken out
+  // of the channel for a deleting that did not happen.
+  await kit.compared();
+  t.assert.deepStrictEqual(
+    kit.changes().filter((asked) => !asked.in),
+    [],
+  );
+  t.assert.deepStrictEqual([...kit.inChannel], [11, 12, 13]);
+});
+
+test("a deleting that was refused half-way is asked for again, and takes out whoever is still in the project, the manager last", async (t) => {
+  const kit = halfStudy;
+  kit.begin(t);
+  t.after(async () => kit.away());
+  const {id} = kit;
+  await openProject("Half study");
+  // The dialog counts those who are in it now.
+  const others = kit
+    .there()
+    .map(([account]) => account)
+    .filter((account) => account !== 11);
+  t.assert.strictEqual(kit.project().members.length, others.length + 1);
+  await click(kit.button());
+  t.assert.match(
+    text("dialog .sri-dialog-note"),
+    others.length === 1
+      ? /: 1 other person is taken out of it, /v
+      : /: 2 other people are taken out of it, /v,
+  );
+  await click("dialog [data-cancel]");
+  await kit.deleted();
+  await until(() => kit.project() === undefined);
+  t.assert.deepStrictEqual(
+    kit.asked,
+    [...others, 11].map((account) => taking({project: id, account})),
+  );
+  t.assert.strictEqual(overlay.projects.has(id), false);
+  t.assert.deepStrictEqual(
+    [
+      text(".sri-status"),
+      $(".sri-status").classList.contains("sri-error"),
+      text(".sri-title"),
+    ],
+    ["Half study is deleted, for everyone who was in it.", false, "Projects"],
+  );
+  t.assert.deepStrictEqual(kit.here(), {
+    project: undefined,
+    meetings: [],
+    topics: [],
+  });
+});
+
+test("a project that is not on Iliad's server is deleted on a second click, as it always was: the service is asked nothing about who is in it, and its topics stay, in no project", async (t) => {
+  // The service is not reached, so the project is not put there.
+  const asked = [];
+  serviceSays = (request) => {
+    asked.push([request.method, request.path]);
+    return undefined;
+  };
+
+  t.after(() => {
+    serviceSays = () => undefined;
+  });
+  const project = () =>
+    store.read().projects.find((one) => one.title === "Kept apart");
+  const topics = () =>
+    store.read().questions.filter((one) => one.text === "Asked apart");
+  t.after(async () => {
+    for (const topic of topics()) {
+      store.act({type: "delete-question", id: topic.id});
+    }
+
+    if (project()) {
+      store.act({type: "delete-project", id: project().id});
+    }
+
+    await lookAgain();
+  });
+  store.act({type: "create-project", title: "Kept apart", description: ""});
+  const {id} = project();
+  store.act({
+    type: "plan-meeting",
+    projectId: id,
+    questionId: null,
+    title: "Apart, a meeting",
+  });
+  store.act({type: "ask", text: "Asked apart", detail: "", projectId: id});
+  await lookAgain();
+  await openProject("Kept apart");
+  t.assert.deepStrictEqual([project().shared, project().left], [false, false]);
+  const button = $('.sri-main [data-act="delete-project"]');
+  t.assert.deepStrictEqual(
+    [button.textContent.trim(), button.dataset.confirm, button.title],
+    ["Delete", "Really delete?", ""],
+  );
+  // The first click asks, where the button stands; no dialog does.
+  const steps = shareSteps.length;
+  await click(button);
+  t.assert.deepStrictEqual(
+    [button.textContent.trim(), $("dialog"), project()?.title],
+    ["Really delete?", null, "Kept apart"],
+  );
+  await click(button);
+  await flush();
+  await flush();
+  t.assert.deepStrictEqual(
+    [
+      text(".sri-status"),
+      $(".sri-status").classList.contains("sri-error"),
+      text(".sri-title"),
+    ],
+    ["Project deleted.", false, "Projects"],
+  );
+  // The library deletes it, as it does any project of its own: its
+  // meeting goes with it, and its topic stays, in no project.
+  t.assert.deepStrictEqual(actionsSent.at(-1), {type: "delete-project", id});
+  t.assert.strictEqual(project(), undefined);
+  t.assert.deepStrictEqual(
+    store.read().plans.filter((one) => one.projectId === id),
+    [],
+  );
+  t.assert.deepStrictEqual(
+    topics().map((one) => one.projectId),
+    [null],
+  );
+  t.assert.deepStrictEqual(
+    shareSteps
+      .slice(steps)
+      .filter(([step, which]) => which === id && step !== "begin"),
+    [],
+  );
+  t.assert.deepStrictEqual(
+    asked.filter(
+      ([method, address]) => method === "PUT" || address.includes("/members/"),
+    ),
+    [],
   );
 });
 
@@ -12714,8 +13414,8 @@ test("the meetings of a series lead to one another, and a checkpoint checks the 
     ]),
     [
       ["Rerun the sweep", "Noor Haddad", ahead(1), "open", false],
-      ["Write it up", "Nobody's yet", ahead(0, 3), "open", false],
-      ["Ask Sam", "Nobody's yet", "", "open", false],
+      ["Write it up", "Unclaimed", ahead(0, 3), "open", false],
+      ["Ask Sam", "Unclaimed", "", "open", false],
     ],
   );
   // The checkpoint's own to-dos are another list, still empty.
@@ -19630,11 +20330,12 @@ test("the project of these tests and its meetings go again", async (t) => {
     /A meeting of this project is in Google Calendar\. Cancel its event first\./v,
   );
   // On its page that is said before the service is asked anything. Were
-  // the project on Iliad's server, deleting it here would first take the
-  // person out of it there; refused only after that, they would be out of
-  // it there and still have it here. So it is put there, as far as this
-  // computer knows, and deleted on its page: nothing is asked of the
-  // service, the page says what to do first, and the project is as it was.
+  // the project on Iliad's server, deleting it here would first take its
+  // people out of it there; refused only after that, they would be out of
+  // it there and the project still here. So it is put there, as far as
+  // this computer knows, and deleted on its page, by its manager and then
+  // left by someone who is not: nothing is asked of the service, the page
+  // says what to do first, and the project is as it was.
   const serviceAsked = [];
   const service = serviceSays;
   serviceSays = (request) => {
@@ -19654,30 +20355,64 @@ test("the project of these tests and its meetings go again", async (t) => {
   });
   await lookAgain();
   await openProject("Memo study");
+  const refused = async (held, asked) => {
+    await flush();
+    await flush();
+    t.assert.strictEqual(
+      text(".sri-status"),
+      "A meeting of this project is in Google Calendar. Delete that meeting first: you are then asked whether its calendar event goes too.",
+    );
+    t.assert.strictEqual(
+      $(".sri-status").classList.contains("sri-error"),
+      true,
+    );
+    t.assert.deepStrictEqual(
+      serviceAsked.filter(
+        ([method, path]) => method === "PUT" || path.includes("/members/"),
+      ),
+      [],
+    );
+    t.assert.strictEqual(JSON.stringify(store.read()), held);
+    t.assert.deepStrictEqual(
+      [calendarAsked.length, planEventAsked.length],
+      asked,
+    );
+    t.assert.deepStrictEqual(
+      shareSteps.slice(steps).filter(([step]) => step === "gone"),
+      [],
+    );
+    t.assert.strictEqual(text(".sri-title"), " Memo study ");
+    $(".sri-status").textContent = "";
+  };
+
+  const steps = shareSteps.length;
+  const mine = (project) =>
+    project.members.find((one) => one.personId === store.read().me);
+  // Ada is its manager: she is told at once, before she is asked whether
+  // it is to go for everyone.
+  t.assert.strictEqual(mine(memoProject()).role, "owner");
   const held = JSON.stringify(store.read());
   const asked = [calendarAsked.length, planEventAsked.length];
   serviceAsked.length = 0;
+  t.assert.strictEqual(text('[data-act="delete-project"]').trim(), "Delete…");
+  await click('[data-act="delete-project"]');
+  t.assert.strictEqual($("dialog[open]"), null);
+  await refused(held, asked);
+  // Were she a member of it, she would leave it, on a second click: the
+  // same is said, and she is still in it on the service.
+  store.change((draft) => {
+    mine(draft.projects.find((one) => one.id === id)).role = "member";
+  });
+  await lookAgain();
+  serviceAsked.length = 0;
+  t.assert.strictEqual(text('[data-act="delete-project"]').trim(), "Leave");
   await click('[data-act="delete-project"]');
   await click('[data-act="delete-project"]');
-  await flush();
-  await flush();
-  t.assert.strictEqual(
-    text(".sri-status"),
-    "A meeting of this project is in Google Calendar. Delete that meeting first: you are then asked whether its calendar event goes too.",
-  );
-  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
-  t.assert.deepStrictEqual(
-    serviceAsked.filter(
-      ([method, path]) => method === "PUT" || path.includes("/members/"),
-    ),
-    [],
-  );
+  await refused(JSON.stringify(store.read()), asked);
+  store.change((draft) => {
+    mine(draft.projects.find((one) => one.id === id)).role = "owner";
+  });
   t.assert.strictEqual(JSON.stringify(store.read()), held);
-  t.assert.deepStrictEqual(
-    [calendarAsked.length, planEventAsked.length],
-    asked,
-  );
-  t.assert.strictEqual(text(".sri-title"), " Memo study ");
   store.change((draft) => {
     draft.projects.find((one) => one.id === id).shared = false;
   });
@@ -21031,6 +21766,91 @@ test("a to-do is somebody's, which the page asks where one is added, and is due 
     "by the next meeting,",
     day(35),
   ]);
+});
+
+test("a to-do that is nobody's says that it is unclaimed, marked where whose it is, is chosen, until someone is", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  t.after(() => {
+    serviceSays = service;
+  });
+  const project = () => projectNamed("Coordination study");
+  const noor = personCalled("Noor Haddad");
+  const words = "Find a second reader";
+  const step = () => project().tasks.find((one) => one.text === words);
+  t.after(async () => {
+    if (step()) {
+      store.act({type: "delete-task", projectId: project().id, id: step().id});
+    }
+
+    await lookAgain();
+  });
+  // The form of the page asks whose a to-do is. One that an agent adds, or
+  // that Muse proposes, can be nobody's: it is added as theirs are, by the
+  // library, with nobody said.
+  store.act({
+    type: "add-task",
+    projectId: project().id,
+    text: words,
+    ownerId: null,
+  });
+  t.assert.strictEqual(step().ownerId, null);
+  await lookAgain();
+  await openProject("Coordination study");
+  const box = (of) => stepIn(".sri-main", of).querySelector(".sri-step-owner");
+  // Of the box that says whose a to-do is: whether it is marked, what it
+  // shows, what it says of itself, and what its first choice is called.
+  const shown = (of) => [
+    box(of).classList.contains("sri-step-unclaimed"),
+    box(of).selectedOptions[0].textContent.trim(),
+    box(of).value,
+    box(of).title,
+    box(of).options[0].textContent.trim(),
+  ];
+  const unclaimed = [
+    true,
+    "Unclaimed",
+    "",
+    "Nobody has claimed this yet: choose whose it is",
+    "Unclaimed",
+  ];
+  const noors = [
+    false,
+    "Noor Haddad",
+    noor.id,
+    "Whose this is to do",
+    "Unclaimed",
+  ];
+  t.assert.deepStrictEqual(shown(words), unclaimed);
+  // One that is somebody's is not marked: of the project's to-dos, the one
+  // that is nobody's alone is.
+  t.assert.deepStrictEqual(shown("Collect the baselines"), noors);
+  t.assert.deepStrictEqual(
+    $$(".sri-main .sri-step")
+      .filter((row) =>
+        row
+          .querySelector(".sri-step-owner")
+          .classList.contains("sri-step-unclaimed"),
+      )
+      .map((row) => row.querySelector(".sri-step-text").textContent),
+    [words],
+  );
+  t.assert.deepStrictEqual(
+    project()
+      .tasks.filter((one) => one.ownerId === null)
+      .map((one) => one.text),
+    [words],
+  );
+
+  // Someone is chosen: it is theirs, and marked no more.
+  await setIn(stepIn(".sri-main", words), ".sri-step-owner", noor.id);
+  t.assert.strictEqual(step().ownerId, noor.id);
+  t.assert.deepStrictEqual(shown(words), noors);
+  t.assert.strictEqual($(".sri-main .sri-step-unclaimed"), null);
+  // Given back, it is unclaimed again, and says so again.
+  await setIn(stepIn(".sri-main", words), ".sri-step-owner", "");
+  t.assert.strictEqual(step().ownerId, null);
+  t.assert.deepStrictEqual(shown(words), unclaimed);
 });
 
 test("what someone is in a project is one of four: its manager, its scientific lead, of whom there is one, a member or an observer", async (t) => {

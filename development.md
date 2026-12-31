@@ -228,7 +228,10 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   last is kept in `sri/account.json`, so the app opens on their library.
   The library from before accounts were told apart is moved to the
   account it says it is of (its `me`), or else to the first account that
-  signs in. An account whose library holds nothing (`libraryIsEmpty`) is
+  signs in: its files first and `library.json` last, and for as long as
+  `library.json` is where it was and no account has a library of its
+  own, so that a move that was cut short (a file of it open in another
+  program, on Windows) is finished the next time an account is told. An account whose library holds nothing (`libraryIsEmpty`) is
   shown, on its overview, the other libraries on the computer that hold
   something, and can take a copy of one (`SriAccounts.others` and
   `adopt`, `sri-other-libraries`, `sri-adopt-library`): that is how
@@ -870,7 +873,17 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
     deleted while one of its meetings has an event: the store refuses
     `delete-project`, and `deleteProject` in `sri.ts` says so before it
     asks the service to take the person out, since otherwise they would
-    be out of the project there and still have it here. What is
+    be out of the project there and still have it here. **Deleting a
+    project that is on the service** is its manager's alone and is for
+    everyone: `deleteProject` asks `PUT /projects/<id>/members/<Zulip
+id> {role: null}` for every other person and then for the manager
+    (the service keeps nothing of a project nobody is in), then the
+    share step `gone`; anyone else's "Leave" is the one request for
+    themselves and the same step. The project is in `leaving`
+    meanwhile, which keeps the bringing up to date from taking it away
+    half-way and `syncChannelOf` from taking its people out of its
+    Zulip channel. A request that is refused stops it there and is
+    said; what was done so far stands. What is
     changed in Google Calendar itself is not read back.
     A sign-in from before the app asked for the calendar cannot do any of
     this and says so. `Google.calendarGranted()` reads from the stored

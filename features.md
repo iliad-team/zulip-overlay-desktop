@@ -838,8 +838,13 @@ meets. None of them has a switch.
   any change of theirs to its name, notes, to-dos, links, topics,
   answers, meetings and artifacts, and says why, and the project's page
   says "You are an observer of this project: you read it, and change
-  nothing in it." An observer still takes themselves out, deletes the
-  project from their own library, and links their own Google account. A
+  nothing in it." An observer still takes themselves out and links their own Google
+  account. A project that is on Iliad's server is deleted by its manager
+  alone, for everyone in it, after a question that says what goes with
+  it; anyone else has "Leave", which takes them out of it and leaves it
+  to the others. A to-do that is nobody's (one an agent or a proposal
+  made without an owner; the page's own form asks whose it is) says
+  "Unclaimed" in red until someone is chosen. A
   project that is not on Iliad's server yet (S11) is marked "Not saved
   yet" in the list. A project may name the Zulip channel it is
   discussed in, as a link, or have a private channel made for it, named
@@ -913,8 +918,8 @@ meets. None of them has a switch.
   conversation in its notes or among its links, and the link to its
   channel, open on the Zulip side (A1). On the service (S11), who is in
   it and who manages it is the service's to say, and only people with a
-  Zulip account can be; deleting it here leaves it rather than deleting
-  it for the others. A project the person is no longer in on the service
+  Zulip account can be; its manager deletes it there for everyone, and
+  anyone else only leaves it. A project the person is no longer in on the service
   leaves their computer (S11): nothing is a project on one computer
   alone but one that is not saved yet. S15 keeps its people and its channel's the same.
   S1 lists its open to-dos. With no Zulip tab of the organization signed
@@ -1300,8 +1305,13 @@ meets. None of them has a switch.
   into take in what someone else added meanwhile, around what is typed.
   Only the manager (an owner, to the service) puts people in or takes them
   out;
-  anyone takes themselves out, and deleting a shared project here does
-  that, leaving it to the others. Nothing is a project on one computer
+  anyone takes themselves out ("Leave" on the project's page), leaving
+  it to the others. Its manager deletes it for everyone: the app takes
+  every other person out of it on the service and then the manager, and
+  the service keeps nothing of a project nobody is in, its files
+  neither; the others' apps drop it at their next bringing up to date.
+  While that runs the project's people are not taken out of its Zulip
+  channel (S15), which stays as it is. Nothing is a project on one computer
   alone, but for one that is not on the service yet. A project the
   person is no longer in on the service (they were taken out of it, took
   themselves out, or it was deleted there) leaves their computer at the

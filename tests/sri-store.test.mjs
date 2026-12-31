@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -3233,6 +3234,320 @@ test("each Zulip account has a library of its own; the one from before goes to i
     plain.read().projects.map((project) => project.title),
     ["Unnamed owner"],
   );
+});
+
+// A library from before accounts were told apart, as an earlier version of
+// the app left it: a project, an artifact with its file, and what was
+// shared of it. `owner` is the Zulip account it says it is of, if it says.
+async function libraryFromBefore(t, owner) {
+  const {library: base, paper, store} = await fixture(t);
+  if (owner !== undefined) {
+    store.act({
+      type: "sync-people",
+      me: owner,
+      people: [{zulipId: owner, name: "Ada Park", email: ""}],
+    });
+  }
+
+  store.act({type: "create-project", title: "From before", description: ""});
+  await store.importFiles([paper], null);
+  const share = new SriShare(store);
+  share.begin(store.read().projects[0].id);
+  return {
+    base,
+    store,
+    share,
+    // What a folder under it holds; nothing, if it is not there.
+    entries: async (...under) =>
+      fs.readdir(path.join(base, ...under)).then(
+        (names) => names.toSorted(),
+        () => [],
+      ),
+    // What the library that is in a folder holds, read by the store: its
+    // projects, whether the file of its artifact can be read, and the
+    // projects it has something shared of.
+    async holds(directory) {
+      store.use(directory);
+      const {projects, papers} = store.read();
+      return {
+        projects: projects.map((one) => one.title),
+        files: await Promise.all(
+          papers.map(async (one) =>
+            fs.access(store.paperPath(one.id)).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        ),
+        shared: Object.keys(share.revs()).length,
+      };
+    },
+  };
+}
+
+// The whole of it, as `holds` says it.
+const fromBefore = {projects: ["From before"], files: [true], shared: 1};
+
+// What is moved under `base` from here on, in the order it is moved: from
+// where to where. A move that `refuse` picks is not made, as Windows does
+// not move a file that another program has open.
+const movesUnder = (t, base, refuse = () => false) => {
+  const moved = [];
+  const rename = fsSync.renameSync;
+  t.mock.method(fsSync, "renameSync", (from, to) => {
+    const names = [path.relative(base, from), path.relative(base, to)];
+    if (refuse(names[0])) {
+      throw Object.assign(
+        new Error(`EPERM: operation not permitted, rename '${from}'`),
+        {code: "EPERM"},
+      );
+    }
+
+    moved.push(names);
+    rename(from, to);
+  });
+  return moved;
+};
+
+// The first move of what is called `name`, and no later one.
+const once = (name) => {
+  let refused = false;
+  return (moving) => {
+    const now = moving === name && !refused;
+    refused ||= now;
+    return now;
+  };
+};
+
+// What moving the whole of it to an account is: its files first, and what
+// says what it holds last; then who is signed in is noted.
+const movedTo = (id) => [
+  ...["papers", "share.json", "library.json"].map((name) => [
+    name,
+    path.join("accounts", String(id), name),
+  ]),
+  ["account.json.tmp", "account.json"],
+];
+
+test("the library from before accounts were told apart is moved to the first account with its files first, and the file that says what it holds last", async (t) => {
+  const {base, entries, holds} = await libraryFromBefore(t);
+  t.assert.deepStrictEqual(await entries(), [
+    "library.json",
+    "papers",
+    "share.json",
+  ]);
+  const moved = movesUnder(t, base);
+  const accounts = new SriAccounts(base);
+  const into = accounts.use(31);
+  t.assert.strictEqual(into, path.join(base, "accounts", "31"));
+  t.assert.deepStrictEqual(moved, movedTo(31));
+  t.assert.deepStrictEqual(await entries(), ["account.json", "accounts"]);
+  t.assert.deepStrictEqual(await entries("accounts", "31"), [
+    "library.json",
+    "papers",
+    "share.json",
+  ]);
+  t.assert.deepStrictEqual(await holds(into), fromBefore);
+  // Told again, nothing is moved again.
+  moved.length = 0;
+  t.assert.strictEqual(accounts.use(31), into);
+  t.assert.deepStrictEqual(moved, [["account.json.tmp", "account.json"]]);
+  t.assert.deepStrictEqual(await holds(into), fromBefore);
+});
+
+test("a move of the library from before that is cut short leaves the file that says what it holds where it was, and is finished the next time the account is told", async (t) => {
+  // Whichever part of it could not be moved: its files, what was shared of
+  // it, or the file that says what it holds.
+  for (const stuck of ["papers", "share.json", "library.json"]) {
+    // eslint-disable-next-line no-await-in-loop
+    const {base, entries, holds} = await libraryFromBefore(t);
+    const moved = movesUnder(t, base, once(stuck));
+    // What was moved before the one that could not be.
+    const before = movedTo(31).slice(
+      0,
+      ["papers", "share.json", "library.json"].indexOf(stuck),
+    );
+    const accounts = new SriAccounts(base);
+    t.assert.throws(() => accounts.use(31), /EPERM/v, stuck);
+    t.assert.deepStrictEqual(moved, before, stuck);
+    // The library is still where it was, as far as its own file goes, and
+    // nobody is noted as signed in: it is read there, as before.
+    t.assert.ok(
+      // eslint-disable-next-line no-await-in-loop
+      (await entries()).includes("library.json"),
+      stuck,
+    );
+    t.assert.ok(
+      // eslint-disable-next-line no-await-in-loop
+      !(await entries("accounts", "31")).includes("library.json"),
+      stuck,
+    );
+    t.assert.deepStrictEqual(
+      [accounts.last(), accounts.directory()],
+      [undefined, base],
+      stuck,
+    );
+    if (stuck === "papers") {
+      // Nothing of it was moved at all: it reads whole where it was.
+      t.assert.deepStrictEqual(
+        // eslint-disable-next-line no-await-in-loop
+        await entries(),
+        ["accounts", "library.json", "papers", "share.json"],
+      );
+      // eslint-disable-next-line no-await-in-loop
+      t.assert.deepStrictEqual(await holds(base), fromBefore);
+    }
+
+    // Told the account again, the rest of it follows, and it is whole
+    // there: nothing is moved twice, and nothing is left behind.
+    moved.length = 0;
+    const into = accounts.use(31);
+    t.assert.deepStrictEqual(moved, movedTo(31).slice(before.length), stuck);
+    // eslint-disable-next-line no-await-in-loop
+    t.assert.deepStrictEqual(await entries(), ["account.json", "accounts"]);
+    t.assert.deepStrictEqual(
+      // eslint-disable-next-line no-await-in-loop
+      await entries("accounts", "31"),
+      ["library.json", "papers", "share.json"],
+      stuck,
+    );
+    // eslint-disable-next-line no-await-in-loop
+    t.assert.deepStrictEqual(await holds(into), fromBefore, stuck);
+    t.assert.strictEqual(accounts.last(), 31);
+    t.mock.restoreAll();
+  }
+});
+
+test("a move of the library from before that is cut short after its files went is finished where its files are, whichever account is told next", async (t) => {
+  // The library says nothing of whose it is, so it is that of the first
+  // account told: 31, to which its files went before the move was cut
+  // short. Someone else signs in next.
+  const {base, entries, holds} = await libraryFromBefore(t);
+  movesUnder(t, base, once("share.json"));
+  const accounts = new SriAccounts(base);
+  t.assert.throws(() => accounts.use(31), /EPERM/v);
+  t.assert.deepStrictEqual(await entries("accounts", "31"), ["papers"]);
+  accounts.use(32);
+  // The library is not parted from its files: whoever has the file that
+  // says what it holds has the files it names beside it.
+  const [has] = [31, 32].filter((id) =>
+    fsSync.existsSync(path.join(base, "accounts", String(id), "library.json")),
+  );
+  t.assert.deepStrictEqual(
+    await entries("accounts", String(has)),
+    ["library.json", "papers", "share.json"],
+    `the library went to account ${has}`,
+  );
+  t.assert.deepStrictEqual(
+    await holds(path.join(base, "accounts", String(has))),
+    fromBefore,
+  );
+});
+
+test("an account that is told later does not take the library from before, which the first one has", async (t) => {
+  // One that says nothing of whose it is went to whoever was told first.
+  const {base, entries, holds} = await libraryFromBefore(t);
+  const accounts = new SriAccounts(base);
+  const first = accounts.use(31);
+  const moved = movesUnder(t, base);
+  const second = accounts.use(32);
+  t.assert.strictEqual(second, path.join(base, "accounts", "32"));
+  t.assert.deepStrictEqual(moved, [["account.json.tmp", "account.json"]]);
+  t.assert.deepStrictEqual(await entries("accounts", "32"), []);
+  t.assert.deepStrictEqual(await holds(second), {
+    projects: [],
+    files: [],
+    shared: 0,
+  });
+  t.assert.deepStrictEqual(await holds(first), fromBefore);
+  // Nor when the first one is told again after them, and they after it.
+  t.assert.strictEqual(accounts.use(31), first);
+  t.assert.strictEqual(accounts.use(32), second);
+  t.assert.deepStrictEqual(moved, [
+    ["account.json.tmp", "account.json"],
+    ["account.json.tmp", "account.json"],
+    ["account.json.tmp", "account.json"],
+  ]);
+  t.assert.deepStrictEqual(await entries("accounts", "32"), []);
+  t.assert.deepStrictEqual(await holds(first), fromBefore);
+  t.mock.restoreAll();
+
+  // One that says whose it is went to them, whoever was told first: the
+  // one told first has none of it, and neither has one told after.
+  const named = await libraryFromBefore(t, 11);
+  const theirs = new SriAccounts(named.base);
+  theirs.use(12);
+  theirs.use(13);
+  t.assert.deepStrictEqual(await named.entries("accounts"), ["11", "12", "13"]);
+  t.assert.deepStrictEqual(await named.entries("accounts", "12"), []);
+  t.assert.deepStrictEqual(await named.entries("accounts", "13"), []);
+  t.assert.deepStrictEqual(await named.holds(theirs.use(11)), fromBefore);
+});
+
+test("an account that has a library of its own keeps it when a library is found where the one from before was, and no other account is given that one unasked", async (t) => {
+  const {base, entries, holds} = await libraryFromBefore(t);
+  const accounts = new SriAccounts(base);
+  const own = accounts.use(31);
+  // A library is where the one from before was once more, with its own
+  // file, files and what was shared: left there by an earlier version of
+  // the app that was started again, say.
+  const leftover = new SriStore(base);
+  leftover.act({type: "create-project", title: "Leftover", description: ""});
+  await fs.mkdir(path.join(base, "papers"), {recursive: true});
+  await fs.writeFile(path.join(base, "papers", "stray.md"), "# Stray\n");
+  await fs.writeFile(path.join(base, "share.json"), "{}");
+  const there = [
+    "account.json",
+    "accounts",
+    "library.json",
+    "papers",
+    "share.json",
+  ];
+  t.assert.deepStrictEqual(await entries(), there);
+  const kept = async () =>
+    Promise.all(
+      ["library.json", "share.json"].map(async (name) =>
+        fs.readFile(path.join(own, name), "utf8"),
+      ),
+    );
+  const before = await kept();
+  const papers = await entries("accounts", "31", "papers");
+
+  // Signed out and in again: the account's library is the one it had, and
+  // nothing of the other one was moved into it or over it.
+  const moved = movesUnder(t, base);
+  accounts.use(null);
+  t.assert.strictEqual(accounts.use(31), own);
+  t.assert.deepStrictEqual(moved, [
+    ["account.json.tmp", "account.json"],
+    ["account.json.tmp", "account.json"],
+  ]);
+  t.assert.deepStrictEqual(await kept(), before);
+  t.assert.deepStrictEqual(await entries("accounts", "31", "papers"), papers);
+  t.assert.deepStrictEqual(await holds(own), fromBefore);
+  t.assert.deepStrictEqual(await entries(), there);
+
+  // Someone else signs in, who has no library yet: theirs starts empty.
+  // The one that was found stays where it is, and is offered to them as
+  // one they can take a copy of.
+  moved.length = 0;
+  const other = accounts.use(32);
+  t.assert.deepStrictEqual(moved, [["account.json.tmp", "account.json"]]);
+  t.assert.deepStrictEqual(await entries("accounts", "32"), []);
+  t.assert.deepStrictEqual(await entries(), there);
+  t.assert.deepStrictEqual(await holds(other), {
+    projects: [],
+    files: [],
+    shared: 0,
+  });
+  t.assert.deepStrictEqual(
+    accounts.others().map((one) => [one.id, one.projects]),
+    [
+      [null, 1],
+      [31, 1],
+    ],
+  );
+  t.assert.deepStrictEqual(await holds(accounts.use(31)), fromBefore);
 });
 
 test("where a next step stands is said with who set it, when and at which meeting; renegotiated, it keeps what it said before", async (t) => {
