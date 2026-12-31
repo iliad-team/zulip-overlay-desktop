@@ -1994,9 +1994,16 @@ export async function run(
       }
 
       part("Meetings", inIt("plan", "projectId"));
-      const papers = inIt("paper", "projectId");
-      if (papers.length > 0) {
-        part("Artifacts", papers);
+      // The artifacts shared in it: filed under it, or shared in it as
+      // well as where they are filed.
+      const shared = library.papers.filter((each) =>
+        paperProjects(each).includes(project.id),
+      );
+      if (shared.length > 0) {
+        part(
+          "Artifacts",
+          shared.map((each) => things.get(each.id)!),
+        );
       }
 
       say("");
@@ -2007,9 +2014,7 @@ export async function run(
           (each) => each.projectId === project.id,
         ),
         meetings: library.plans.filter((each) => each.projectId === project.id),
-        artifacts: library.papers.filter(
-          (each) => each.projectId === project.id,
-        ),
+        artifacts: shared,
       };
     },
 
@@ -2033,6 +2038,10 @@ export async function run(
           each.kind === kind &&
           (within === undefined ||
             each.raw.projectId === within ||
+            // An artifact is of every project it is shared in.
+            (kind === "paper" &&
+              Array.isArray(each.raw.shares) &&
+              each.raw.shares.includes(within)) ||
             each.in?.id === within ||
             each.id === within ||
             (kind === "person" && members.has(each.id))),

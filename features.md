@@ -1850,6 +1850,8 @@ restore`) and the library as it was when it last asked what changed.
   changes is the store's, which the tool runs, so the agent of an
   observer changes nothing in the project either; the overlay service
   itself still takes such a change from whatever does not run that code.
+  What is owed in a project an observer's library leaves as it is, for
+  the others' apps to do and to tidy.
   S16, S17: proposals, memos and
   charters are the app's actions and forms; the announcement is worded
   and timed by the same code as in the window (`sri-due.ts`), so the two

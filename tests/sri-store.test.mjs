@@ -13,6 +13,7 @@ import {
   followRequest,
   followRequestSchema,
 } from "../app/common/sri-follow.ts";
+import {owedFor} from "../app/common/sri-due.ts";
 import {
   answeredDay,
   artifactsOf,
@@ -9402,6 +9403,60 @@ test("an observer changes what is not the project's: other projects, their own a
     members().map(([name]) => name),
     ["Noor Haddad", "Sam Okafor", "Lin Wei"],
   );
+});
+
+// What is owed in a project is part of what the project holds, and the
+// store takes a record off by itself once it is done or not wanted. In a
+// project the person only observes that is not theirs to do: left to
+// them, it would be the observer's change, and the library would refuse
+// whatever they were doing at that moment, in any project.
+test("a record of something owed in a project the person observes is left to the others, and stops nothing of the observer's own", async (t) => {
+  const {store, id, project, ada, own, refused} = await observing(t);
+  // As it arrives from the service: a record that is owed no more (the
+  // meetings conversation it was about is there), and one of a memo's
+  // reminder, which is never owed.
+  const stale = [
+    {
+      id: crypto.randomUUID(),
+      what: "meetings-thread",
+      about: id,
+      for: 12,
+      since: "2027-01-04T09:00:00.000Z",
+      reason: "the bot is not in that channel",
+      via: "Claude in a test",
+    },
+    {
+      id: crypto.randomUUID(),
+      what: "memo-reminder",
+      about: store.read().plans[0].id,
+      for: 12,
+      since: "2027-01-04T09:00:00.000Z",
+      reason: "",
+      via: "Claude in a test",
+    },
+  ];
+  store.change((draft) => {
+    const observed = draft.projects.find((one) => one.id === id);
+    observed.channel = "https://chat.invalid/#narrow/channel/77-probe";
+    observed.meetings =
+      "https://chat.invalid/#narrow/channel/77-probe/topic/Meetings";
+    observed.owed = stale;
+  });
+  // Her own things are changed as ever, and the records stay as they are.
+  store.act({type: "add-task", projectId: own.id, text: "Hers to do"});
+  store.act({type: "visit-project", id});
+  store.act({type: "ask", text: "In no project?", detail: "", projectId: null});
+  t.assert.deepStrictEqual(project().owed, stale);
+  t.assert.deepStrictEqual(owedFor(store.read(), new Date()), []);
+  await refused({type: "add-task", projectId: id, text: "An observer's"});
+  // No longer an observer, her library tidies them like anyone's.
+  store.change((draft) => {
+    draft.projects
+      .find((one) => one.id === id)
+      .members.find((one) => one.personId === ada.id).as = "";
+  });
+  store.act({type: "visit-project", id});
+  t.assert.deepStrictEqual(project().owed, []);
 });
 
 test("an observer deletes the project from their library, and what they added to it before stays theirs", async (t) => {

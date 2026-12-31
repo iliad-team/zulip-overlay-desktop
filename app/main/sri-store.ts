@@ -40,10 +40,19 @@ import {sampleRound, sriSamples} from "./sri-samples.ts";
 // What was owed and has been done since, or is no longer wanted, is owed
 // no more: the project has its meetings conversation, the topic its
 // thread, the meeting its event (see `effectOpen`). The reminder of a memo
-// is never owed (`sriOwable`): a record of one goes too.
+// is never owed (`sriOwable`): a record of one goes too. In a project the
+// person at this computer only observes, the list is left as it is: it is
+// part of what the project holds, which an observer does not change, and
+// taking a record off there would have the library refuse whatever the
+// person was doing, in whichever project. The others' apps tidy it.
 function tidyOwed(library: SriLibrary, now: Date): void {
   for (const project of library.projects) {
-    if (project.owed.length > 0) {
+    if (
+      project.owed.length > 0 &&
+      !project.members.some(
+        (member) => member.personId === library.me && member.as === "observer",
+      )
+    ) {
       project.owed = project.owed.filter(
         (one) => one.what !== "memo-reminder" && effectOpen(library, one, now),
       );

@@ -1864,6 +1864,17 @@ test("an artifact is shared in another project and taken out of one through the 
   );
   assert.deepEqual(onService(service, second, "paper", paper.id), body);
   assert.deepEqual(onService(service, id, "paper", paper.id), body);
+  // It is listed with both projects, the one it is filed under and the
+  // one it is shared in besides.
+  for (const title of ["probe study", "second study"]) {
+    // eslint-disable-next-line no-await-in-loop
+    assert.match(await a.ok("show", title), /Artifacts \(1\):\n.*Sweep report/);
+    assert.match(
+      // eslint-disable-next-line no-await-in-loop
+      await a.ok("list", "artifacts", "--project", title),
+      /Sweep report/,
+    );
+  }
   let library = await sync();
   assert.deepEqual(
     [library.papers[0].projectId, library.papers[0].shares],

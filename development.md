@@ -1339,7 +1339,11 @@ keep` (the event stays in the calendar, untouched), or the event
     action `owe`. It travels in the project's document. The store takes a
     record off by itself once the thing is done or no longer wanted
     (`tidyOwed`, after every action and in `setPlanEvent`), and
-    `owed-drop` takes one off unasked for. The window does what is owed
+    `owed-drop` takes one off unasked for. In a project the person only
+    observes `tidyOwed` leaves the list as it is, and `owedFor` gives
+    nothing of it: the list is part of what the project holds, so a
+    record taken off there would count as the observer's change and the
+    store would refuse whatever action was being made, in any project. The window does what is owed
     for its person after each round (`doOwed`, once for each record while
     the app runs); `sri due` does the same from the tool. **Add a new
     side effect there**: a value in `sriEffects` (and in `sriOwable`

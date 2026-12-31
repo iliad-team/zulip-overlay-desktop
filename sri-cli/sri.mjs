@@ -7583,7 +7583,7 @@ function effectDone(library, effect, post, message) {
 }
 function owedFor(library, now) {
 	const me = library.people.find((one) => one.id === library.me);
-	return me?.zulipId === null || me === void 0 ? [] : library.projects.flatMap((project) => project.owed.filter((one) => one.for === me.zulipId && one.what !== "memo-reminder" && effectOpen(library, one, now)));
+	return me?.zulipId === null || me === void 0 ? [] : library.projects.flatMap((project) => project.members.some((member) => member.personId === me.id && member.as === "observer") ? [] : project.owed.filter((one) => one.for === me.zulipId && one.what !== "memo-reminder" && effectOpen(library, one, now)));
 }
 function memoReminders(library, now) {
 	return library.plans.filter((plan) => {
@@ -8943,7 +8943,7 @@ var sriSamples = [
 ];
 // app/main/sri-store.ts
 function tidyOwed(library, now) {
-	for (const project of library.projects) if (project.owed.length > 0) project.owed = project.owed.filter((one) => one.what !== "memo-reminder" && effectOpen(library, one, now));
+	for (const project of library.projects) if (project.owed.length > 0 && !project.members.some((member) => member.personId === library.me && member.as === "observer")) project.owed = project.owed.filter((one) => one.what !== "memo-reminder" && effectOpen(library, one, now));
 }
 var extensions = /* @__PURE__ */ new Set([
 	".pdf",
@@ -11884,15 +11884,15 @@ async function run(argv, world = {}) {
 				say(`  ${glance(topic, things)}${answers > 0 ? `  (${plural(answers, "answer")})` : ""}`);
 			}
 			part("Meetings", inIt("plan", "projectId"));
-			const papers = inIt("paper", "projectId");
-			if (papers.length > 0) part("Artifacts", papers);
+			const shared = library.papers.filter((each) => paperProjects(each).includes(project.id));
+			if (shared.length > 0) part("Artifacts", shared.map((each) => things.get(each.id)));
 			say("");
 			say("sri show ID gives any one of these whole.");
 			result = {
 				project,
 				topics: library.questions.filter((each) => each.projectId === project.id),
 				meetings: library.plans.filter((each) => each.projectId === project.id),
-				artifacts: library.papers.filter((each) => each.projectId === project.id)
+				artifacts: shared
 			};
 		},
 		async list(words) {
@@ -11902,7 +11902,7 @@ async function run(argv, world = {}) {
 			const kind = kindSaid(args[0] ?? "");
 			const within = opts.project === void 0 ? void 0 : one(library, opts.project, "project").id;
 			const members = new Set((library.projects.find((each) => each.id === within)?.members ?? []).map((each) => each.personId));
-			const rows = [...things.values()].filter((each) => each.kind === kind && (within === void 0 || each.raw.projectId === within || each.in?.id === within || each.id === within || kind === "person" && members.has(each.id)));
+			const rows = [...things.values()].filter((each) => each.kind === kind && (within === void 0 || each.raw.projectId === within || kind === "paper" && Array.isArray(each.raw.shares) && each.raw.shares.includes(within) || each.in?.id === within || each.id === within || kind === "person" && members.has(each.id)));
 			if (rows.length === 0 && !(/* @__PURE__ */ new Set([
 				...Object.keys(emptyLibrary()).map((key) => key === "people" ? "person" : key.replace(/s$/, "")),
 				"task",

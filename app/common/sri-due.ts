@@ -357,18 +357,24 @@ export function effectDone(
 
 // What is owed for the person whose library this is, and still to do. A
 // memo's reminder is never owed (a record of one, from a tool that still
-// noted them, counts for nothing).
+// noted them, counts for nothing). Nor is anything theirs to do in a
+// project they only observe: an observer changes nothing in it, so what
+// was done could not be noted there, and would be done again and again.
 export function owedFor(library: SriLibrary, now: Date): SriOwed[] {
   const me = library.people.find((one) => one.id === library.me);
   return me?.zulipId === null || me === undefined
     ? []
     : library.projects.flatMap((project) =>
-        project.owed.filter(
-          (one) =>
-            one.for === me.zulipId &&
-            one.what !== "memo-reminder" &&
-            effectOpen(library, one, now),
-        ),
+        project.members.some(
+          (member) => member.personId === me.id && member.as === "observer",
+        )
+          ? []
+          : project.owed.filter(
+              (one) =>
+                one.for === me.zulipId &&
+                one.what !== "memo-reminder" &&
+                effectOpen(library, one, now),
+            ),
       );
 }
 
