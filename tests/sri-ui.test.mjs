@@ -17029,6 +17029,32 @@ test("once a memo is due whose reminder waited in Zulip: while Zulip still lists
   await waitingEnds(t, zulip, [sent, failed, slow, mixed]);
 });
 
+test("a note on a meeting that names messages this computer never scheduled does not have the owner's app take them back in Zulip", async (t) => {
+  const clock = stoodStill(t);
+  const zulip = await waitingBegins(t);
+  // A checkpoint of Ada's whose memo is written, so that no reminder is
+  // called for, with a note saying in her name that a message of hers
+  // waits for it. The note is shared with the project, so anyone in it
+  // could have written it: this computer scheduled no such message, and
+  // does not ask Zulip to take back whatever of Ada's has that number.
+  const id = waitCheckpoint(clock, 30 * 60, "Named sync");
+  const due = clock.moment(6 * 60);
+  const named = {by: 11, at: due.toISOString(), ids: [{to: 12, id: 9101}]};
+  store.act({type: "plan-scheduled", id, scheduled: named});
+  store.act({
+    type: "plan-memo",
+    id,
+    memo: {state: "On track.", changed: "", blockers: "", next: ""},
+    by: "Ada Park",
+  });
+  await lookAgain();
+  await waitMinute();
+  await waitMinute();
+  t.assert.deepStrictEqual(zulip.asked, []);
+  t.assert.deepStrictEqual(planNow(id).scheduled, named);
+  t.assert.deepStrictEqual(waitKept(), {});
+});
+
 test("a reminder that waits in Zulip from the account of whoever the meeting was before is left to them: its new owner's app takes nothing back and schedules nothing, and two minutes after its time notes the meeting's people as reminded", async (t) => {
   const clock = stoodStill(t);
   const zulip = await waitingBegins(t);

@@ -5900,8 +5900,6 @@ export class SriWorkspace {
         // eslint-disable-next-line no-await-in-loop
         await this.scheduleReminder(id, me, mine);
       }
-
-      this.noteScheduled(mine);
     } finally {
       this.scheduling = false;
     }
@@ -6037,9 +6035,12 @@ export class SriWorkspace {
           return; // Zulip has not sent them yet.
         }
 
+        const own = new Set(Object.values(this.readScheduled(mine)).flat());
         for (const one of failed) {
-          // eslint-disable-next-line no-await-in-loop
-          await this.askZulip(zulipScript(zulipUnschedule, one.id));
+          if (own.has(one.id)) {
+            // eslint-disable-next-line no-await-in-loop
+            await this.askZulip(zulipScript(zulipUnschedule, one.id));
+          }
         }
 
         // Sent to someone: the meeting's people were reminded. Where Zulip
@@ -6062,6 +6063,16 @@ export class SriWorkspace {
       // Not what is called for any more (the memo is written, the meeting
       // was held or moved or is someone else's now, or other people are to
       // be written to): taken back, and scheduled anew below if need be.
+      // Only what this computer scheduled itself is taken back: the
+      // meeting's note of what waits is shared with its project, and is
+      // not trusted to name messages of the person's that are no
+      // reminders. What another computer of theirs scheduled is that
+      // computer's to take back.
+      const own = new Set(Object.values(this.readScheduled(mine)).flat());
+      if (has.ids.some((one) => !own.has(one.id))) {
+        return;
+      }
+
       for (const one of has.ids) {
         const back = z
           .object({ok: z.boolean()})
@@ -6172,21 +6183,6 @@ export class SriWorkspace {
     }
 
     this.writeScheduled(mine, known);
-  }
-
-  // What the meetings name as waiting is known on this computer too. What
-  // is known and named by no meeting stays known until it was taken back
-  // (`unscheduleStrays`).
-  private noteScheduled(mine: number): void {
-    for (const plan of this.library.plans) {
-      if (plan.scheduled?.by === mine) {
-        this.keepScheduled(
-          mine,
-          plan.id,
-          plan.scheduled.ids.map((one) => one.id),
-        );
-      }
-    }
   }
 
   // Takes back what waits in Zulip for a meeting that no longer names it:

@@ -999,7 +999,7 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     account that scheduled a message can take it back, so `by` says
     whose they are, and the numbers are also kept in `localStorage`
     (`sri-scheduled:<Zulip id>`): a message whose meeting has left the
-    library is found there and taken back (`unscheduleStrays`). What
+    library is found there and taken back (`unscheduleStrays`). Only what a computer scheduled itself, which it writes down there at once, is ever taken back by it: the note on the meeting is shared with the project and is not trusted to name which of the person's scheduled messages are reminders, and what another computer of theirs scheduled is that computer's to take back. What
     this cannot do: take a reminder back while the owner's app does not
     run, which is why the scheduled text says that nothing is needed if
     the memo has been written since. The reminder is scheduled, or sent,
