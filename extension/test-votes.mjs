@@ -213,7 +213,7 @@ const tests = {
     const {document} = await page({
       scores: {
         100: {score: 2, my_vote: 0},
-        101: {score: 3, my_vote: 1},
+        101: {score: 3, my_vote: 1, my_vote_via: "Claude on a laptop"},
         102: {score: 3, my_vote: 0},
         103: {score: -4, my_vote: 0},
         200: {score: -1, my_vote: -1},
@@ -226,6 +226,18 @@ const tests = {
     assert.equal(votes(101).querySelector(".zo-score").textContent, "3");
     assert.equal(votes(103).querySelector(".zo-score").textContent, "−4");
     assert.ok(votes(101).classList.contains("zo-active"));
+    // A vote of the person's own that their agent cast is marked as that,
+    // and says so when pointed at; one they cast themselves is not.
+    assert.ok(votes(101).classList.contains("zo-agent"));
+    assert.equal(
+      votes(101).querySelector(".zo-up").title,
+      "Your vote, cast for you through your agent Claude on a laptop. Click to take it back.",
+    );
+    assert.equal(
+      votes(101).querySelector(".zo-down").title,
+      "Downvote this message",
+    );
+    assert.ok(!votes(100).classList.contains("zo-agent"));
     assert.ok(!votes(201).classList.contains("zo-active"));
     assert.equal(
       votes(101).querySelector(".zo-up").getAttribute("aria-pressed"),

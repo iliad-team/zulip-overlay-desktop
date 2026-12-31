@@ -75,6 +75,7 @@ export function sharedDocs(library: SriLibrary, projectId: string): ShareDocs {
     channel: project.channel,
     meetings: project.meetings,
     links: project.links,
+    owed: project.owed,
     // What a member is beside manager or member: the scientific lead, an
     // observer. Who is in the project at all is the service's to say.
     seats: project.members.flatMap((member) => {
@@ -398,6 +399,43 @@ export function mergeText(base: string, local: string, server: string): string {
   return merged.join("\n");
 }
 
+// A document as it is sent by the tool for agents, which may have been
+// built from an older state of this code than the app that wrote the
+// document: whatever the document had (`base`) that the tool's forms do not
+// keep (`local` is without it) stays as it was. Every field these forms
+// know is always written, so one that is missing is one they do not know.
+// Things of a list are matched as everywhere here; one that is gone from
+// the list is gone.
+export function withUnknown(base: unknown, local: unknown): unknown {
+  if (plain(base) && plain(local)) {
+    const whole: Record<string, unknown> = {...local};
+    for (const [key, value] of Object.entries(base)) {
+      whole[key] = key in local ? withUnknown(value, local[key]) : value;
+    }
+
+    return whole;
+  }
+
+  if (Array.isArray(base) && Array.isArray(local)) {
+    const was = new Map<string, unknown>();
+    for (const item of base) {
+      const id = identity(item);
+      if (id !== undefined) {
+        was.set(id, item);
+      }
+    }
+
+    return local.map((item: unknown) => {
+      const id = identity(item);
+      return id !== undefined && was.has(id)
+        ? withUnknown(was.get(id), item)
+        : item;
+    });
+  }
+
+  return local;
+}
+
 // What was changed here (`local`) and what was changed there (`server`),
 // both from the same earlier state (`base`), as one. `undefined` is "not
 // there". Whatever only one side changed is taken from that side. Objects
@@ -655,7 +693,11 @@ export function applyDocs(
           createdAt: new Date().toISOString(),
           // A document written by an app from before these were kept says
           // nothing of them, which is not to say that they are gone.
-          ...(known && {meetings: known.meetings, links: known.links}),
+          ...(known && {
+            meetings: known.meetings,
+            links: known.links,
+            owed: known.owed,
+          }),
           ...body,
           tasks: tasks.map(({owner, ...task}) => ({
             ...task,
@@ -983,6 +1025,15 @@ export function applyDocs(
 // sends them (`sri-files-mirror` in app/main/sri.ts). A document of kind
 // "paper" says what is said about one, and which answer it is the file of.
 
+// The kinds of that place an agent may write as well as the app.
+export const spaceBothWays = new Set([
+  "event",
+  "sprint",
+  "question",
+  "answer",
+  "paper",
+]);
+
 // A meeting that was held, as an agent is given it.
 export type HeldMeeting = {
   id: string;
@@ -1036,7 +1087,7 @@ export function spaceDocs(
   seenAt: string,
 ): ShareDocs {
   const docs: ShareDocs = new Map();
-  const {space, see, act} = library.agents;
+  const {space, see, act, approve} = library.agents;
   if (space === null || !see) {
     return docs;
   }
@@ -1046,6 +1097,8 @@ export function spaceDocs(
     of: me?.zulipId ?? null,
     name: me?.name ?? "",
     act,
+    // Whether an agent may say the person's own yes (`sriApprovals`).
+    approve,
     // When this app last brought it up to date, to the quarter of an hour:
     // an agent tells from it whether the app is there to do what it asks.
     seenAt,
@@ -1118,9 +1171,13 @@ export function spaceDocs(
 // Writes into the library what an agent changed in its own place: each
 // document as it now is, or `undefined` for one that is gone. Only the
 // kinds that go both ways are taken; one that has not its form is left out.
+// On an agent's side (`agent`) it is what the app wrote that is taken in,
+// into the library the agent's tool keeps: there an artifact is known by
+// what is said about it alone, since its file stays on the service.
 export function applySpaceDocs(
   library: SriLibrary,
   docs: Map<string, ShareBody | undefined>,
+  agent = false,
 ): void {
   const ordered = [...docs].toSorted(([a], [b]) => {
     const rank = ["event", "sprint", "paper", "question", "answer"];
@@ -1160,6 +1217,20 @@ export function applySpaceDocs(
       // service's to give or to take away.
       case "paper": {
         const known = library.papers.find((one) => one.id === id);
+        if (agent) {
+          const read = sriPaperSchema.safeParse({openedAt: null, ...body, id});
+          if (body === undefined) {
+            library.papers = library.papers.filter((one) => one.id !== id);
+          } else if (read.success) {
+            put(library.papers, {
+              ...read.data,
+              openedAt: known?.openedAt ?? null,
+            });
+          }
+
+          break;
+        }
+
         if (!known || body === undefined) {
           break;
         }
@@ -1269,6 +1340,17 @@ export function applySpaceDocs(
 // about what. The app answers in the same document: `state` becomes
 // "done", "failed" (it tried) or "refused" (it may not, or cannot tell
 // what is meant), and `result` says in words how it went.
+// What an agent may ask of a meeting that was held ("held") that is an
+// approval of the person's: approving a research meeting's shared notes,
+// and publishing them to Drive or to the collection. Like the other things
+// that are a person's own yes (`sriApprovals` in sri.ts) these are done for
+// an agent only where the person said so (`agents.approve`).
+export const heldApprovals: ReadonlySet<string> = new Set([
+  "approve",
+  "drive",
+  "collection",
+]);
+
 export const agentRequestSchema = z.object({
   do: z.string().max(40),
   // What is asked, in the agent's words, for the person to read.

@@ -81,6 +81,13 @@
   color: hsl(0deg 75% 60%);
 }
 
+/* The person's own vote, where an agent of theirs cast it for them. */
+.zo-votes.zo-agent button.zo-mine {
+  outline: 1px dotted currentcolor;
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
 .zo-score {
   min-width: 1.4em;
   text-align: center;

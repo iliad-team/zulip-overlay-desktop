@@ -228,7 +228,10 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   last is kept in `sri/account.json`, so the app opens on their library.
   The library from before accounts were told apart is moved to the
   account it says it is of (its `me`), or else to the first account that
-  signs in. An account whose library holds nothing (`libraryIsEmpty`) is
+  signs in: its files first and `library.json` last, and for as long as
+  `library.json` is where it was and no account has a library of its
+  own, so that a move that was cut short (a file of it open in another
+  program, on Windows) is finished the next time an account is told. An account whose library holds nothing (`libraryIsEmpty`) is
   shown, on its overview, the other libraries on the computer that hold
   something, and can take a copy of one (`SriAccounts.others` and
   `adopt`, `sri-other-libraries`, `sri-adopt-library`): that is how
@@ -870,7 +873,17 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
     deleted while one of its meetings has an event: the store refuses
     `delete-project`, and `deleteProject` in `sri.ts` says so before it
     asks the service to take the person out, since otherwise they would
-    be out of the project there and still have it here. What is
+    be out of the project there and still have it here. **Deleting a
+    project that is on the service** is its manager's alone and is for
+    everyone: `deleteProject` asks `PUT /projects/<id>/members/<Zulip
+id> {role: null}` for every other person and then for the manager
+    (the service keeps nothing of a project nobody is in), then the
+    share step `gone`; anyone else's "Leave" is the one request for
+    themselves and the same step. The project is in `leaving`
+    meanwhile, which keeps the bringing up to date from taking it away
+    half-way and `syncChannelOf` from taking its people out of its
+    Zulip channel. A request that is refused stops it there and is
+    said; what was done so far stands. What is
     changed in Google Calendar itself is not read back.
     A sign-in from before the app asked for the calendar cannot do any of
     this and says so. `Google.calendarGranted()` reads from the stored
@@ -946,8 +959,9 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
   - **Cards from a transcript.** Muse's service does not draft yet, and
     the meeting's owner may run an agent instead (`sri-cli/`,
     `after-a-meeting.md`): it reads the Meet transcript in the owner's
-    Drive and writes the cards with `sri meeting propose`, straight onto
-    the plan's document. The kinds `status` (a to-do's `stepId` and where
+    Drive and writes the cards with `sri meeting propose`, which reads
+    them as `followProposalSchema` and makes them cards with
+    `followCards`, as the app does with Muse's answer. The kinds `status` (a to-do's `stepId` and where
     it would stand), `decision` and `charter` came with that; a card a
     tool wrote that does not parse is left out when the document is taken
     in (`applyDocs`), the rest stand. The owner's app says in the
@@ -974,11 +988,18 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     meeting is noted as reminded; marked failed, they are taken back and
     `remindMemo` sends from here. `remindMemo` does nothing while
     `scheduled` is not null, and sends directly only what was never
-    scheduled (a memo due within 90 seconds or overdue). Only the
+    scheduled (a memo due within 90 seconds or overdue). To whom the
+    reminder goes and its two wordings are `memoReminder` in
+    `app/common/sri-due.ts`, and when it is due from the app is
+    `effectPost` there (never while `scheduled` is set); whether the
+    channel is private is the window's to ask (`memoReminder` of the
+    page). The tool for agents and the overlay's bot never send it,
+    schedule it or note it as owed; see "The memo's reminder is the
+    app's alone" under the tool below. Only the
     account that scheduled a message can take it back, so `by` says
     whose they are, and the numbers are also kept in `localStorage`
     (`sri-scheduled:<Zulip id>`): a message whose meeting has left the
-    library is found there and taken back (`unscheduleStrays`). What
+    library is found there and taken back (`unscheduleStrays`). Only what a computer scheduled itself, which it writes down there at once, is ever taken back by it: the note on the meeting is shared with the project and is not trusted to name which of the person's scheduled messages are reminders, and what another computer of theirs scheduled is that computer's to take back. What
     this cannot do: take a reminder back while the owner's app does not
     run, which is why the scheduled text says that nothing is needed if
     the memo has been written since. The reminder is scheduled, or sent,
@@ -1089,10 +1110,19 @@ box)` gets the box that changed (its `data-field`) and builds the
     leaves it to the others; someone taken out no longer has it here
     either (next).
   - **A project that is gone.** When the service's list of the person's
-    projects (`GET /projects`, in `syncOnce`) lacks a project that
-    `share.json` knows, the window sends the step `gone` (`sri-share`
-    `{step: "gone", id}`; for the library's own place, `agents.space`,
-    still `end`, which only lets go). `SriShare.gone` forgets what was
+    projects (`GET /projects`, in `shareRound` of
+    `app/common/sri-round.ts`, the round `syncOnce` runs and the tool for
+    agents runs too) lacks a project that
+    `share.json` knows, the round takes the step `gone` (for the window
+    `sri-share` `{step: "gone", id}`; for the library's own place,
+    `agents.space`, still `end`, which only lets go), unless the person
+    is deleting that project here just now (`leaving`, which the window
+    hands to the round). It gives back the projects that left (`gone`),
+    and `syncOnce` says the notice for each. `putOnService`, in the same
+    file, is what puts a project there: where the service answers that
+    it is there already (409) it first asks whether it is the person's
+    there, and says why not instead of calling it shared, which would
+    have it taken from the computer at the next round. `SriShare.gone` forgets what was
     seen of it, writes what the project held to
     `<library folder>/removed/<time>-<project id>.json` (its shared
     documents as `sharedDocs` gives them, mode 600; the newest twenty
@@ -1190,52 +1220,201 @@ id>`. A round sends at most four files or 60 MB and counts the rest
     with `OVERLAY_DEV_AUTH=1` and start two copies of the app with
     `ZULIP_OVERLAY_SERVICE` set to it, each with its own
     `--user-data-dir` and signed in to Zulip as a different account.
-- **An agent in shared projects** (`sri-cli/`, feature S13). `sri.mjs` is
-  a command-line tool for an agent that works for a person without being
-  at their computer; `sri-cli/README.md` is what the person gives the
-  agent, and `node sri-cli/sri.mjs help` is its manual. It is one file
-  with no dependencies, so that it can be fetched and run anywhere with
-  Node 18, and it is not part of the app's build.
-  - **It is a second writer of the shared documents.** It writes the
-    kinds of `sharedDocs` in the forms of `app/common/sri.ts`, with its
-    own copy of the limits (`text`, `dayOf`, `zoneOf` and so on), and
-    checks before it sends, because `applyDocs` leaves out what it cannot
-    read and the agent would never learn of it. A change to a form in the
-    app has to be made there too. A project's `paper` documents are the
-    app's alone so far: the tool reads them with the rest (`sri changes`
-    names an artifact that changed) and has no command that writes one. `tests/sri-cli.test.mjs` runs the tool,
-    reads the result with `applyDocs` and the library's schema, and
-    checks that `sharedDocs` would send back exactly what the tool wrote
-    (so the app does not rewrite the tool's documents, which would also
-    take the agent's mark off them).
-  - **Changes** (`commit`): a command reads the project, makes its change
-    on the document as it stands, and sends it from that version. If the
-    service refuses because someone was first, the project is read again
-    and the change made again, up to six times. A change to one document
-    may be anything; one that touches several (removing a question takes
-    its answers and its place on meetings) must come out the same when
-    made twice. `sri notes set` alone replaces a whole text, so it
-    compares the notes with a digest of what the agent last read
-    (`seen` in its session file) and refuses when they differ.
+- **An agent in a person's Central Command** (`sri-cli/`, feature S13).
+  `sri.mjs` is a command-line tool for an agent that works for a person
+  without being at their computer and without their app being open;
+  `sri-cli/README.md` is what the person gives the agent, and
+  `node sri-cli/sri.mjs help` is its manual.
+  - **It is the app's own code, not a second writer.** The file is built
+    (`node --run build-sri-cli`, `tools/build-sri-cli.mjs`: vite bundles
+    `sri-cli/src/main.ts` with everything it imports and zod into one
+    file for Node 20) and committed, so that an agent fetches one file.
+    It keeps a library in `SRI_HOME` with `SriStore`, brings it up to
+    date with `shareRound` (`app/common/sri-round.ts`, which the window
+    runs too, each with its own way to ask the service and to step:
+    `SriShare.step`), and makes every change with `store.act`. So the
+    forms, the limits, the merging and what an action does are the
+    app's, and `pnpm exec tsc` checks `sri-cli/src` against them.
+  - **The list of actions is read out of the code.** `catalogue.ts`
+    turns `sriActionSchema` into JSON Schema (`z.toJSONSchema`, for the
+    input), from which come `sri actions`, the reading of
+    `--field value` at the command line, and which fields take an id (those are
+    said by name or by the start of an id; `pick` in `show.ts`). Each
+    action and each field whose meaning is not plain carries a
+    `.describe("...")` in `app/common/sri.ts`: **write one for every new
+    action.** `show.ts` prints any thing of the library field by field,
+    with each id followed by what it is the id of, so a field the app
+    gains shows without a change to the tool.
+  - **The gate** is `tests/sri-cli-actions.test.mjs`: every action has
+    a description; every action is either run through the tool against
+    the stand-in for the service, with no app there, and changes what
+    the service keeps (a list of steps in the test), or is named in
+    `appDoes` (only the person's app can carry it out: the tool leaves a
+    request) or `notForAgents` (with why) in `src/main.ts`; and the
+    committed `sri.mjs` is what the sources give. A new action fails it
+    until it has a description and a step, and any change to code the
+    tool runs fails it until the tool is built again.
+  - **The agent's side of `SriShare`** (`new SriShare(store, "agent")`).
+    A project the person is in is brought together exactly as in the
+    app. Of the library's own place the agent's library takes in what
+    the app wrote (`applySpaceDocs` with `agent`: an artifact is known by
+    what is said about it alone) and sends only the kinds that go both
+    ways (`spaceBothWays`), never an artifact made or removed; meetings
+    that were held and requests are read from what was last seen
+    (`seen`). It keeps nothing of a project or place the person is no
+    longer in (`forget`), and does not say whose Google account is whose
+    unless that is said already. What it sends keeps whatever the
+    document had that its forms do not know (`withUnknown`), so a tool
+    built from an older state of the code than the app that wrote a
+    document loses nothing of it. A project's `paper` documents (what is
+    said of the artifacts shared in it) are read and written like the
+    rest: `paper-share` and `save-paper` through the tool write or take
+    away one, and the file itself is sent by an app that has it
+    (`sendProjectFiles`); `sri file` lists the artifacts of the person's
+    projects and fetches a file from a project that has it.
+  - **What the store refuses, the tool refuses**, since it runs it: the
+    agent of an observer changes nothing in the project they observe
+    (the check in `SriStore.act`; the tool's own library has the person
+    as `me`), and the tool adds whom that is said of. A project has one
+    manager: for a project on the service the tool refuses to make the
+    only manager a member (`sriOneManager`) and appoints with
+    `managerOnService` (`sri-round.ts`: the new manager first, whoever
+    was before last, as `setSeat` does in the window).
+  - **A project the service no longer lists** leaves the tool's library
+    as it leaves the window's: `shareRound` steps `gone` for it (and
+    only `end` for the library's own place), and gives back what left
+    (`gone`), which the window says in a notice and the tool as a
+    `sri: note:` line on standard error, so that an answer as JSON stays
+    whole. On the agent's side `SriShare.gone` takes the project out
+    with `forgetProject` and writes no copy to `removed`: that library
+    is only what the service has, and the person's computer keeps
+    theirs.
+  - **Deleting a meeting that is in Google Calendar.** The app asks the
+    person in a dialog; the tool has the agent say it. Without `events`
+    the store refuses and the tool adds what the choice is: `--events
+keep` (the event stays in the calendar, untouched), or the event
+    cancelled first by the app (`sri app calendar`, only for an event
+    the app made). No action deletes an event.
+  - **Reading sends nothing.** The app's code, reading a document an
+    older app wrote, writes it back in today's form; the tool holds
+    that back (`sync(send)` in `main.ts` lets through only the documents
+    a change of the agent's made different, `touched`). A change that
+    could not be sent stays owed (`owed.json`) and goes with the next
+    command.
+  - **What is the service's to do**, as in the window: a project made
+    here is put there (`putOnService`), and who is in a project is asked
+    of the service (`memberOnService`), not written into the library.
+  - **What only the app can do.** An action that changes nothing the
+    service keeps is of the person's computer: the tool undoes it in its
+    own library and leaves a request for the app (`askApp`; `act`, or
+    for deleting a project the request of that name, since the app first
+    takes the person out of it on the service). The calendar, a post in
+    Zulip, files and held meetings are requests too (`sri app`).
+  - **What the app does outside the library** (`app/common/sri-due.ts`).
+    A change can bring a post with it (`effectsOf`: a project's first
+    meeting, its meetings thread; a topic opened in a project, its own
+    thread), and the clock makes two things due for the meetings a person
+    owns (the memo reminder, the note that proposals are ready). When
+    each is due (`effectOpen`, `effectPost`), its words and where they go,
+    and the action that notes it done (`effectDone`) are in that file and
+    nowhere else. The window calls it from `apply`, `makeMeetingsThread`,
+    `topicThread`, `remindMemo` and `announceDrafts` and posts as the
+    person from their Zulip session. The tool calls it after every change
+    (`settle` in `sri-cli/src/main.ts`) and from `sri due`, and asks the
+    service's bot to post (`POST /projects/{id}/posts`, which marks the
+    post as for the person and through the agent; the service's
+    `SPEC.md`).
+  - **The memo's reminder is the app's alone**, of whoever the meeting
+    is, and the one effect the tool never does. It goes only to the
+    people of a project whose Zulip channel is private, which only the
+    window can ask Zulip (`closedChannels`), and it waits in Zulip as
+    scheduled messages from the owner's own account, which only that
+    account can take back (`scheduleReminders`, `plan.scheduled`; see
+    "The reminder waits in Zulip" above, under planned meetings).
+    `sri-due.ts` describes it for the window: `memoReminder`
+    gives whom it goes to and its two wordings (sent now, or written
+    ahead), and `effectPost` says when it is due from the app, which is
+    never while `plan.scheduled` is set. For the tool it is shut out in
+    four places, and all four are needed: `dueNow` does not list it;
+    `settle` posts only what goes to a channel; `owe` takes `sriOwable`,
+    which leaves it out (the record's own `what` still reads any effect,
+    so that a library with such a record from an earlier tool parses,
+    and `tidyOwed` and `owedFor` take it off and pass it over);
+    `plan-reminded` and `plan-scheduled` are in `notForAgents`.
+    `memoReminders` lists the person's checkpoints whose memo is due and
+    not written, which `sri due` prints apart with whether reminders
+    wait. **Do not have the bot send it**: the bot cannot know that the
+    channel is private, would send from the wrong account, and could
+    not take back what waits.
+  - **Owed.** What could not be done where the change was made is noted
+    on the project (`owed` in `sriProjectSchema`: what, about what, for
+    whom by Zulip number, since when, why, through which agent) with the
+    action `owe`. It travels in the project's document. The store takes a
+    record off by itself once the thing is done or no longer wanted
+    (`tidyOwed`, after every action and in `setPlanEvent`), and
+    `owed-drop` takes one off unasked for. In a project the person only
+    observes `tidyOwed` leaves the list as it is, and `owedFor` gives
+    nothing of it: the list is part of what the project holds, so a
+    record taken off there would count as the observer's change and the
+    store would refuse whatever action was being made, in any project. The window does what is owed
+    for its person after each round (`doOwed`, once for each record while
+    the app runs); `sri due` does the same from the tool. **Add a new
+    side effect there**: a value in `sriEffects` (and in `sriOwable`
+    where it can be left owed), its cases in
+    `sri-due.ts`, and the window's and the tool's doing of it follow.
+  - **The calendar** has no bot: `sri meeting event` hands the agent the
+    event the app would make (`planEventOf`, which
+    `app/main/sri-plan-events.ts` uses too) and notes it as owed; an agent
+    with the person's calendar makes it and links it with `plan-attach`,
+    and otherwise the window makes it (`doEffect`, where
+    `agents.act` is on).
+  - **Who did it.** Where an action takes `by`, the tool writes
+    `throughAgent(name, agent)` and refuses a `by` of the agent's own, so
+    a to-do's history, a decision, an approval and a yes to a proposal
+    made by an agent say so. Votes are the service's (`sri vote`,
+    `scores`, `top`, `votes`), not actions of the store. The overlay marks
+    a vote of the person's own that an agent cast (`my_vote_via` in
+    `renderVotes`, `app/overlay/overlay.js`), and the Agents page lists
+    them from `GET /votes/agents` with a way to withdraw each
+    (`withdrawVote`), beside what each agent was let in for (`reach` in
+    `GET /auth/agents`).
+  - **The bot writes to nobody one by one for the tool.** The service
+    can write a direct message for an agent, but the only thing the app
+    sends that way is the memo's reminder, which is not the tool's (see
+    above): `settle` posts in channels alone.
+  - **A yes is the person's.** `sriApprovals` in `app/common/sri.ts`
+    names the actions that are a person's own yes (`follow-accept`,
+    `plan-charter-approve`). `agents.approve`, the third switch of the
+    Agents page, says whether an agent may make them; it travels in the
+    library's place (`spaceDocs`), so it waits for `see`. The tool
+    refuses them without it (`perform`), and so does the window when an
+    agent asks it to act (`carryOut`). The service cannot: it does not
+    read the documents. The tool also refuses a `plan-follow` whose cards
+    are not plainly proposed. The approval and the publishing of a
+    research meeting's shared notes, which an agent asks of the app
+    ("held"), are behind the same switch (`heldApprovals` in
+    `app/common/sri-share.ts`). **An action that is a yes of the person's
+    goes in that list.**
+  - **The calendar's deletions** are the window's (`planEvent`, which
+    deletes the event in Google Calendar and tells those invited). The
+    tool has no way to them with the app closed, and asks the app to
+    cancel only an event the app made (`event.organiser === ""`); an
+    event an agent links with `plan-attach` or `plan-link` always gets
+    an organiser written, so that it is never taken for one.
   - **Signing in** is the service's code-by-direct-message, with the
     person sending the code, which for an agent is a sentence of consent
     (the service's `SPEC.md`, "Agents"). The token is kept in
-    `~/.config/sri-cli/session.json` (`SRI_HOME`), mode 600. The tool
-    talks HTTPS through `HTTPS_PROXY` where one is set, since that is how
-    a sandboxed agent reaches anything, and plain HTTP to a
-    `unix:/path/to/socket` address, which the tests and a session on the
-    service's own machine use.
-  - **What the others changed** (`sri changes`). The tool keeps, beside
-    the sign-in, each project's documents as they were when the agent
-    last asked (`known-<project>.json`), and takes the agent's own
-    changes into that as it makes them (`absorb`), so that the
-    difference from the project as it stands is what others did; it is
-    said thing by thing (`describe`). The service keeps no history, only
-    who changed a document last, so where the agent and someone else
-    changed the same document the other's part is "by someone else".
-  - **What it removed** is kept there too (`removed-<id>.json`) until
-    `sri restore` puts it back, and what it changed is written down as it
-    was said (`log.json`, `sri log`).
+    `~/.config/sri-cli/session.json` (`SRI_HOME`), mode 600, and the
+    library beside it is one person's at one service: signed in as
+    another, it starts empty. The tool talks HTTPS through `HTTPS_PROXY`
+    where one is set, and plain HTTP to a `unix:/path/to/socket`
+    address, which a session on the service's own machine uses.
+  - **What the others changed** (`sri changes`) is the difference
+    between the library as it was when the agent last asked
+    (`noted.json`) and now, said thing by thing (`differences`); the
+    agent's own changes are taken into that as it makes them (`merge3`).
+    **What it removed** is kept in `log.json` until `sri restore` puts
+    it back.
   - **Everything else, and the app acting** (feature S14). Where the
     person ticks "Everything in my Central Command, not only my
     projects" on the Agents page
@@ -1259,10 +1438,7 @@ id>`. A round sends at most four files or 60 MB and counts the rest
     at least once: if the app stops between doing and answering, it does
     it again. It says in words what is asked (`about`) and which agent
     asks (`by`), since after the app's answer the service names the
-    person as who wrote the document last. The tool keeps what a deleted
-    project held and can make the project again under its id (`sri
-restore`), which the app then receives like any project the person
-    was put in. With "Let them act through this app" unticked every request
+    person as who wrote the document last. With "Let them act through this app" unticked every request
     is refused in words. Unticking the first box leaves the place and the
     projects kept for agents alone (`setAgents`), which deletes them on
     the service.
@@ -1286,12 +1462,6 @@ restore`), which the app then receives like any project the person
     copies it into the library with `importFiles` (so the kinds of file
     are the app's own) and removes the upload; one never asked for is
     removed after a day.
-  - **What it cannot do**, and says so: delete a project by itself (the
-    service refuses an agent that; it asks the app); put a meeting in
-    Google Calendar by itself; anything that needs the app while the app
-    is closed; a file larger than the service takes. An answer's file is on the
-    person's computer and goes when the answer is removed; restoring the
-    answer does not bring the file back.
   - To try it: `OVERLAY_DEV_AUTH=1 ... uv run python overlay_service.py`
     in the service's repository, a token from `POST /dev/login` with
     `{"user_id": N, "agent": "name"}`, and

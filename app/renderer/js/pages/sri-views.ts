@@ -485,13 +485,13 @@ function stepRow(
             }</span
           >`
         : html`<select
-              class="sri-select sri-step-owner"
+              class="sri-select sri-step-owner ${step.ownerId === null ? "sri-step-unclaimed" : ""}"
               data-change="step-owner"
               data-id="${step.id}"
               aria-label="Whose this is to do"
-              title="Whose this is to do"
+              title="${step.ownerId === null ? "Nobody has claimed this yet: choose whose it is" : "Whose this is to do"}"
             >
-              <option value="">Nobody's yet</option>
+              <option value="">Unclaimed</option>
               ${join(
                 owners.map(
                   (one) =>
@@ -1075,7 +1075,25 @@ function eventRow(event: SriEvent, today: string): Html {
 // do since it was opened, newest first.
 export type AgentsView = {
   list:
-    | Array<{id: number; agent: string; created: number; last_used: number}>
+    | Array<{
+        id: number;
+        agent: string;
+        created: number;
+        last_used: number;
+        reach?: string | undefined;
+      }>
+    | undefined;
+  // The person's votes that an agent cast for them; undefined where the
+  // service does not say.
+  votes:
+    | Array<{
+        kind: "topic" | "message";
+        target_id: number;
+        value: number;
+        via: string;
+        updated: number;
+        stream_id: number;
+      }>
     | undefined;
   problem: string;
   log: Array<{
@@ -1088,8 +1106,13 @@ export type AgentsView = {
 };
 
 function agentsPanel(view: View): Html {
-  const {see, act} = view.library.agents;
-  const {list, problem, log} = view.agents;
+  const {see, act, approve} = view.library.agents;
+  const {list, votes, problem, log} = view.agents;
+  // Where a voted message is in Zulip, if the library knows the
+  // organization's address from a project's channel.
+  const origin = view.library.projects
+    .map((project) => zulipChannel(project.channel)?.origin)
+    .find((one) => one !== undefined);
   // A project that is not on the service reaches no agent: its own page
   // says why it is not there.
   const withOthers = view.library.projects.filter((project) => !project.shared);
@@ -1126,7 +1149,11 @@ function agentsPanel(view: View): Html {
                         <span class="sri-row-title">${one.agent}</span>
                         <span class="sri-row-meta"
                           >signed in ${since(one.created)} · last active
-                          ${since(one.last_used)}</span
+                          ${since(one.last_used)}${
+                            one.reach === undefined
+                              ? none
+                              : html` · let in for: ${one.reach}`
+                          }</span
                         >
                         <button
                           class="sri-link sri-danger"
@@ -1192,10 +1219,81 @@ function agentsPanel(view: View): Html {
         held: mark it as research or private, as done or skipped, change its
         notes, and review a research meeting's shared notes as you would: keep
         or take out a marked passage, approve them, and save them to Drive or
-        the collection. An approval is recorded as yours through that agent. The
-        app does each while it is open and lists it below.
+        the collection. Approving and publishing those notes also takes the box
+        below. The app does each while it is open and lists it below.
+      </p>
+      <p class="sri-row-meta sri-agents-about">
+        This box is about what this app does. It does not govern the overlay's
+        bot: an agent that you let in with the sentence that speaks of votes and
+        posts has the bot post in Zulip for you, marked as for you and through
+        it, whatever is ticked here, and casts your votes. The list above says
+        which agents those are; signing one out ends it.
+      </p>
+      <label class="sri-check">
+        <input
+          type="checkbox"
+          data-change="agents-approve"
+          ${approve ? html`checked` : none}
+          ${see ? none : html`disabled`}
+        />
+        Let them say yes for me
+      </label>
+      <p class="sri-row-meta sri-agents-about">
+        An agent can then say yes to a proposal of what follows from a meeting,
+        which does what the proposal says, approve a sprint's charter, and (with
+        the box above) approve a research meeting's shared notes and save them
+        to Drive or the collection. Unticked, an agent proposes and you decide:
+        its yes is refused. Either way the record says that it was the agent,
+        through which you did it.
       </p>
     </section>
+    ${
+      votes === undefined || votes.length === 0
+        ? none
+        : html`<section class="sri-section">
+            <div class="sri-section-head">
+              <h2 class="sri-heading">Votes they cast for you</h2>
+              <span class="sri-count">${votes.length}</span>
+            </div>
+            <p class="sri-row-meta sri-agents-about">
+              Each is your own one vote on a topic or a message, cast through an
+              agent. Others see only the score.
+            </p>
+            <ul class="sri-rows">
+              ${join(
+                votes.map(
+                  (one) =>
+                    html`<li class="sri-row sri-agent-vote">
+                      <span class="sri-row-title"
+                        >${one.value > 0 ? "Up" : "Down"} on a ${one.kind}</span
+                      >
+                      <span class="sri-row-meta"
+                        >through ${one.via} · ${since(one.updated)}</span
+                      >
+                      ${
+                        origin === undefined
+                          ? none
+                          : html`<button
+                              class="sri-link"
+                              data-act="open-thread"
+                              data-id="${origin}/#narrow/channel/${one.stream_id}/near/${one.target_id}"
+                            >
+                              Show in Zulip
+                            </button>`
+                      }
+                      <button
+                        class="sri-link sri-danger"
+                        data-act="agent-vote-withdraw"
+                        data-id="${one.kind}/${one.target_id}"
+                      >
+                        Withdraw
+                      </button>
+                    </li>`,
+                ),
+              )}
+            </ul>
+          </section>`
+    }
     <section class="sri-section">
       <div class="sri-section-head">
         <h2 class="sri-heading">What they asked this app to do</h2>
@@ -2007,14 +2105,41 @@ function projectPanel(view: View): Html {
         >
           Edit
         </button>
-        <button
-          class="sri-button sri-danger"
-          data-act="delete-project"
-          data-id="${project.id}"
-          data-confirm="Really delete?"
-        >
-          Delete
-        </button>
+        ${
+          // On the service a project is deleted, for everyone, by its
+          // manager alone, who is asked first; anyone else leaves it.
+          project.shared
+            ? project.members.some(
+                (member) =>
+                  member.personId === view.library.me &&
+                  member.role === "owner",
+              )
+              ? html`<button
+                  class="sri-button sri-danger"
+                  data-act="delete-project"
+                  data-id="${project.id}"
+                  title="Deletes the project for everyone in it"
+                >
+                  Delete…
+                </button>`
+              : html`<button
+                  class="sri-button sri-danger"
+                  data-act="delete-project"
+                  data-id="${project.id}"
+                  data-confirm="Really leave?"
+                  title="Takes you out of the project; it stays for the others. Only its manager can delete it."
+                >
+                  Leave
+                </button>`
+            : html`<button
+                class="sri-button sri-danger"
+                data-act="delete-project"
+                data-id="${project.id}"
+                data-confirm="Really delete?"
+              >
+                Delete
+              </button>`
+        }
       </div>
     </div>
     <div class="sri-columns">

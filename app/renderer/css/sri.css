@@ -3660,3 +3660,11 @@ summary.sri-brief-heading:hover {
 .sri-delete-calendar .sri-check input {
   margin-top: 3px;
 }
+
+/* A to-do that is nobody's yet (one an agent or Muse proposed without an
+   owner): its owner box says so in red until someone is chosen. */
+.sri-step-unclaimed {
+  border-color: var(--sri-danger, hsl(4deg 70% 45%));
+  color: var(--sri-danger, hsl(4deg 70% 45%));
+  font-weight: 600;
+}

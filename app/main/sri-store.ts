@@ -33,7 +33,32 @@ import {
 } from "../common/sri.ts";
 import {offReading, sharedDocs, unshare} from "../common/sri-share.ts";
 
+import {effectOpen, effectProject} from "../common/sri-due.ts";
+
 import {sampleRound, sriSamples} from "./sri-samples.ts";
+
+// What was owed and has been done since, or is no longer wanted, is owed
+// no more: the project has its meetings conversation, the topic its
+// thread, the meeting its event (see `effectOpen`). The reminder of a memo
+// is never owed (`sriOwable`): a record of one goes too. In a project the
+// person at this computer only observes, the list is left as it is: it is
+// part of what the project holds, which an observer does not change, and
+// taking a record off there would have the library refuse whatever the
+// person was doing, in whichever project. The others' apps tidy it.
+function tidyOwed(library: SriLibrary, now: Date): void {
+  for (const project of library.projects) {
+    if (
+      project.owed.length > 0 &&
+      !project.members.some(
+        (member) => member.personId === library.me && member.as === "observer",
+      )
+    ) {
+      project.owed = project.owed.filter(
+        (one) => one.what !== "memo-reminder" && effectOpen(library, one, now),
+      );
+    }
+  }
+}
 
 // What an artifact may be: documents, data and figures. Nothing a click on
 // "open" could run.
@@ -752,6 +777,7 @@ export class SriStore {
     const library = this.read();
     const plan = find(library.plans, id, "Meeting");
     plan.event = madePlan({...plan, event}).event;
+    tidyOwed(library, new Date());
     return this.write(library);
   }
 
@@ -810,6 +836,7 @@ export class SriStore {
           channelPeople: [],
           meetings: "",
           links: [],
+          owed: [],
         });
         break;
       }
@@ -2099,6 +2126,7 @@ export class SriStore {
         library.agents = {
           see: action.see,
           act: action.see && action.act,
+          approve: action.see && action.approve,
           space:
             library.agents.space ?? (action.see ? crypto.randomUUID() : null),
           // Seeing switched off, the window has taken them off the service.
@@ -2344,9 +2372,55 @@ export class SriStore {
         find(library.events, action.id, "Event").dismissed = true;
         break;
       }
+
+      case "owe": {
+        const project = find(library.projects, action.projectId, "Project");
+        const me = library.people.find((one) => one.id === library.me);
+        if (me?.zulipId === null || me === undefined) {
+          throw new Error("It is not known whose library this is.");
+        }
+
+        const effect = {what: action.what, about: action.about};
+        if (
+          effectProject(library, effect) !== project.id ||
+          !effectOpen(library, effect, new Date(now))
+        ) {
+          throw new Error("That is not due as things stand.");
+        }
+
+        const known = project.owed.find(
+          (one) =>
+            one.what === action.what &&
+            one.about === action.about &&
+            one.for === me.zulipId,
+        );
+        if (known) {
+          known.reason = action.reason;
+          known.via = action.via;
+        } else {
+          project.owed.push({
+            id: crypto.randomUUID(),
+            ...effect,
+            for: me.zulipId,
+            since: now,
+            reason: action.reason,
+            via: action.via,
+          });
+        }
+
+        break;
+      }
+
+      case "owed-drop": {
+        const project = find(library.projects, action.projectId, "Project");
+        find(project.owed, action.owedId, "What is owed");
+        project.owed = project.owed.filter((one) => one.id !== action.owedId);
+        break;
+      }
     }
 
     tidyPlans(library);
+    tidyOwed(library, new Date(now));
 
     // The file an answer names is that answer's own from then on; and an
     // answer's file that no answer names any more goes, unless it was only

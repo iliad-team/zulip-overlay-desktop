@@ -153,7 +153,12 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   hidden. Its request for scores goes out together with F5's for inline
   reactions. A topic that is renamed, moved or resolved keeps its votes,
   because they belong to its first message. Turns itself off if the topic
-  header changes.
+  header changes. S13: an agent the person let in may cast, change and
+  withdraw the person's vote with `sri vote`; it is the same one vote, and
+  the service records through which agent it was cast. Such a vote of the
+  person's own is drawn with a dotted outline and says through which
+  agent it was cast when pointed at; S14's Agents page lists them with a
+  way to withdraw each.
 - **Code:** `app/overlay/overlay.js`: `buildVotes`, `castVote`, `markTop`,
   `attachHeader`, `sortControl`, `sortValue`, `loadSortData`, `flush`.
 - **Checked by:** `extension/test-votes.mjs`, what is drawn on a message.
@@ -838,8 +843,13 @@ meets. None of them has a switch.
   any change of theirs to its name, notes, to-dos, links, topics,
   answers, meetings and artifacts, and says why, and the project's page
   says "You are an observer of this project: you read it, and change
-  nothing in it." An observer still takes themselves out, deletes the
-  project from their own library, and links their own Google account. A
+  nothing in it." An observer still takes themselves out and links their own Google
+  account. A project that is on Iliad's server is deleted by its manager
+  alone, for everyone in it, after a question that says what goes with
+  it; anyone else has "Leave", which takes them out of it and leaves it
+  to the others. A to-do that is nobody's (one an agent or a proposal
+  made without an owner; the page's own form asks whose it is) says
+  "Unclaimed" in red until someone is chosen. A
   project that is not on Iliad's server yet (S11) is marked "Not saved
   yet" in the list. A project may name the Zulip channel it is
   discussed in, as a link, or have a private channel made for it, named
@@ -899,9 +909,11 @@ meets. None of them has a switch.
   the sprint planner makes (S10) and is not reminded of a weekly memo
   (S17), and the library on their computer refuses their changes to the
   project; nothing looks at who is lead. That refusal is this app's
-  alone. The overlay service takes an observer's change as it takes a
-  member's, so a version of the app from before this, or an agent's tool
-  (S13), which does not look at it, still changes the project for an
+  alone, and the tool for agents (S13) has it too, since it runs the
+  same store. The overlay service takes an observer's change as it takes a
+  member's, so a version of the app from before this, or a copy of the
+  tool from before it was built out of the app's code, which does not
+  look at it, still changes the project for an
   observer. What arrives from the service is not an observer's change,
   and is taken in as for anyone.
   Because an observer changes nothing in the project, they cannot make
@@ -913,8 +925,8 @@ meets. None of them has a switch.
   conversation in its notes or among its links, and the link to its
   channel, open on the Zulip side (A1). On the service (S11), who is in
   it and who manages it is the service's to say, and only people with a
-  Zulip account can be; deleting it here leaves it rather than deleting
-  it for the others. A project the person is no longer in on the service
+  Zulip account can be; its manager deletes it there for everyone, and
+  anyone else only leaves it. A project the person is no longer in on the service
   leaves their computer (S11): nothing is a project on one computer
   alone but one that is not saved yet. S15 keeps its people and its channel's the same.
   S1 lists its open to-dos. With no Zulip tab of the organization signed
@@ -1300,8 +1312,13 @@ meets. None of them has a switch.
   into take in what someone else added meanwhile, around what is typed.
   Only the manager (an owner, to the service) puts people in or takes them
   out;
-  anyone takes themselves out, and deleting a shared project here does
-  that, leaving it to the others. Nothing is a project on one computer
+  anyone takes themselves out ("Leave" on the project's page), leaving
+  it to the others. Its manager deletes it for everyone: the app takes
+  every other person out of it on the service and then the manager, and
+  the service keeps nothing of a project nobody is in, its files
+  neither; the others' apps drop it at their next bringing up to date.
+  While that runs the project's people are not taken out of its Zulip
+  channel (S15), which stays as it is. Nothing is a project on one computer
   alone, but for one that is not on the service yet. A project the
   person is no longer in on the service (they were taken out of it, took
   themselves out, or it was deleted there) leaves their computer at the
@@ -1397,7 +1414,12 @@ meets. None of them has a switch.
 - **Code:** `app/common/sri-share.ts` (what is shared, `sharedDocs`,
   `merge3`, `mergeText`, `applyDocs`, `shareKinds`, `forgetProject`,
   `unshare`); `app/main/sri-share.ts` (what was last seen,
-  bringing together, `SriShare.gone` and the copies in `removed`); `app/main/sri.ts`, `sri-share`;
+  bringing together, `SriShare.step`, `SriShare.gone` and the copies in
+  `removed`); `app/common/sri-round.ts` (the round itself, which the tool
+  of S13 runs too: `shareRound` with the step `gone` for a project the
+  service no longer lists and `leaving` for one that is being deleted
+  here; `putOnService`, which first checks a project that is there
+  already; `memberOnService`); `app/main/sri.ts`, `sri-share`;
   `app/renderer/js/pages/sri.ts` (`syncShared`, `syncOnce`, `putOnServer`,
   `shareProject`, `shareMember`, `reconcileNotes`, `keptWhere`);
   `app/renderer/js/pages/sri-zulip.ts` (`zulipService`). The service's side
@@ -1544,11 +1566,18 @@ meets. None of them has a switch.
   the one-box saving is what keeps a page that is behind from putting
   old text back over someone else's; with no memo or charter yet, all
   the boxes are saved as the page shows them. S16 proposes a charter and
-  decisions. S13's tool reads and writes memo and charter.
+  decisions. S13's tool reads and writes memo and charter; it never
+  sends, schedules or notes as owed the reminder, and neither does the
+  overlay's bot, since only the owner's app knows whether the channel is
+  private and only the owner's account can take back what waits. It
+  tells an agent whether reminders wait (`scheduled` is on the meeting).
 - **Code:** `app/common/sri.ts` (`memoDue`, `sprintCharter`);
   `app/main/sri-store.ts` (`plan-owner`, `plan-memo`, `plan-reminded`,
   `plan-scheduled`,
   `plan-charter`, `plan-charter-approve`, `plan-summary`, `plan-decided`);
+  `app/common/sri-due.ts` (`memoReminder`: to whom and in what words;
+  `effectPost`: when it is due from the app, which is never while one
+  waits in Zulip);
   `app/renderer/js/pages/sri.ts` (`scheduleReminders`,
   `scheduleReminder`, `unscheduleStrays`, `remindMemos`, `remindMemo`,
   `memoReminder`, `changePlanRecord`, `closedChannels`),
@@ -1696,88 +1725,190 @@ meets. None of them has a switch.
   and in as another was not tried by hand.
 - **Since:** Not released.
 
-### S13 · An agent in a person's shared projects (`sri-cli`)
+### S13 · An agent in a person's Central Command (`sri-cli`)
 
 - **Does:** A person lets an agent (a Claude with a shell, such as a
-  Claude Code session, anywhere) read and change their shared projects
-  for them, with the command-line tool `sri-cli/sri.mjs`: projects with
-  their notes and next steps, questions, answers, planned meetings and
-  who is in a project. The agent signs in by giving the person one
-  sentence, which says what it allows and what the agent calls itself;
-  the person sends it to the overlay's bot in Zulip as a direct message.
-  What the agent changes shows in the app of everyone in the project like
-  any other change, and what they change the agent sees at its next
-  command. By itself the agent reaches shared projects only, cannot delete
-  a project, and cannot put a meeting in Google Calendar or change its
-  event there (the tool says when a changed meeting is in someone's
-  calendar and who has to update the invitation). Where the person
-  switches it on in the app (S14), it also reaches everything else in
-  their SRI (events, the sprint, questions outside projects, artifacts and answers' files, which it fetches and adds, held meetings with what was said) and asks the app to do what only the app can, up to approving and publishing a research meeting's shared notes. It reaches nothing of the person's on
-  the service but that.
+  Claude Code session, anywhere) work in their SRI for them with the
+  command-line tool `sri-cli/sri.mjs`, **with their app closed**: their
+  projects with notes and to-dos, topics and answers, planned meetings
+  with agenda, people, record, memo and charter, sprints laid out as
+  meetings, links, who is in a project and as what, and which projects an
+  artifact is shared in. The agent signs in by
+  giving the person one sentence, which says what it allows and what the
+  agent calls itself; the person sends it to the overlay's bot in Zulip as
+  a direct message. What the agent changes shows in the app of everyone in
+  the project like any other change, and what they change the agent sees
+  at its next command.
+  The tool is built from the app's own code and makes every change by
+  running one of the app's actions, the list the app's buttons use: `sri
+actions` prints that list, each action with its fields and what it is
+  for, read out of the code, and `sri act TYPE --field value` runs one. A
+  thing is said by its id or its name. `sri show` prints a project or any
+  one thing as the app keeps it. Reading writes nothing to the service,
+  and a change sends only the documents it changed.
+  By itself the agent reaches the projects the person is in. Where the
+  person switches it on in the app (S14), it also reaches what is in no
+  project (events, the sprint, topics outside projects, artifacts and
+  their files, held meetings with what was said), and asks the app to do
+  what only the app can, which then needs the app open: a meeting into
+  Google Calendar, a post in Zulip, deleting a project, adding or
+  removing an artifact's file, the review of a held meeting.
+  What the app does by itself after a change happens for an agent's
+  change too, with the app closed: the project's Meetings thread and a
+  topic's own thread are posted by the overlay's bot at once, and the
+  note that proposals are ready when `sri due` is run,
+  each with a first line that says for whom and through which agent. The
+  reminder of a checkpoint's memo (S17) is the one thing of this kind the
+  tool never does: it is the app's alone, of whoever the meeting is, so
+  the tool does not send it, schedule it or note it as owed, and `sri
+due` only lists the person's checkpoints whose memo is due and not
+  written, each with whether reminders wait in Zulip. What
+  cannot be posted (the bot is not in a private channel) is noted on the
+  project as owed, with why and since when, said in the tool's answer,
+  and done by the person's app as the person when it is next open; `sri
+due` lists what is owed and tries it again, and lists apart the
+  meetings nobody owns that have proposals nobody has decided, of which
+  nobody is told. A meeting's calendar event
+  is handed to the agent as the exact event to make in the person's own
+  calendar (`sri meeting event`) and owed until it is linked or the app
+  makes it.
+  What an agent does is marked as done through it: where the app notes who
+  did something (a to-do's history, a decision, a yes to a proposal) it
+  reads the person's name "through their agent" and the agent's.
+  The agent casts, changes and withdraws the person's own vote on a topic
+  or a message (`sri vote`), and reads scores and the top list.
+  Saying yes to a proposal, approving a charter, and approving or
+  publishing a research meeting's shared notes are refused to an agent
+  unless the person ticked "Let them say yes for me" (S14). The person
+  is told of every post made for them (it mentions them), and `sri posts`
+  lists them. A person's agents cast at most 50 votes a day for them; `sri
+votes` lists those that stand.
+  What holds for the person in the app holds for their agent, since the
+  tool runs the app's store: in a project the person only observes the
+  agent changes nothing (S5), and a project has one manager, so
+  appointing someone makes whoever was manager a member and the only
+  manager cannot be made one. A project the service no longer lists for
+  the person leaves the tool's library as it leaves their app (S11), and
+  the tool says so; no copy of it is kept on the agent's machine. A
+  meeting that is in Google Calendar is deleted only where the agent says
+  that its event stays there (`--events keep`, what the app asks the
+  person in a dialog, S10); the tool says what the choice is. An artifact
+  is shared in a project or taken out of one (`paper-share`), and `sri
+file` lists the artifacts shared in the person's projects and fetches
+  a file from a project that has it, without S14's switch. The
+  tool asks the app to cancel a meeting's calendar event only where the
+  app itself made the event; one that was linked to is the person's to
+  cancel, and no action of the tool deletes an event. A mention of many
+  (`@**all**`, a group) in what the bot posts for an agent is made silent
+  by the service, and the tool says which.
   `sri changes` tells the agent what the others changed since it last
-  asked, thing by thing; `sri log` what it changed itself; `sri restore`
-  puts back what it removed. `sri agents` lists the agents signed in as
-  the person and ends a sign-in.
+  asked; `sri log` what it changed itself; `sri restore` puts back what it
+  removed. `sri agents` lists the agents signed in as the person and ends
+  a sign-in.
   For the follow-up of a meeting it lists the person's meetings that wait
-  for it, gives everything a draft needs in one read (agenda, the
-  commitments of the meeting before, memo, charter), and writes proposals
-  onto a meeting as cards for a person to decide in the app (S16); it sets
-  where a next step stands, its day and whose it is, and writes a memo and
-  a charter (S17). `sri-cli/after-a-meeting.md` is what a scheduled agent
-  is told to do with these.
+  for it, gives what the app itself would send a drafter (agenda, the
+  commitments of the meeting before, charter), and writes proposals onto
+  a meeting as cards for a person to decide in the app (S16), in the
+  app's own form of a proposal. `sri-cli/after-a-meeting.md` is what a
+  scheduled agent is told to do with these.
 - **Where:** Not in the app or the extension: a file of this repository
-  that is fetched and run with Node wherever the agent runs.
+  that is fetched and run with Node 20 wherever the agent runs.
   `sri-cli/README.md` is what a person gives their agent; `sri help` is
   the manual.
 - **Switch:** Nothing happens until a person sends the sentence. A
   sign-in ends after 90 days, with `sri logout`, or when the person or
-  any agent of theirs revokes it (`sri agents revoke`). The app has no
-  page for this yet.
+  any agent of theirs revokes it (`sri agents revoke`, or the Agents page
+  of S14).
 - **Data:** Reads and writes, on the overlay service, the same documents
   as S11 for the projects the person is in, and asks it for the names of
-  the organization's people (`/people`). On the agent's machine it keeps
-  its sign-in (the service's address, a token, the person's Zulip number,
-  its own name) and a digest of each project's notes as last read, in
-  `~/.config/sri-cli/session.json`; and beside it, each project's
-  documents as the agent last knew them (for `sri changes`), what it
-  removed (for `sri restore`) and what it changed (for `sri log`). All of
-  it is readable by that account only and holds what the projects hold. The service records which agent made a
-  document's last change (`updated_via`) and when each agent last asked
-  anything. The sentence the person sent stays in their Zulip direct
-  messages with the bot. Nothing is sent anywhere else.
-- **Meets:** S11: it is a second writer of the same documents, so it
-  writes them in the app's forms (`app/common/sri-share.ts`,
-  `app/common/sri.ts`) and checks them before sending, because the app
-  leaves out a document it cannot read; when a form changes in the app it
-  has to change in the tool, and `tests/sri-cli.test.mjs` says whether
-  they agree. Every change is made on the document as the service has it
-  and sent from its version, so the tool and an app at work in the same
-  project write over nothing of each other's; only `sri notes set`
-  replaces a whole text, and it refuses when the notes changed since the
-  agent read them. S10: a meeting the tool plans is not in any calendar
-  until someone presses the button in the app, and one that is there is
-  not removed by the tool. S9: people are named by Zulip number and name,
-  as the app does. S14: without its switches, meetings with a transcript,
-  artifacts and their files, events and the sprint are out of its reach,
-  with one exception. S4: what is said of the artifacts that are in a
-  shared project is among that project's documents, which the tool reads
-  like the others, so `sri changes` names such an artifact when it
-  changes. The tool has no command for a project's artifacts or their
-  files; `sri artifact` looks in the library's own place alone. S5: the
-  tool does not look at who is an observer of a project, and neither
-  does the service, so the agent of an observer still changes the
-  project. It needs a version of the overlay service with agents (its
-  `/health` says `"agents": true`); against one without, it says so.
-- **Code:** `sri-cli/sri.mjs`, one file without dependencies;
-  `sri-cli/README.md`. The service's side (the sign-in, the mark, what an
-  agent's token may do) is in the service's own repository.
-- **Checked by:** `tests/sri-cli.test.mjs`, run by the pull-request
-  checks: against the stand-in for the service, reading the result back
-  with the app's own code, and beside a library kept up to date as the
-  window does. Tried by hand against the service's test copy, with the app
-  open on the same project, and by Claudes that knew only the README.
+  the organization's people (`/people`). On the agent's machine it keeps,
+  in `~/.config/sri-cli`, its sign-in (the service's address, a token, the
+  person's Zulip number, its own name) and a library as the app keeps one:
+  everything the agent may see of the person's SRI, with what was last
+  seen of the service, what the agent changed (for `sri log` and `sri
+restore`) and the library as it was when it last asked what changed.
+  All of it is readable by that account only, and `sri logout` removes
+  the library. The service records which agent made a document's last
+  change (`updated_via`) and when each agent last asked anything. The
+  sentence the person sent stays in their Zulip direct messages with the
+  bot. A post the bot makes for the person is a message in Zulip from the
+  bot; the service keeps that it was made, for whom, through which agent
+  and where, not its text. A vote cast through an agent is the person's
+  one vote with the agent's name beside it, shown to the person alone.
+  Nothing is sent anywhere else.
+- **Meets:** S11: it runs the app's own round with the service
+  (`shareRound`), so what it and an app at work in the same project
+  change is brought together as between two apps. It is on the agent's
+  side of that: it sends back what it does not know of a document as it
+  found it, so a tool older than the app loses nothing; it does not write
+  whose Google account is whose unless that is said already. The round
+  is also where a project the service no longer lists leaves the library
+  (the step `gone`): for the tool as for the window, but on the agent's
+  side no copy is written to `removed`. S9: who is
+  in a project is asked of the service, as the window does, a new
+  manager first and the one before last. S10: a
+  meeting the tool plans is not in any calendar until the app puts it
+  there, and one that is there is not changed or removed by the tool;
+  deleted with `events` `keep`, its event stays in the calendar.
+  S14: without its switches, what is in no project is out of its reach,
+  and nothing is asked of the app. S4: what is said of the artifacts that
+  are in a shared project is among that project's documents, which the
+  tool reads and writes like the others (`paper-share`, `save-paper`);
+  the file itself is sent by an app that has it, and the tool says so.
+  Putting an artifact on a meeting to read and deleting one are still
+  asked of the app, where the file is. S5: the refusal of an observer's
+  changes is the store's, which the tool runs, so the agent of an
+  observer changes nothing in the project either; the overlay service
+  itself still takes such a change from whatever does not run that code.
+  What is owed in a project an observer's library leaves as it is, for
+  the others' apps to do and to tidy.
+  S16, S17: proposals, memos and
+  charters are the app's actions and forms; the announcement is worded
+  and timed by the same code as in the window (`sri-due.ts`), so the two
+  never say different things. The memo's reminder is described there for
+  the window alone: it goes only where the project's Zulip channel is
+  private, which only the app can ask Zulip, and it waits in Zulip from
+  the owner's account, so the tool refuses `plan-reminded` and
+  `plan-scheduled` as the app's own notes, `owe` does not take it, and a
+  record of one from a tool that still noted them is taken off by the
+  store. F1: an agent's
+  vote is the person's one vote on the service. Every action of
+  `sriActionSchema` has to say what it does and be shown to be reached
+  by the tool, or the pull-request checks fail. It needs a version of the
+  overlay service with projects and agents (its `/health` says so);
+  against one without, it says so.
+- **Code:** `sri-cli/src/` (`main.ts`, the commands; `catalogue.ts`, the
+  actions read out of the schema; `show.ts`, printing; `service.ts`, the
+  transport), built into `sri-cli/sri.mjs` by `tools/build-sri-cli.mjs`;
+  `app/common/sri-round.ts` (`shareRound`, `putOnService`,
+  `memberOnService`, run by the window too; `managerOnService`);
+  `app/main/sri-share.ts` (the
+  agent's side: `step`, `seen`, `forget`, `gone`); `app/common/sri-share.ts`
+  (`spaceBothWays`, `withUnknown`, `applySpaceDocs` for an agent);
+  `app/common/sri.ts` (each action's description, `owed`, `sriOwable`, `owe`,
+  `owed-drop`, `throughAgent`); `app/common/sri-due.ts` (what is due
+  outside the library and its words, run by the window too;
+  `memoReminders` for what the tool only lists). The service's side
+  (the sign-in, the mark, what an agent's token may do) is in the
+  service's own repository.
+- **Checked by:** `tests/sri-cli-actions.test.mjs` (every action
+  described, every action run through the tool against the stand-in for
+  the service with no app there, the built file current) and
+  `tests/sri-cli.test.mjs` (signing in, reading, an agent and a person's
+  own computer changing the same project, what is in no project, requests
+  to the app, the follow-up of a meeting, reading writes nothing, an
+  older tool loses nothing, a post made by the bot or left owed and done
+  later, the mark of an agent, votes, the memo's reminder never asked of
+  the bot and never owed, an artifact shared and taken out and its file
+  fetched from a project, a meeting deleted with its event kept, an
+  observer's agent refused, one manager, a project that leaves) and
+  `tests/sri-ui.test.mjs` (the
+  window doing what an agent left owed), run by the pull-request checks. Tried by
+  hand against the service's test copy with a real sign-in: a project
+  made, changed and read with no app open.
 - **Since:** Not released. Needs a version of the overlay service that
-  lets agents sign in.
+  lets agents sign in; the bot's posts and an agent's votes need the
+  version after that (the service's `/health` says `"posts": true`).
 
 ### S14 · Agents: the whole library, and the app acting for them
 
@@ -1799,6 +1930,19 @@ meets. None of them has a switch.
   meeting in Google Calendar, update or cancel its invitation, post a
   meeting as a thread in Zulip, delete a project, take a file the agent put on the service into the library as an artifact or as an answer's file, remove an artifact, mark a held meeting as research or private, done or skipped, prepare it again or change its notes, review a research meeting's shared notes (keep or take out a marked passage, approve them, save them to Drive or to the collection), or any other change to the library. An approval is recorded under the person's name "through their agent" and the agent's. The page lists what was
   asked since the app was opened, by which agent, and how it went.
+  **Let them say yes for me**: saying yes to a proposal of what follows
+  from a meeting, approving a sprint's charter, and approving a research
+  meeting's shared notes or saving them to Drive or the collection are
+  the person's own;
+  an agent's yes is refused, by the tool and by the app when an agent
+  asks it, until this is ticked. Ticked or not, the record says that it
+  was the agent. It waits for the first switch, as the second does.
+  The page says beside the second box that it does not govern the
+  overlay's bot, which posts for an agent let in under the sentence that
+  speaks of votes and posts whatever is ticked. Each agent is listed with
+  what it was let in for ("projects only", or "projects, votes and
+  posts") and the button that signs it out. The person's votes that an
+  agent cast are listed there, each with a way to withdraw it.
   Changing these switches is never done for an agent.
 - **Where:** Desktop app, SRI side: the last item of the left column.
 - **Switch:** The two boxes on the page, each off at first; acting needs

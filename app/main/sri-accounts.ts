@@ -25,7 +25,11 @@ import type {SriOtherLibrary} from "../common/sri.ts";
 const noteSchema = z.object({id: z.number().int().positive().nullable()});
 
 // What the library's own folder holds, for moving it.
-const kept = ["library.json", "share.json", "papers"];
+// In this order: the file that says what the library holds goes last, so
+// that a move that cannot be finished (a file of it open in another
+// program, on Windows) leaves a library that still reads whole where it
+// was, to be moved the next time.
+const kept = ["papers", "share.json", "library.json"];
 
 export class SriAccounts {
   private readonly base: string;
@@ -93,17 +97,45 @@ export class SriAccounts {
   use(id: number | null): string | undefined {
     fs.mkdirSync(this.base, {recursive: true});
     if (id !== null) {
-      const first = !fs.existsSync(path.join(this.base, "accounts"));
+      // The library from before is still owed to an account for as long
+      // as it is where it was and no account has a library of its own:
+      // not only the first time an account is told, since the move may
+      // have been cut short then.
+      const accounts = path.join(this.base, "accounts");
+      const first =
+        fs.existsSync(path.join(this.base, "library.json")) &&
+        (!fs.existsSync(accounts) ||
+          fs
+            .readdirSync(accounts)
+            .every(
+              (name) =>
+                !fs.existsSync(path.join(accounts, name, "library.json")),
+            ));
       fs.mkdirSync(path.join(this.base, "accounts", String(id)), {
         recursive: true,
       });
       if (first) {
-        // The library from before is that of the account it says it is
-        // of, if it says; otherwise of whoever signs in first.
+        // The library from before is that of the account a move that was
+        // cut short was taking it to (the one whose folder holds files of
+        // a library and no library yet); else of the account it says it
+        // is of, if it says; otherwise of whoever signs in first.
+        const begun = fs.existsSync(accounts)
+          ? fs
+              .readdirSync(accounts)
+              .toSorted()
+              .find(
+                (name) =>
+                  /^[1-9]\d*$/v.test(name) &&
+                  name !== String(id) &&
+                  ["papers", "share.json"].some((piece) =>
+                    fs.existsSync(path.join(accounts, name, piece)),
+                  ),
+              )
+          : undefined;
         const into = path.join(
           this.base,
           "accounts",
-          String(this.ownerOfOld() ?? id),
+          begun ?? String(this.ownerOfOld() ?? id),
         );
         fs.mkdirSync(into, {recursive: true});
         for (const name of kept) {

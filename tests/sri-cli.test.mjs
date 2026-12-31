@@ -1,77 +1,1676 @@
-// The command-line tool for agents (sri-cli/sri.mjs), against the stand-in
-// for the service, and held to the app's own forms: whatever the tool
-// writes, the app must read (applyDocs leaves out a document it cannot).
+// The command-line tool for agents (sri-cli), against the stand-in for the
+// service and beside a person's own computer that runs the app's code.
+// tests/sri-cli-actions.test.mjs holds it to the app's list of actions;
+// here is the rest: signing in, reading, saying things by name, what
+// happens when a person changes the same thing, what only the app can do,
+// and the follow-up of a meeting.
 import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import {promisify} from "node:util";
 
 import {applyDocs, sharedDocs} from "../app/common/sri-share.ts";
 import {
   emptyLibrary,
-  planTimes,
-  seriesOf,
-  sriFollowCardSchema,
+  sriActionSchema,
   sriLibrarySchema,
 } from "../app/common/sri.ts";
-import {SriShare} from "../app/main/sri-share.ts";
-import {SriStore} from "../app/main/sri-store.ts";
-import {run, transport} from "../sri-cli/sri.mjs";
+import {run} from "../sri-cli/src/main.ts";
 
 import {FakeShareService} from "./share-service.mjs";
+import {agent, agentName, computer, kept, zulip} from "./sri-cli-world.mjs";
 
-const zulip = [
-  {user_id: 11, name: "Ada Park"},
-  {user_id: 12, name: "Noor Haddad"},
-  {user_id: 13, name: "Sam Okafor"},
-  {user_id: 14, name: "Sam Whitlock"},
-];
-const agentName = "Claude in a test";
+// A project with a topic and a meeting, made by the agent.
+async function project(a) {
+  const made = await a.act("create-project", {
+    title: "Probe the basis",
+    description: "What the basis is made of.",
+  });
+  const id = made.made[0].id;
+  const topic = (
+    await a.act("ask", {
+      text: "Is the basis unique?",
+      detail: "",
+      projectId: id,
+    })
+  ).made[0].id;
+  const meeting = (
+    await a.act("plan-meeting", {
+      projectId: id,
+      questionId: topic,
+      title: "Basis sync",
+    })
+  ).made.find((one) => one.kind === "meeting").id;
+  return {id, topic, meeting};
+}
 
-// An agent at a command line, signed in as the Zulip account `me`, and the
-// service it talks to. `sri(...words)` runs one command.
-async function agent(t, {me = 11, service = new FakeShareService()} = {}) {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-test-"));
+test("an agent signs in with the person's consent, and its library is that person's alone", async (t) => {
+  const service = new FakeShareService();
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-login-"));
   t.after(async () => fs.rm(home, {recursive: true, force: true}));
-  await fs.writeFile(
-    path.join(home, "session.json"),
-    JSON.stringify({
-      service: "https://service.invalid",
-      token: "t",
-      user_id: me,
-      agent: agentName,
-    }),
-  );
+  let sentence = false;
+  let user = 11;
   const world = {
     home,
     environ: {},
-    before: undefined, // Called before each request, to act as someone else.
-    async request(method, address, body) {
-      await world.before?.(method, address, body);
+    hostname: "a box",
+    async sleep() {
+      sentence = true; // The person sends it while the tool waits.
+    },
+    async request(method, address, body, token) {
+      if (address === "/health") {
+        return {status: 200, body: {ok: true, projects: true, agents: true}};
+      }
+
+      if (address === "/auth/start") {
+        return {
+          status: 200,
+          body: {
+            agent: body.agent,
+            code: "I let Claude on a-box act for me in SRI: 1234",
+            bot_name: "Overlay",
+            bot_url: "https://chat.invalid/#narrow/dm/9-Overlay",
+            expires_in: 600,
+          },
+        };
+      }
+
+      if (address === "/auth/finish") {
+        return sentence
+          ? {
+              status: 200,
+              body: {
+                token: `token-${user}`,
+                user_id: user,
+                agent: "Claude on a-box",
+              },
+            }
+          : {status: 404, body: {detail: "not received"}};
+      }
+
+      if (token !== `token-${user}`) {
+        return {status: 401, body: {detail: "not signed in"}};
+      }
+
       if (address === "/people") {
         return {status: 200, body: {people: zulip}};
       }
 
       if (address === "/auth/me") {
-        return {status: 200, body: {user_id: me, agent: agentName}};
+        return {status: 200, body: {user_id: user}};
       }
 
-      return service.request(me, method, address, body, agentName);
+      if (address === "/auth/signout") {
+        return {status: 200, body: {}};
+      }
+
+      return service.request(user, method, address, body, "Claude on a-box");
     },
   };
   const sri = async (...words) => run(words, world);
-  // The same, where it has to work: gives what was printed.
-  const ok = async (...words) => {
-    const done = await sri(...words);
-    assert.equal(done.code, 0, `sri ${words.join(" ")}: ${done.stderr}`);
-    return done.stdout;
+  const unsigned = await sri("projects");
+  assert.equal(unsigned.code, 1);
+  assert.match(unsigned.stderr, /Not signed in/);
+  const begun = await sri("login");
+  assert.match(begun.stdout, /I let Claude on a-box act for me in SRI: 1234/);
+  assert.match(begun.stdout, /direct message to Overlay/);
+  const done = await sri("login", "--finish");
+  assert.equal(done.code, 0, done.stderr);
+  assert.match(
+    done.stdout,
+    /Signed in as Ada Park, as their agent "Claude on a-box"/,
+  );
+  const session = JSON.parse(
+    await fs.readFile(path.join(home, "session.json"), "utf8"),
+  );
+  assert.equal(session.token, "token-11");
+  assert.equal(
+    (await fs.stat(path.join(home, "session.json"))).mode & 0o777,
+    0o600,
+  );
+  await sri(
+    "act",
+    "create-project",
+    "--title",
+    "Ada's own",
+    "--description",
+    "",
+  );
+  assert.match((await sri("projects")).stdout, /Ada's own/);
+
+  // Signed out and in again as someone else, nothing of Ada's is left.
+  assert.equal((await sri("logout")).code, 0);
+  user = 12;
+  sentence = false;
+  await sri("login");
+  assert.equal((await sri("login", "--finish")).code, 0);
+  const other = await sri("projects");
+  assert.doesNotMatch(other.stdout, /Ada's own/);
+  assert.match(other.stdout, /No project yet/);
+});
+
+test("what an agent reads is the library as the app keeps it, and things are said by name", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  // Fields said singly; a thing by a part of its name, the person as "me".
+  const out = await a.ok(
+    "act",
+    "save-plan",
+    "--id",
+    "basis sync",
+    "--date",
+    "2027-01-12",
+    "--time",
+    "15:30",
+    "--zone",
+    "Europe/Amsterdam",
+  );
+  assert.match(out, /Done: save-plan of meeting "Basis sync"/);
+  assert.match(out, /date: nothing -> "2027-01-12"/);
+  await a.ok(
+    "act",
+    "add-task",
+    "--projectId",
+    "probe",
+    "--text",
+    "Write it up",
+    "--ownerId",
+    "me",
+    "--due",
+    "2027-01-10",
+  );
+  await a.ok(
+    "act",
+    "add-task",
+    "--project-id",
+    made.id.slice(0, 8),
+    "--text",
+    "Ask Noor",
+    "--ownerId",
+    "Noor Haddad",
+  );
+  await a.ok(
+    "act",
+    "set-task",
+    "--projectId",
+    "probe",
+    "--id",
+    "write it up",
+    "--status",
+    "risk",
+  );
+  await a.ok("notes", "append", "probe", "First line.");
+  await a.ok("notes", "append", "probe", "Second line.");
+  await a.ok("notes", "replace", "probe", "--old", "Second", "--new", "2nd");
+
+  assert.match(
+    await a.ok("projects"),
+    /Probe the basis {2}\(2 open to-dos, 1 topic, 1 meeting, 1 person\)/,
+  );
+  const shown = await a.ok("show", "probe");
+  assert.match(shown, /^Project "Probe the basis"/);
+  assert.match(shown, /First line\.\n {2}2nd line\./);
+  assert.match(
+    shown,
+    /To-dos \(2\):\n.*Write it up {2}\[Ada Park, 2027-01-10, risk\]/,
+  );
+  assert.match(shown, /Topics \(1\):\n.*Is the basis unique\?/);
+  assert.match(
+    shown,
+    /Meetings \(1\):\n.*Basis sync {2}\[Ada Park, 2027-01-12, 15:30/,
+  );
+  const meeting = await a.ok("show", "basis sync");
+  assert.match(meeting, /^Meeting "Basis sync"/);
+  assert.match(meeting, /in project "Probe the basis"/);
+  assert.match(
+    meeting,
+    /questionId: [\da-f]{8} \(topic "Is the basis unique\?"\)/,
+  );
+  assert.match(meeting, /ownerId: [\da-f]{8} \(person "Ada Park"\)/);
+  // As JSON a thing is as the app keeps it, whole.
+  const whole = await a.json("show", made.meeting);
+  assert.equal(whole.id, made.meeting);
+  assert.equal(whole.minutes, 60);
+  const history = (await a.json("show", "write it up")).history;
+  assert.equal(history.at(-1).by, `Ada Park, through their agent ${agentName}`);
+  assert.equal(
+    (await a.json("notes", "probe")).notes,
+    "First line.\n2nd line.",
+  );
+  assert.match(await a.ok("list", "todos", "--project", "probe"), /Ask Noor/);
+  assert.match(await a.ok("coming"), /2027-01-10 +to-do .*Write it up/);
+  assert.match(await a.ok("coming"), /2027-01-12 15:30 +meeting .*Basis sync/);
+  const library = await a.json("library");
+  assert.equal(library.plans[0].id, made.meeting);
+
+  // A to-do's project is the one it is in; what may be empty in something
+  // new need not be said; a listing can be of one project.
+  await a.ok("act", "set-task", "--id", "ask noor", "--due", "2027-01-11");
+  const answered = await a.json(
+    "act",
+    "answer",
+    "--questionId",
+    "unique",
+    "--text",
+    "Yes.",
+    "--from",
+    "self",
+  );
+  assert.equal(answered.made[0].kind, "answer");
+  assert.match(
+    await a.ok("show", "probe"),
+    /Is the basis unique\? {2}\(1 answer\)/,
+  );
+  assert.match(
+    await a.ok("show", "probe"),
+    /Ask Noor {2}\[Noor Haddad, 2027-01-11, open\]/,
+  );
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
+  const people = await a.ok("list", "people", "--project", "probe");
+  assert.match(people, /Ada Park/);
+  assert.match(people, /Noor Haddad/);
+  assert.doesNotMatch(people, /Sam/);
+  assert.doesNotMatch(await a.ok("people"), /Sam/);
+  assert.match(await a.ok("people", "sam"), /Sam Okafor/);
+  assert.match(await a.ok("coming", "--project", "probe"), /Ask Noor/);
+  const flag = await a.sri("projects", "--open");
+  assert.match(flag.stderr, /There is no option --open here/);
+
+  // What is wrong is said so that it can be put right.
+  const cases = [
+    [["act", "save-plam", "--id", "x"], /There is no action "save-plam"/],
+    [
+      ["act", "save-plan", "--id", "basis", "--colour", "red"],
+      /save-plan has no field "colour"/,
+    ],
+    [
+      ["act", "save-plan", "--id", "basis", "--minutes", "2"],
+      /minutes: it takes whole number \(from 5 to 1440\)/,
+    ],
+    [
+      ["act", "save-plan", "--id", "basis", "--date", "next Tuesday"],
+      /date: it takes day \(YYYY-MM-DD\) \| null/,
+    ],
+    [
+      ["act", "save-plan", "--id", "nothing like it"],
+      /There is no thing "nothing like it"/,
+    ],
+    [["show", "i"], /is more than one thing/],
+    [
+      ["notes", "replace", "probe", "--old", "absent", "--new", "x"],
+      /do not have that text/,
+    ],
+    [
+      ["act", "delete-task", "--projectId", "probe", "--id", made.topic],
+      /not found/i,
+    ],
+    [["plan-meeting"], /plan-meeting is an action: sri act plan-meeting/],
+  ];
+  for (const [words, said] of cases) {
+    // eslint-disable-next-line no-await-in-loop
+    const failed = await a.sri(...words);
+    assert.equal(failed.code, 1, words.join(" "));
+    assert.match(failed.stderr, said, words.join(" "));
+  }
+
+  // Nothing was changed by any of those.
+  assert.equal((await a.json("show", made.meeting)).minutes, 60);
+});
+
+test("an agent and a person change the same project, and both changes stand", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  const mine = await computer(t, a.service);
+  await a.ok("notes", "set", "probe", "One.\nTwo.\nThree.");
+  let library = await mine.sync();
+  assert.equal(library.projects[0].notes, "One.\nTwo.\nThree.");
+  assert.equal(library.plans[0].title, "Basis sync");
+  // What an agent wrote is marked as written through it.
+  const docs = a.service.request(11, "GET", `/projects/${made.id}`).body.docs;
+  assert.ok(
+    docs.every((doc) => doc.kind === "person" || doc.updated_via === agentName),
+  );
+
+  // The person changes the first line and adds a to-do while the agent,
+  // which has not read that yet, changes the last line and adds another.
+  const before = mine.store.read().projects[0];
+  mine.store.act({
+    type: "save-project",
+    id: made.id,
+    title: before.title,
+    description: before.description,
+    notes: "One, by the person.\nTwo.\nThree.",
+    tasks: before.tasks,
+  });
+  mine.store.act({
+    type: "add-task",
+    projectId: made.id,
+    text: "The person's",
+    ownerId: null,
+    planId: null,
+    due: null,
+  });
+  // The person's app sends it just as the agent's change is under way.
+  let raced = false;
+  a.world.before = async (method, address) => {
+    if (!raced && method === "POST" && address.endsWith("/docs")) {
+      raced = true;
+      await mine.sync();
+    }
   };
 
-  const json = async (...words) => JSON.parse(await ok(...words, "--json"));
-  return {service, world, sri, ok, json, me, home};
-}
+  await a.ok(
+    "notes",
+    "replace",
+    "probe",
+    "--old",
+    "Three.",
+    "--new",
+    "Three, by the agent.",
+  );
+  a.world.before = undefined;
+  await a.ok(
+    "act",
+    "add-task",
+    "--projectId",
+    "probe",
+    "--text",
+    "The agent's",
+  );
+  library = await mine.sync();
+  assert.equal(
+    library.projects[0].notes,
+    "One, by the person.\nTwo.\nThree, by the agent.",
+  );
+  assert.deepEqual(
+    library.projects[0].tasks.map((task) => task.text).toSorted(),
+    ["The agent's", "The person's"],
+  );
+  assert.equal(
+    (await a.json("notes", "probe")).notes,
+    library.projects[0].notes,
+  );
+
+  // What others changed since the agent last asked, and not its own.
+  assert.match(await a.ok("changes"), /Noted how things stand/);
+  await a.ok(
+    "act",
+    "add-task",
+    "--projectId",
+    "probe",
+    "--text",
+    "Another of the agent's",
+  );
+  mine.store.act({
+    type: "plan-summary",
+    id: made.meeting,
+    summary: "The person's summary.",
+  });
+  await mine.sync();
+  const changes = await a.ok("changes");
+  assert.match(changes, /changed "Basis sync"/);
+  assert.match(changes, /summary: nothing -> "The person's summary\."/);
+  assert.doesNotMatch(changes, /Another of the agent's/);
+  assert.match(await a.ok("changes"), /Nothing changed since you last asked/);
+
+  // What the agent removed it can put back.
+  const removed = await a.ok("act", "delete-question", "--id", "unique");
+  const entry = /sri restore (\d+)/.exec(removed)[1];
+  assert.equal((await mine.sync()).questions.length, 0);
+  assert.match(await a.ok("log"), new RegExp(`${entry}  .*delete-question`));
+  assert.equal((await mine.sync()).plans[0].items.length, 0);
+  mine.store.act({type: "plan-decision", id: made.meeting, decision: "stop"});
+  await mine.sync();
+  await a.ok("restore", entry);
+  assert.match(
+    await a.ok("log"),
+    /restore \d+\n.*questions:\n.*added "Is the basis unique\?"/s,
+  );
+  assert.match(await a.ok("log"), /delete-question {2}\(put back since\)/);
+  assert.doesNotMatch(await a.ok("changes"), /Is the basis unique/);
+  // With its place on the meeting's agenda, and around what the person
+  // changed on that meeting since.
+  library = await mine.sync();
+  assert.equal(library.questions[0].text, "Is the basis unique?");
+  assert.equal(library.plans[0].items[0].questionId, made.topic);
+  assert.equal(library.plans[0].decision, "stop");
+  assert.equal(library.plans[0].summary, "The person's summary.");
+
+  // Who is in a project is the service's to say, as in the app.
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
+  assert.deepEqual(
+    a.service.request(11, "GET", `/projects/${made.id}`).body.members,
+    [
+      {user_id: 11, role: "owner"},
+      {user_id: 12, role: "member"},
+    ],
+  );
+  const noors = await computer(t, a.service, 12);
+  assert.equal((await noors.sync()).projects[0].title, "Probe the basis");
+  const nobody = await a.sri(
+    "act",
+    "add-member",
+    "--id",
+    "probe",
+    "--name",
+    "Nobody Known",
+  );
+  assert.match(nobody.stderr, /Only someone with a Zulip account/);
+});
+
+test("what is in no project, and what only the person's app can do", async (t) => {
+  const a = await agent(t);
+  const mine = await computer(t, a.service);
+  // Until the person says so, an agent sees projects only.
+  assert.match(await a.ok("whoami"), /What is in no project you do not see/);
+  const early = await a.sri(
+    "act",
+    "save-sprint",
+    "--sprint",
+    '{"label":"W","start":"2027-01-04","end":"2027-01-29"}',
+  );
+  assert.equal(early.code, 1);
+  assert.match(
+    early.stderr,
+    /in no project, or that is kept only on the person's computer/,
+  );
+  assert.equal(mine.store.read().schedule, null);
+
+  mine.store.act({type: "agents", see: true, act: false});
+  mine.store.act({
+    type: "save-event",
+    id: null,
+    label: "Retreat",
+    date: "2027-02-10",
+    end: null,
+    place: "",
+    detail: "",
+  });
+  const file = path.join(a.home, "Findings.md");
+  await fs.writeFile(file, "# Findings\n");
+  await mine.store.importFiles([file], null, false);
+  mine.share.held = () => [
+    {
+      id: "meeting 1",
+      title: "Standup",
+      start: "2026-12-29T10:00:00.000Z",
+      status: "done",
+      participants: ["Ada Park"],
+      research: false,
+      problem: "",
+      notes: "We agreed on the probe.",
+      notesShared: false,
+      approved: false,
+      brief: null,
+      driveUrl: null,
+      censored: [],
+      approvable: false,
+      reason: "",
+      reviewer: "",
+      locked: false,
+      sriUrl: null,
+      transcript: "Ada: let us keep the probe.",
+      transcriptShared: null,
+    },
+  ];
+  await mine.sync();
+  const place = mine.store.read().agents.space;
+  const paper = mine.store.read().papers[0];
+  a.service.request(
+    11,
+    "PUT",
+    `/projects/${place}/files/${paper.id}`,
+    Buffer.from("# Findings\n"),
+  );
+
+  assert.match(
+    await a.ok("whoami"),
+    /You also see what is in no project.*does not act for you/s,
+  );
+  assert.match(await a.ok("list", "events"), /Retreat/);
+  await a.ok(
+    "act",
+    "save-event",
+    "--id",
+    "retreat",
+    "--label",
+    "Winter retreat",
+  );
+  await a.ok(
+    "act",
+    "ask",
+    "--text",
+    "A topic of no project",
+    "--detail",
+    "",
+    "--projectId",
+    "null",
+  );
+  assert.match(await a.ok("held"), /meeting 1 {2}2026-12-29T10:00 {2}Standup/);
+  assert.match(
+    await a.ok("held", "standup"),
+    /notes: We agreed on the probe\./,
+  );
+  assert.match(
+    await a.ok("held", "standup", "--transcript"),
+    /Ada: let us keep the probe\./,
+  );
+  assert.match(await a.ok("file", "list"), /Findings\.md {2}11 bytes/);
+  const out = path.join(a.home, "fetched.md");
+  await a.ok("file", "get", paper.id.slice(0, 8), "--out", out);
+  assert.equal(await fs.readFile(out, "utf8"), "# Findings\n");
+
+  // The app, opened again, has the agent's changes, and what is the
+  // app's alone on the service is as the app left it.
+  let library = await mine.sync();
+  assert.equal(library.events[0].label, "Winter retreat");
+  assert.equal(library.questions[0].text, "A topic of no project");
+  assert.equal(library.papers.length, 1);
+  const kinds = () =>
+    [...a.service.projects.get(place).docs.values()]
+      .filter((doc) => doc.body !== null)
+      .map((doc) => doc.kind)
+      .toSorted();
+  assert.deepEqual(kinds(), [
+    "event",
+    "held",
+    "paper",
+    "question",
+    "space",
+    "transcript",
+  ]);
+  assert.ok(
+    [...a.service.projects.get(place).docs.values()]
+      .filter((doc) =>
+        ["space", "held", "transcript", "paper"].includes(doc.kind),
+      )
+      .every((doc) => doc.updated_via === ""),
+    "the agent wrote over what is the app's",
+  );
+
+  // What only the app can do is refused until the person lets it act.
+  const refused = await a.sri(
+    "app",
+    "calendar",
+    "--meeting",
+    "x",
+    "--what",
+    "send",
+  );
+  assert.equal(refused.code, 1);
+  const unasked = await a.sri("act", "delete-paper", "--id", "findings");
+  assert.match(unasked.stderr, /does not act for agents/);
+  mine.store.act({type: "agents", see: true, act: true});
+  await mine.sync();
+  const asked = await a.json("act", "delete-paper", "--id", paper.title);
+  assert.equal(asked.state, "asked");
+  assert.match(
+    await a.ok("app", "list"),
+    /asked {4}act {2}delete-paper of artifact/,
+  );
+  // The app, open, does it and says how it went.
+  await mine.sync();
+  const [request] = mine.share.requests();
+  assert.equal(request.via, agentName);
+  assert.deepEqual(sriActionSchema.parse(request.request.args.action), {
+    type: "delete-paper",
+    id: paper.id,
+  });
+  mine.store.act(request.request.args.action);
+  mine.share.answer(request.id, {
+    ...request.request,
+    state: "done",
+    result: "Artifact removed.",
+    doneAt: new Date().toISOString(),
+  });
+  await mine.sync();
+  assert.match(
+    await a.ok("app", "show", asked.asked.slice(0, 8)),
+    /state: done\n.*\nresult: Artifact removed\./,
+  );
+  assert.match(await a.ok("file", "list"), /no artifacts/);
+
+  // Switched off again, the agent's library has nothing of it any more.
+  mine.store.act({type: "agents", see: false, act: false});
+  a.service.projects.delete(place); // As the window takes the place away.
+  assert.match(await a.ok("whoami"), /What is in no project you do not see/);
+  assert.match(await a.ok("list", "events"), /None|Nothing/);
+  library = await mine.sync();
+  assert.equal(library.events[0].label, "Winter retreat");
+});
+
+test("after a meeting: which wait, what to hold the notes against, and proposals in the app's own form", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  await a.ok(
+    "act",
+    "save-plan",
+    "--id",
+    made.meeting,
+    "--date",
+    "2026-12-28",
+    "--time",
+    "10:00",
+    "--zone",
+    "Europe/Amsterdam",
+    "--planType",
+    "checkpoint",
+  );
+  await a.ok(
+    "act",
+    "add-task",
+    "--projectId",
+    "probe",
+    "--text",
+    "Repeat the sweep",
+    "--ownerId",
+    "me",
+  );
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
+  const now = () => new Date("2026-12-30T12:00:00Z");
+  a.world.now = now;
+  const waiting = await a.json("meeting", "waiting");
+  assert.equal(waiting.meetings.length, 1);
+  assert.equal(waiting.meetings[0].id, made.meeting);
+  assert.equal(waiting.meetings[0].start, "2026-12-28T09:00:00.000Z");
+  const context = await a.json("meeting", "context", made.meeting);
+  assert.equal(context.meeting.title, "Basis sync");
+  assert.deepEqual(context.people.toSorted(), ["Ada Park", "Noor Haddad"]);
+  assert.equal(context.questions[0].id, made.topic);
+  assert.equal(context.open[0].text, "Repeat the sweep");
+  assert.equal(context.type, "checkpoint");
+
+  const todo = context.open[0].id;
+  const cards = await a.file({
+    from: "the Meet transcript of 28 December",
+    cards: [
+      {
+        kind: "todo",
+        text: "Write the probe",
+        owner: "Noor Haddad",
+        due: "2027-01-05",
+      },
+      {kind: "status", step: todo.slice(0, 8), status: "done"},
+      {kind: "outcome", question: "unique", text: "It is unique."},
+      {kind: "decision", text: "Keep the linear probe."},
+      {kind: "post", text: "A short summary."},
+    ],
+  });
+  // One card wrong, and nothing is put on the meeting.
+  const wrong = await a.file({
+    from: "x",
+    cards: [
+      {kind: "todo", text: "Fine"},
+      {kind: "status", step: todo, status: "finished"},
+      {kind: "outcome", question: "no such topic", text: "x"},
+    ],
+  });
+  const refused = await a.sri("meeting", "propose", made.meeting, wrong);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /Nothing was put on the meeting/);
+  assert.match(refused.stderr, /card 2 \(status\): status/);
+  assert.match(
+    refused.stderr,
+    /card 3 \(outcome\): There is no topic "no such topic"/,
+  );
+  assert.equal((await a.json("show", made.meeting)).follow, null);
+
+  // What the app's form would let pass as nothing is said instead.
+  const loose = await a.file({
+    from: "x",
+    cards: [
+      {kind: "todo", text: "A", due: "8 January"},
+      {kind: "todo", text: "B", due: "2027-02-30", owner: "Nobody Atall"},
+      {kind: "todo", text: "C", colour: "red"},
+    ],
+  });
+  const strict = await a.sri("meeting", "propose", made.meeting, loose);
+  assert.equal(strict.code, 1);
+  assert.match(
+    strict.stderr,
+    /card 1 \(todo\): due: "8 January" is not something it takes/,
+  );
+  assert.match(
+    strict.stderr,
+    /card 2 \(todo\): due: there is no day 2027-02-30/,
+  );
+  assert.match(
+    strict.stderr,
+    /card 2 \(todo\): "Nobody Atall" is not one of the people who can be named: /,
+  );
+  assert.match(strict.stderr, /card 3 \(todo\): it has no "colour"/);
+  const nameless = await a.sri(
+    "meeting",
+    "propose",
+    made.meeting,
+    await a.file({cards: [{kind: "decision", text: "D"}]}),
+  );
+  assert.match(nameless.stderr, /with "from" saying what you read/);
+  // A dry run puts nothing on the meeting.
+  assert.match(
+    await a.ok("meeting", "propose", made.meeting, cards, "--check"),
+    /The file is in order: 5 cards/,
+  );
+  assert.equal((await a.json("show", made.meeting)).follow, null);
+
+  const put = await a.json("meeting", "propose", "basis sync", cards);
+  assert.equal(put.cards.length, 5);
+  // A person's app reads the cards and says yes to one, with its own code.
+  const mine = await computer(t, a.service);
+  let library = await mine.sync();
+  const plan = library.plans[0];
+  assert.equal(plan.held, true);
+  assert.equal(plan.follow.by, agentName);
+  assert.deepEqual(
+    plan.follow.cards.map((card) => [card.kind, card.state]),
+    [
+      ["todo", "proposed"],
+      ["status", "proposed"],
+      ["outcome", "proposed"],
+      ["decision", "proposed"],
+      ["post", "proposed"],
+    ],
+  );
+  assert.equal(plan.follow.cards[1].stepId, todo);
+  assert.equal(plan.follow.cards[2].questionId, made.topic);
+  mine.store.act({
+    type: "follow-accept",
+    id: plan.id,
+    cardId: plan.follow.cards[0].id,
+    by: "Ada Park",
+  });
+  library = await mine.sync();
+  assert.ok(
+    library.projects[0].tasks.some((task) => task.text === "Write the probe"),
+  );
+
+  // Cards nobody decided yet are in the way; with cards, it waits no more.
+  const again = await a.sri("meeting", "propose", made.meeting, cards);
+  assert.match(
+    again.stderr,
+    /nobody has decided yet, put there by Claude in a test on /,
+  );
+  assert.equal((await a.json("meeting", "waiting")).meetings.length, 0);
+  assert.equal(
+    (await a.json("meeting", "waiting", "--all")).meetings.length,
+    1,
+  );
+  assert.match(await a.ok("meeting", "propose", "--form"), /"renegotiated"/);
+
+  // A checkpoint a day ahead with no memo.
+  await a.ok(
+    "act",
+    "plan-meeting",
+    "--projectId",
+    "probe",
+    "--questionId",
+    "null",
+    "--title",
+    "Checkpoint two",
+    "--planType",
+    "checkpoint",
+  );
+  await a.ok(
+    "act",
+    "save-plan",
+    "--id",
+    "checkpoint two",
+    "--date",
+    "2026-12-31",
+    "--time",
+    "09:00",
+    "--zone",
+    "Europe/Amsterdam",
+  );
+  const missing = await a.json("meeting", "missing-memos");
+  assert.deepEqual(
+    missing.meetings.map((one) => one.title),
+    ["Checkpoint two"],
+  );
+  await a.ok(
+    "act",
+    "plan-memo",
+    "--id",
+    "checkpoint two",
+    "--memo",
+    '{"state": "On track."}',
+  );
+  assert.equal((await a.json("meeting", "missing-memos")).meetings.length, 0);
+
+  // Proposals that wait on a meeting nobody owns: nobody is told of them,
+  // so what is due lists them apart for the agent to tell its person.
+  assert.doesNotMatch(await a.ok("due"), /Nobody owns/);
+  await a.ok("act", "plan-owner", "--id", made.meeting, "--ownerId", "null");
+  const due = await a.ok("due");
+  assert.match(
+    due,
+    /Nothing is due or owed\.\n\nNobody owns these meetings, so nobody is told that proposals wait on them:\n {2}[\da-f]{8} {2}Basis sync {2}\(Probe the basis\): 4 proposals nobody has decided\n {2}Tell the person\./,
+  );
+  assert.deepEqual(
+    (await a.json("due")).unowned.map((one) => [one.title, one.proposals]),
+    [["Basis sync", 4]],
+  );
+  await a.ok("act", "plan-owner", "--id", made.meeting, "--ownerId", "me");
+  assert.doesNotMatch(await a.ok("due"), /Nobody owns/);
+});
+
+test("the built file runs on its own and lists the app's actions", async () => {
+  const file = new URL("../sri-cli/sri.mjs", import.meta.url).pathname;
+  const node = promisify(execFile);
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-built-"));
+  try {
+    const env = {...process.env, SRI_HOME: home, NODE_OPTIONS: ""};
+    const help = await node(process.execPath, [file, "help"], {env});
+    assert.match(help.stdout, /sri actions/);
+    const listed = JSON.parse(
+      (await node(process.execPath, [file, "actions", "--json"], {env})).stdout,
+    );
+    assert.equal(listed.actions.length, sriActionSchema.options.length);
+    const one = await node(process.execPath, [file, "actions", "plan-sprint"], {
+      env,
+    });
+    assert.match(one.stdout, /--meetings: list/);
+    await assert.rejects(
+      node(process.execPath, [file, "projects"], {env}),
+      /Not signed in/,
+    );
+  } finally {
+    await fs.rm(home, {recursive: true, force: true});
+  }
+});
+
+test("reading writes nothing, and a tool older than the app loses nothing of what it does not know", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  await a.ok(
+    "act",
+    "add-task",
+    "--projectId",
+    "probe",
+    "--text",
+    "Write it up",
+  );
+  // A newer app wrote things this tool's forms do not have: a field of the
+  // meeting, a field of a to-do, a kind of document.
+  const docs = a.service.projects.get(made.id).docs;
+  const plan = docs.get(`plan/${made.meeting}`);
+  plan.body.venue = {room: "B2", floor: 3};
+  const about = docs.get(`project/${made.id}`);
+  about.body.tasks[0].colour = "red";
+  about.body.budget = 12;
+  const {summary: _, ...older} = plan.body;
+  // And an older app wrote a document without a field this tool has.
+  plan.body = older;
+  for (const doc of [plan, about]) {
+    doc.version += 1;
+    doc.rev = a.service.projects.get(made.id).rev += 1;
+    doc.updated_via = "";
+  }
+
+  a.service.request(11, "POST", `/projects/${made.id}/docs`, {
+    changes: [{kind: "budget", id: "2027", body: {euros: 5}, base: 0}],
+  });
+  const stands = kept(a.service);
+  await a.ok("projects");
+  await a.ok("show", "probe");
+  await a.ok("show", "basis sync");
+  await a.ok("changes");
+  await a.ok("meeting", "waiting");
+  assert.equal(kept(a.service), stands, "reading wrote to the service");
+
+  // A change sends the document it changed, and no other.
+  await a.ok(
+    "act",
+    "plan-decision",
+    "--id",
+    "basis sync",
+    "--decision",
+    "pivot",
+  );
+  assert.equal(plan.version, docs.get(`plan/${made.meeting}`).version - 1);
+  assert.equal(docs.get(`project/${made.id}`).version, about.version);
+  await a.ok(
+    "act",
+    "set-task",
+    "--projectId",
+    "probe",
+    "--id",
+    "write it up",
+    "--status",
+    "done",
+  );
+  await a.ok("act", "add-task", "--projectId", "probe", "--text", "Another");
+  const now = {
+    plan: docs.get(`plan/${made.meeting}`).body,
+    project: docs.get(`project/${made.id}`).body,
+  };
+  assert.equal(now.plan.decision, "pivot");
+  assert.deepEqual(now.plan.venue, {room: "B2", floor: 3});
+  assert.equal(now.project.budget, 12);
+  assert.equal(now.project.tasks.length, 2);
+  assert.equal(now.project.tasks[0].status, "done");
+  assert.equal(now.project.tasks[0].colour, "red");
+  assert.deepEqual(docs.get("budget/2027").body, {euros: 5});
+});
+
+test("what a change brings with it outside the library is posted by the bot, or left owed and done later", async (t) => {
+  const a = await agent(t);
+  const channel = "https://chat.invalid/#narrow/channel/5-probe";
+  const made = await a.act("create-project", {
+    title: "Probe the basis",
+    description: "",
+    channel,
+  });
+  const id = made.made[0].id;
+  // The project's first meeting, planned with no app open: the thread its
+  // meetings are posted in is opened by the bot, for the person, and the
+  // project names it.
+  const planned = await a.json(
+    "act",
+    "plan-meeting",
+    "--projectId",
+    "probe",
+    "--questionId",
+    "null",
+    "--title",
+    "Basis sync",
+  );
+  assert.deepEqual(planned.effects, [
+    {what: "meetings-thread", about: id, done: true, owed: false, reason: ""},
+  ]);
+  assert.equal(a.service.posts.length, 1);
+  // The agent is told what was posted and where, and its log has it.
+  assert.match(
+    await a.ok("log"),
+    /plan-meeting\n(?:.*\n)*.*Posted in Zulip by the overlay's bot.*the thread for the project's meetings, at https:\/\/chat\.invalid\/#narrow\/channel\/5-probe\/topic\/Meetings\/near\/9000\.\n.*The person is told: the post's first line mentions them, so Zulip notifies them\.\n.*In the topic "Meetings", under the bot's own first line \("For Ada Park, via their Claude \(Claude in a test\)\."\), it says:\n.*\*\*The meetings of Probe the basis\*\*/,
+  );
+  assert.match(
+    await a.ok("actions", "plan-meeting"),
+    /After it, as in the app: the thread for the project's meetings is opened in Zulip/,
+  );
+  const [post] = a.service.posts;
+  assert.equal(post.for, 11);
+  assert.equal(post.via, agentName);
+  assert.equal(post.stream_id, 5);
+  assert.equal(post.topic, "Meetings");
+  assert.match(
+    post.content,
+    /\*\*The meetings of Probe the basis\*\* are posted in this thread/,
+  );
+  const mine = await computer(t, a.service);
+  let library = await mine.sync();
+  assert.equal(
+    library.projects[0].meetings,
+    `${channel}/topic/Meetings/near/${post.answer.message_id}`,
+  );
+  assert.deepEqual(library.projects[0].owed, []);
+  // A second meeting opens no second thread.
+  await a.ok(
+    "act",
+    "plan-meeting",
+    "--projectId",
+    "probe",
+    "--questionId",
+    "null",
+    "--title",
+    "Another",
+  );
+  assert.equal(a.service.posts.length, 1);
+
+  // A topic's thread, where the bot cannot post: said, and left owed.
+  a.service.refusePosts =
+    "the bot is not in that channel: someone in a private channel has to add Overlay to it";
+  const asked = await a.sri(
+    "act",
+    "ask",
+    "--projectId",
+    "probe",
+    "--text",
+    "Is the basis unique?",
+    "--json",
+  );
+  assert.equal(asked.code, 0, asked.stderr);
+  const topic = JSON.parse(asked.stdout);
+  assert.equal(topic.effects[0].done, false);
+  assert.equal(topic.effects[0].owed, true);
+  assert.match(topic.effects[0].reason, /the bot is not in that channel/);
+  const said = await a.ok(
+    "act",
+    "ask",
+    "--projectId",
+    "probe",
+    "--text",
+    "Does it scale?",
+  );
+  assert.match(
+    said,
+    /Not posted: the topic's own thread, because the bot is not in that channel.*noted on the project as owed/s,
+  );
+  library = await mine.sync();
+  assert.equal(library.questions[0].threads.length, 0);
+  assert.equal(library.projects[0].owed.length, 2);
+  const [owed] = library.projects[0].owed;
+  assert.equal(owed.what, "topic-thread");
+  assert.equal(owed.about, library.questions[0].id);
+  assert.equal(owed.for, 11);
+  assert.equal(owed.via, agentName);
+  assert.match(owed.reason, /the bot is not in that channel/);
+  assert.match(
+    await a.ok("show", "probe"),
+    /owed:\n {2}- .*\n {4}what: topic-thread/,
+  );
+  const listed = await a.json("due", "--list");
+  assert.deepEqual(
+    listed.due.map((one) => one.what),
+    ["topic-thread", "topic-thread"],
+  );
+
+  // The bot let in, sri due does the one; the person's own app, opened,
+  // would do the other: what is owed for them is theirs to do.
+  a.service.refusePosts = undefined;
+  mine.store.act({
+    type: "save-question",
+    id: library.questions[1].id,
+    text: library.questions[1].text,
+    detail: "",
+    projectId: id,
+    askedBy: "",
+    threads: [`${channel}/topic/Does.20it.20scale.3F/near/77`],
+  });
+  library = await mine.sync();
+  assert.equal(
+    library.projects[0].owed.length,
+    1,
+    "done by the app, it is owed no more",
+  );
+  const done = await a.ok("due");
+  assert.match(
+    done,
+    /the topic's own thread, of topic "Is the basis unique\?".*owed since/,
+  );
+  assert.match(done, /Posted in Zulip by the overlay's bot/);
+  assert.equal(a.service.posts.length, 2);
+  assert.equal(a.service.posts[1].topic, "Is the basis unique?");
+  library = await mine.sync();
+  assert.deepEqual(library.projects[0].owed, []);
+  assert.equal(library.questions[0].threads.length, 1);
+  assert.match(await a.ok("due"), /Nothing is due or owed/);
+
+  // By the clock: a checkpoint a day ahead with no memo, the person's own.
+  // Reminding the project's people of it is the person's app's alone: it
+  // goes only where the project's Zulip channel is private, which only the
+  // app can tell, and it waits in Zulip from the person's own account. The
+  // tool says how it stands, and sends, schedules and notes nothing.
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
+  await a.ok(
+    "act",
+    "save-plan",
+    "--id",
+    "basis sync",
+    "--date",
+    "2026-12-31",
+    "--time",
+    "09:00",
+    "--zone",
+    "Europe/Amsterdam",
+    "--planType",
+    "checkpoint",
+  );
+  a.world.now = () => new Date("2026-12-30T12:00:00Z");
+  assert.match(
+    await a.ok("due"),
+    /^Nothing is due or owed\.\n\nThe memo of these checkpoints of the person's is due and not written\. Reminding the project's people of it is their app's alone, not yours and not the bot's:\n.*Basis sync {2}\(Probe the basis\), 2026-12-31 09:00: no reminder waits in Zulip\. The person's app sends it when it is next open before the meeting, and only where the project's Zulip channel is private\.\n.*Nothing is posted for these and nothing is noted as owed\./,
+  );
+  assert.equal(a.service.posts.length, 2, "the bot was asked for nothing");
+  library = await mine.sync();
+  const checkpoint = library.plans.find((plan) => plan.title === "Basis sync");
+  assert.equal(checkpoint.reminded, "");
+  assert.equal(checkpoint.scheduled, null);
+  assert.deepEqual(library.projects[0].owed, []);
+  // Nor is it noted by hand: not as owed, and not as sent or as waiting,
+  // which are the app's own notes.
+  const owing = await a.sri(
+    "act",
+    "owe",
+    "--projectId",
+    "probe",
+    "--what",
+    "memo-reminder",
+    "--about",
+    "basis sync",
+  );
+  assert.equal(owing.code, 1);
+  assert.match(
+    owing.stderr,
+    /what: it takes "meetings-thread" \| "topic-thread" \| "proposals-ready" \| "calendar"/,
+  );
+  for (const type of ["plan-reminded", "plan-scheduled"]) {
+    // eslint-disable-next-line no-await-in-loop
+    const refused = await a.sri("act", type, "--id", "basis sync");
+    assert.equal(refused.code, 1, type);
+    assert.match(refused.stderr, /is not an agent's to run\. It is the app's/);
+  }
+
+  assert.match(
+    await a.ok("actions", "owe"),
+    /The reminder that a checkpoint's memo is due is not among them/,
+  );
+  assert.match(
+    await a.ok("help", "due"),
+    /The reminder that a checkpoint's memo is due is not yours, and not the\nbot's: it is the app's alone, of the person whose meeting it is\./,
+  );
+  // The person's app has put the reminder in Zulip ahead of time, from
+  // their own account: the tool says that it waits there, and a change
+  // the agent makes to the meeting leaves the app's note of it as it is.
+  const scheduled = {
+    by: 11,
+    at: "2026-12-30T08:00:00.000Z",
+    ids: [{to: 12, id: 501}],
+  };
+  mine.store.act({type: "plan-scheduled", id: checkpoint.id, scheduled});
+  await mine.sync();
+  const waits = await a.json("due");
+  assert.deepEqual(waits.due, []);
+  assert.deepEqual(
+    waits.reminders.map((one) => [one.title, one.scheduled, one.scheduledFor]),
+    [["Basis sync", 1, scheduled.at]],
+  );
+  assert.match(
+    await a.ok("due"),
+    /Basis sync.*: 1 reminder was put in Zulip ahead of time, from the person's own account, for 2026-12-30 08:00 UTC: Zulip sends it whether or not an app is open\./,
+  );
+  await a.ok("act", "plan-part-add", "--id", "basis sync", "--title", "Round");
+  library = await mine.sync();
+  assert.deepEqual(
+    library.plans.find((plan) => plan.id === checkpoint.id).scheduled,
+    scheduled,
+  );
+  assert.equal(a.service.posts.length, 2);
+  // Once the app notes that the people were reminded, nothing is said of
+  // it any more.
+  mine.store.act({type: "plan-scheduled", id: checkpoint.id, scheduled: null});
+  mine.store.act({type: "plan-reminded", id: checkpoint.id});
+  await mine.sync();
+  assert.equal(await a.ok("due"), "Nothing is due or owed.\n");
+
+  // A mention of many in what is posted: the bot makes it silent, and the
+  // tool says so.
+  const loud = await a.ok(
+    "act",
+    "ask",
+    "--projectId",
+    "probe",
+    "--text",
+    "Shall we tell @**all**?",
+    "--detail",
+    "Asking @**all** and the @*core team*, and @**Noor Haddad**.",
+  );
+  assert.match(
+    loud,
+    /The bot notifies nobody in bulk for an agent: @\*\*all\*\*, @\*core team\* were made silent/,
+  );
+  assert.match(
+    loud,
+    /it says:\n {4}\*\*Shall we tell @_\*\*all\*\*\?\*\*\n {4}Asking @_\*\*all\*\* and the @_\*core team\*, and @\*\*Noor Haddad\*\*\./,
+  );
+  assert.equal(
+    a.service.posts.at(-1).content,
+    "**Shall we tell @_**all**?**\nAsking @_**all** and the @_*core team*, and @**Noor Haddad**.",
+  );
+
+  // The calendar: the event to make is handed over and owed until linked.
+  const event = await a.json("meeting", "event", "basis sync");
+  assert.equal(event.start, "2026-12-31T08:00:00.000Z");
+  assert.match(event.summary, /Basis sync/);
+  assert.match(event.then, /sri act plan-attach --id /);
+  library = await mine.sync();
+  assert.deepEqual(
+    library.projects[0].owed.map((one) => one.what),
+    ["calendar"],
+  );
+  assert.match(
+    await a.ok("due"),
+    /the meeting's event in Google Calendar.*owed since.*Make it in the person's own Google Calendar.*as things stand nobody else makes it/s,
+  );
+  await a.ok(
+    "act",
+    "plan-attach",
+    "--id",
+    "basis sync",
+    "--mine",
+    "true",
+    "--occurrence",
+    JSON.stringify({
+      id: "event-9",
+      date: "2026-12-31",
+      time: "09:00",
+      zone: "Europe/Amsterdam",
+      minutes: 60,
+      url: "https://calendar.invalid/e/9",
+      meet: "https://meet.invalid/abc",
+    }),
+  );
+  library = await mine.sync();
+  assert.deepEqual(library.projects[0].owed, []);
+  assert.match(await a.ok("due"), /Nothing is due or owed/);
+});
+
+test("what an agent does is marked as done through it, and it casts the person's one vote", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  await a.ok(
+    "act",
+    "add-task",
+    "--projectId",
+    "probe",
+    "--text",
+    "Write it up",
+  );
+  await a.ok("act", "set-task", "--id", "write it up", "--status", "done");
+  const todo = await a.json("show", "write it up");
+  assert.equal(
+    todo.history.at(-1).by,
+    `Ada Park, through their agent ${agentName}`,
+  );
+  const lied = await a.sri(
+    "act",
+    "set-task",
+    "--id",
+    "write it up",
+    "--status",
+    "open",
+    "--by",
+    "Ada Park",
+  );
+  assert.equal(lied.code, 1);
+  assert.match(lied.stderr, /"by" is not yours to say/);
+  // Saying yes is the person's own: an agent proposes, and its yes to a
+  // proposal or to a charter is refused, with what the person can do.
+  const cards = await a.file({
+    from: "the notes",
+    cards: [{kind: "decision", text: "Keep the probe."}],
+  });
+  const put = await a.json("meeting", "propose", made.meeting, cards);
+  const yes = [
+    "act",
+    "follow-accept",
+    "--id",
+    made.meeting,
+    "--cardId",
+    put.cards[0].id,
+  ];
+  await a.ok(
+    "act",
+    "plan-charter",
+    "--id",
+    made.meeting,
+    "--charter",
+    '{"object": "A probe."}',
+  );
+  for (const words of [
+    yes,
+    ["act", "plan-charter-approve", "--id", made.meeting],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const refused = await a.sri(...words);
+    assert.equal(refused.code, 1, words.join(" "));
+    assert.match(
+      refused.stderr,
+      /is the person's own yes, and they have not said that an agent may give it/,
+    );
+    assert.match(refused.stderr, /"Let them say yes for me"/);
+  }
+
+  // Where there is nothing to say yes to, that is what is said.
+  const none = await a.sri(
+    "act",
+    "plan-charter-approve",
+    "--id",
+    made.meeting,
+    "--json",
+    "{}",
+  );
+  assert.match(none.stderr, /is the person's own yes/);
+  const other = (
+    await a.json(
+      "act",
+      "plan-meeting",
+      "--projectId",
+      "probe",
+      "--questionId",
+      "null",
+      "--title",
+      "No charter here",
+    )
+  ).made.find((one) => one.kind === "meeting").id;
+  const nothing = await a.sri("act", "plan-charter-approve", "--id", other);
+  assert.equal(nothing.code, 1);
+  assert.doesNotMatch(nothing.stderr, /this waits for their yes/);
+  assert.match(nothing.stderr, /charter|nothing there to say yes to/i);
+  assert.match(
+    await a.ok("actions", "follow-accept"),
+    /This is the person's own yes: sri act refuses it to an agent unless/,
+  );
+  let stands = await a.json("show", made.meeting);
+  assert.equal(stands.follow.cards[0].state, "proposed");
+  assert.equal(stands.charter.approvedBy ?? "", "");
+  assert.match(await a.ok("whoami"), /Saying yes is theirs alone/);
+  // Nor is a proposal put there as said yes to already.
+  const forged = await a.sri(
+    "act",
+    "plan-follow",
+    "--id",
+    made.meeting,
+    "--follow",
+    JSON.stringify({
+      by: "x",
+      from: "y",
+      cards: [
+        {
+          id: put.cards[0].id,
+          kind: "decision",
+          text: "Done.",
+          state: "accepted",
+          decidedBy: "Ada Park",
+        },
+      ],
+    }),
+  );
+  assert.equal(forged.code, 1);
+  assert.match(forged.stderr, /A proposal is put on a meeting as proposed/);
+  // The person says that their agents may: then it does, and the record
+  // says that it was the agent.
+  const mine = await computer(t, a.service);
+  mine.store.act({type: "agents", see: true, act: false, approve: true});
+  await mine.sync();
+  assert.match(await a.ok("whoami"), /You may say yes for them/);
+  await a.ok(...yes);
+  const meeting = await a.json("show", made.meeting);
+  assert.equal(meeting.follow.by, agentName);
+  assert.equal(
+    meeting.follow.cards[0].decidedBy,
+    `Ada Park, through their agent ${agentName}`,
+  );
+  assert.equal(
+    meeting.decisions[0].by,
+    `Ada Park, through their agent ${agentName}`,
+  );
+
+  // Votes: the person's own, never a second.
+  assert.match(
+    await a.ok(
+      "vote",
+      "topic",
+      "https://chat.invalid/#narrow/channel/5-probe/topic/basis/near/4242",
+      "up",
+    ),
+    /The person's vote is up, cast through you\. The topic's score is now 1\./,
+  );
+  a.service.request(12, "PUT", "/votes/topic/4242", {value: 1});
+  await a.ok("vote", "topic", "4242", "down");
+  assert.deepEqual(
+    [...a.service.votes.get("topic/4242")],
+    [
+      [11, {value: -1, via: agentName}],
+      [12, {value: 1, via: ""}],
+    ],
+  );
+  assert.match(
+    await a.ok("scores", "--topics", "4242"),
+    /topic 4242: score 0, the person's vote down \(cast through Claude in a test\)/,
+  );
+  assert.match(await a.ok("top"), /topic|Nothing has a score/);
+  assert.match(await a.ok("vote", "topic", "4242", "none"), /withdrawn/);
+  assert.equal(a.service.votes.get("topic/4242").size, 1);
+  const bad = await a.sri("vote", "topic", "the basis", "up");
+  assert.match(bad.stderr, /Say which message/);
+});
+
+test("nothing an agent asks deletes a calendar event the app did not make", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  const mine = await computer(t, a.service);
+  mine.store.act({type: "agents", see: true, act: true});
+  await mine.sync();
+  await a.ok(
+    "act",
+    "save-plan",
+    "--id",
+    made.meeting,
+    "--date",
+    "2027-01-12",
+    "--time",
+    "15:00",
+    "--zone",
+    "Europe/Amsterdam",
+  );
+  // An event the agent linked to is marked as linked to, whoever's it is.
+  await a.ok(
+    "act",
+    "plan-attach",
+    "--id",
+    made.meeting,
+    "--mine",
+    "true",
+    "--occurrence",
+    JSON.stringify({
+      id: "event-1",
+      date: "2027-01-12",
+      time: "15:00",
+      zone: "Europe/Amsterdam",
+      minutes: 60,
+      url: "https://calendar.invalid/e/1",
+      meet: "",
+    }),
+  );
+  const linked = (await a.json("show", made.meeting)).event;
+  assert.equal(linked.organiser, "Ada Park");
+  assert.equal(linked.foreign, false);
+  // With the app closed there is no way to it at all: no action cancels an
+  // event, and a meeting or a project that has one is not deleted.
+  const types = sriActionSchema.options.map(
+    (option) => option.shape.type.value,
+  );
+  assert.deepEqual(
+    types.filter(
+      (type) =>
+        /cancel|event$/.test(type) &&
+        type !== "save-event" &&
+        type !== "delete-event" &&
+        type !== "dismiss-event",
+    ),
+    [],
+  );
+  for (const words of [
+    ["act", "delete-plan", "--id", made.meeting],
+    ["app", "delete-project", "--project", made.id],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const gone = await a.sri(...words);
+    if (words[0] === "act") {
+      assert.equal(gone.code, 1);
+      assert.match(gone.stderr, /Cancel the meeting's calendar event first/);
+    }
+  }
+
+  // Through the app, cancelling deletes the event in the calendar: the
+  // tool does not ask for that of an event the app did not make.
+  const requests = () =>
+    [
+      ...a.service.projects.get(mine.store.read().agents.space).docs.values(),
+    ].filter((doc) => doc.kind === "request" && doc.body.do === "calendar");
+  const refused = await a.sri(
+    "app",
+    "calendar",
+    "--meeting",
+    "basis sync",
+    "--what",
+    "cancel",
+  );
+  assert.equal(refused.code, 1);
+  assert.match(
+    refused.stderr,
+    /is linked to an event that the app did not make.*would delete that event and tell everyone invited/s,
+  );
+  assert.equal(requests().length, 0);
+  // Of one the app itself made, it asks: that is what cancelling it means.
+  const own = (
+    await a.json(
+      "act",
+      "plan-meeting",
+      "--projectId",
+      "probe",
+      "--questionId",
+      "null",
+      "--title",
+      "Made by the app",
+    )
+  ).made.find((one) => one.kind === "meeting").id;
+  await mine.sync();
+  mine.store.setPlanEvent(own, {
+    id: "event-2",
+    url: "https://calendar.invalid/e/2",
+    meet: "",
+    invited: [],
+    sentAt: "2026-12-30T10:00:00.000Z",
+    by: mine.store.read().me,
+    master: "",
+    organiser: "",
+    foreign: false,
+  });
+  await mine.sync();
+  assert.equal(
+    (
+      await a.json(
+        "app",
+        "calendar",
+        "--meeting",
+        "made by the app",
+        "--what",
+        "cancel",
+      )
+    ).state,
+    "asked",
+  );
+  assert.equal(requests().length, 1);
+});
+
+test("the reminder of a memo is the app's alone: the tool asks the bot for none and notes none as owed, and a held meeting's notes are the person's to approve", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Sam Okafor");
+  await a.ok(
+    "act",
+    "save-plan",
+    "--id",
+    made.meeting,
+    "--date",
+    "2026-12-31",
+    "--time",
+    "09:00",
+    "--zone",
+    "Europe/Amsterdam",
+    "--planType",
+    "checkpoint",
+  );
+  a.world.now = () => new Date("2026-12-30T12:00:00Z");
+  // The memo is due and there is none. Whoever of the project has a
+  // sign-in on the service or has none, the bot is not asked to write to
+  // anyone: the reminder goes from the person's own account, by their app.
+  a.service.unsigned.add(13);
+  const posts = () =>
+    a.service.asked.filter(
+      ([, method, address]) => method === "POST" && address.endsWith("/posts"),
+    ).length;
+  const due = await a.ok("due");
+  assert.match(
+    due,
+    /Reminding the project's people of it is their app's alone, not yours and not the bot's/,
+  );
+  assert.doesNotMatch(due, /Posted in Zulip|direct message|Not written to/);
+  assert.equal(posts(), 0);
+  assert.equal(a.service.posts.length, 0);
+  const mine = await computer(t, a.service);
+  let library = await mine.sync();
+  // Not noted as reminded, and not as owed: the person's app reminds.
+  assert.equal(library.plans[0].reminded, "");
+  assert.deepEqual(library.projects[0].owed, []);
+  assert.match(
+    await a.ok("meeting", "missing-memos"),
+    /Basis sync.*\n\n.*\nReminding a project's people of one is the app's alone, of whoever the meeting is/,
+  );
+  // A record of one, as a tool that still noted them left it, counts for
+  // nothing: it is not listed as owed, nothing is posted for it, and the
+  // app takes it off at its next change.
+  mine.store.change((draft) => {
+    draft.projects[0].owed.push({
+      id: crypto.randomUUID(),
+      what: "memo-reminder",
+      about: made.meeting,
+      for: 11,
+      since: "2026-12-30T09:00:00.000Z",
+      reason: "the bot did not write to Sam Okafor",
+      via: agentName,
+    });
+  });
+  await mine.sync();
+  const listed = await a.json("due");
+  assert.deepEqual(listed.due, []);
+  assert.equal(listed.reminders.length, 1);
+  assert.equal(posts(), 0);
+  mine.store.act({type: "visit-project", id: made.id});
+  assert.deepEqual(mine.store.read().projects[0].owed, []);
+  // The person's app, opened, reminds: then nothing is said of it.
+  mine.store.act({type: "plan-reminded", id: made.meeting});
+  library = await mine.sync();
+  assert.deepEqual(library.projects[0].owed, []);
+  assert.equal(await a.ok("due"), "Nothing is due or owed.\n");
+
+  // Approving a held meeting's shared notes is the person's own yes too.
+  mine.store.act({type: "agents", see: true, act: true, approve: false});
+  await mine.sync();
+  const refused = await a.sri(
+    "app",
+    "held",
+    "--meeting",
+    "m1",
+    "--what",
+    "approve",
+  );
+  assert.equal(refused.code, 1);
+  assert.match(
+    refused.stderr,
+    /Approving a research meeting's shared notes and publishing them are the person's own yes/,
+  );
+  assert.equal(
+    (await a.json("app", "held", "--meeting", "m1", "--what", "done")).state,
+    "asked",
+  );
+  mine.store.act({type: "agents", see: true, act: true, approve: true});
+  await mine.sync();
+  assert.equal(
+    (await a.json("app", "held", "--meeting", "m1", "--what", "approve")).state,
+    "asked",
+  );
+
+  // The votes an agent cast are listed.
+  await a.ok("vote", "message", "4242", "up");
+  assert.match(
+    await a.ok("votes"),
+    /message 4242 {2}up {2}through Claude in a test/,
+  );
+});
+
+// A document of a project as the service has it.
+const onService = (service, id, kind, doc) =>
+  service
+    .request(11, "GET", `/projects/${id}`)
+    .body.docs.find((one) => one.kind === kind && one.id === doc)?.body;
 
 // The library an app would have of a project after reading it from the
 // service for the first time.
@@ -87,3569 +1686,53 @@ function asTheAppReadsIt(service, user, id) {
   return {library: sriLibrarySchema.parse(library), read};
 }
 
-test("everything the tool writes is something the app reads", async (t) => {
-  const {service, ok, json, sri} = await agent(t);
-  const made = await json(
-    "project",
-    "new",
-    "  Probe the feature basis ",
-    "--description",
-    "What the basis is made of.",
-    "--channel",
-    "https://chat.invalid/#narrow/channel/5-probe",
-  );
-  assert.equal(made.title, "Probe the feature basis");
-  const id = made.id;
-  await ok("project", "set", "probe", "--title", "Probe the basis");
-  await ok("notes", "append", "probe", "--text", "First line.");
-  await ok("notes", "append", "probe", "--text", "Second line.\nThird line.");
-  await ok("notes", "replace", "probe", "--old", "Second", "--new", "2nd");
-  const steps = await json("step", "add", "probe", "Write it up", "Ask Noor");
-  await ok("step", "done", "write it up");
-  await ok("step", "edit", steps.steps[1].id.slice(0, 6), "Ask Noor on Monday");
-  const question = await json(
-    "question",
-    "add",
-    "probe",
-    "Is the basis unique?",
-    "--detail",
-    "Up to permutation,\nthat is.",
-    "--asked-by",
-    "Ada Park",
-    "--asked-on",
-    "2026-12-01",
-    "--thread",
-    "https://chat.invalid/#narrow/channel/5-probe/topic/basis",
-    "--person",
-    "Noor Haddad",
-    "--person",
-    "noor haddad",
-  );
-  assert.deepEqual(question.people, ["Noor Haddad"]);
-  const second = await json("question", "add", "probe", "Does it scale?");
-  await ok(
-    "question",
-    "set",
-    "unique",
-    "--sent-to",
-    "swarm",
-    "--person",
-    "Sam",
-  );
-  const answer = await json(
-    "answer",
-    "add",
-    "unique",
-    "--text",
-    "Yes, up to permutation and sign.",
-    "--title",
-    "Uniqueness",
-    "--verdict",
-    "letter",
-    "--summary",
-    "Covered: the linear case",
-    "--on",
-    "2026-12-20",
-  );
-  await ok(
-    "answer",
-    "set",
-    answer.id,
-    "--verdict",
-    "solved",
-    "--from",
-    "swarm",
-  );
-  const meeting = await json(
-    "meeting",
-    "add",
-    "probe",
-    "Basis sync",
-    "--date",
-    "2026-12-24",
-    "--time",
-    "15:30",
-    "--zone",
-    "Europe/Amsterdam",
-    "--minutes",
-    "45",
-    "--question",
-    "unique",
-    "--person",
-    "Noor Haddad=Lead",
-    "--guest",
-    "Guest@Example.org",
-  );
-  await ok(
-    "meeting",
-    "question",
-    "basis sync",
-    "scale",
-    "--goal",
-    "Decide whether to try it at width 4096",
-    "--owner",
-    "Sam Okafor",
-    "--to-try",
-    "A sweep",
-  );
-  await ok("meeting", "person", "basis sync", "Sam Okafor", "--role", "Audit");
-  await ok("meeting", "set", "basis sync", "--time", "16:00", "--held", "yes");
-  await ok(
-    "meeting",
-    "question",
-    "basis",
-    "unique",
-    "--outcome",
-    "Agreed: unique.",
-  );
-  await ok("member", "add", "probe", "Noor", "--role", "member");
-
-  // Read as the app of someone in it does.
-  const {library, read} = asTheAppReadsIt(service, 12, id);
-  const kinds = read.docs.map((doc) => doc.kind).toSorted();
-  assert.deepEqual(kinds, [
-    "answer",
-    "plan",
-    "project",
-    "question",
-    "question",
-  ]);
-  assert.ok(read.docs.every((doc) => doc.updated_via === agentName));
-  const [project] = library.projects;
-  assert.equal(project.title, "Probe the basis");
-  assert.equal(project.description, "What the basis is made of.");
-  assert.equal(project.notes, "First line.\n2nd line.\nThird line.");
-  assert.deepEqual(
-    project.tasks.map((step) => [step.text, step.done]),
-    [
-      ["Write it up", true],
-      ["Ask Noor on Monday", false],
-    ],
-  );
-  assert.equal(project.shared, true);
-  const name = (personId) =>
-    library.people.find((one) => one.id === personId)?.zulipId;
-  assert.deepEqual(
-    project.members.map((one) => [name(one.personId), one.role]),
-    [
-      [11, "owner"],
-      [12, "member"],
-    ],
-  );
-  assert.equal(library.questions.length, 2);
-  const asked = library.questions.find((one) => one.id === question.id);
-  assert.equal(asked.detail, "Up to permutation,\nthat is.");
-  assert.equal(asked.askedOn, "2026-12-01");
-  assert.equal(asked.sentTo, "swarm");
-  assert.deepEqual(asked.people, ["Noor Haddad", "Sam"]);
-  assert.equal(library.answers.length, 1);
-  assert.equal(library.answers[0].verdict, "solved");
-  assert.equal(library.answers[0].from, "swarm");
-  assert.equal(library.answers[0].answeredOn, "2026-12-20");
-  const [plan] = library.plans;
-  assert.equal(plan.id, meeting.id);
-  assert.equal(plan.held, true);
-  assert.deepEqual(
-    [plan.date, plan.time, plan.zone, plan.minutes],
-    ["2026-12-24", "16:00", "Europe/Amsterdam", 45],
-  );
-  assert.equal(planTimes(plan).start.toISOString(), "2026-12-24T15:00:00.000Z");
-  // Whoever the agent works for is in the meeting it plans.
-  assert.deepEqual(
-    plan.people.map((one) => [name(one.personId), one.role]),
-    [
-      [11, ""],
-      [12, "Lead"],
-      [13, "Audit"],
-    ],
-  );
-  assert.deepEqual(plan.guests, ["guest@example.org"]);
-  assert.deepEqual(
-    plan.items.map((item) => [item.questionId, item.goal, name(item.ownerId)]),
-    [
-      [question.id, "", undefined],
-      [second.id, "Decide whether to try it at width 4096", 13],
-    ],
-  );
-  assert.equal(plan.items[0].outcome, "Agreed: unique.");
-
-  // The meeting the agent planned is the person's, a plain one of no
-  // series; and the step it ticked is done, with who said so.
-  assert.equal(name(plan.ownerId), 11);
-  assert.deepEqual(
-    [plan.type, plan.series, plan.follow],
-    ["plain", null, null],
-  );
-  assert.deepEqual(
-    project.tasks.map((step) => [
-      step.status,
-      step.history.map((entry) => [entry.status, entry.by]),
-    ]),
-    [
-      ["done", [["done", `Ada Park, through their agent ${agentName}`]]],
-      ["open", []],
-    ],
-  );
-
-  // And what the app would send back of it is what is there, to the
-  // letter: the tool left nothing out that the app keeps of a next step or
-  // of a meeting, and nothing in a form the app would rewrite.
-  const back = sharedDocs(library, id);
-  for (const doc of read.docs) {
-    assert.deepEqual(back.get(`${doc.kind}/${doc.id}`), doc.body, doc.kind);
-  }
-
-  // Everything can be read back in words, by a part of its name.
-  const shown = await ok("show", "probe", "--all");
-  for (const words of [
-    "# Probe the basis",
-    "Ada Park (the person you work for), owner; Noor Haddad",
-    "[x] ",
-    "Ask Noor on Monday",
-    "Is the basis unique?",
-    "sent to our swarm",
-    "Yes, up to permutation and sign.",
-    "verdict: solved according to the spirit",
-    "Thu 2026-12-24 16:00 Europe/Amsterdam (15:00 UTC), 45 min",
-    "asked by Ada Park; asked on 2026-12-01",
-    "Noor Haddad (Lead)",
-    "Owner: Sam Okafor",
-    "Outcome: Agreed: unique.",
-    "2nd line.",
-  ]) {
-    assert.ok(shown.includes(words), `${words}\n---\n${shown}`);
-  }
-
-  // Taking a question away takes its answers and its place on meetings,
-  // says what it was in words, and can be undone.
-  const removed = await ok("question", "rm", "unique");
-  assert.match(removed, /with 1 answer and its place on 1 meeting/v);
-  assert.match(removed, /Yes, up to permutation and sign\./v);
-  assert.match(removed, /To put it back: sri restore \w{8}/v);
-  const after = asTheAppReadsIt(service, 11, id).library;
-  assert.equal(after.questions.length, 1);
-  assert.equal(after.answers.length, 0);
-  assert.deepEqual(
-    after.plans[0].items.map((item) => item.questionId),
-    [second.id],
-  );
-  assert.match(await ok("restore"), /question "Is the basis unique\?"/v);
-  assert.match(
-    await ok("restore", question.id.slice(0, 8)),
-    /Put back the question/v,
-  );
-  const back2 = asTheAppReadsIt(service, 11, id).library;
-  assert.equal(back2.questions.length, 2);
-  assert.equal(back2.answers[0].verdict, "solved");
-  assert.deepEqual(
-    back2.plans[0].items.map((item) => [item.questionId, item.outcome]),
-    [
-      [second.id, ""],
-      [question.id, "Agreed: unique."],
-    ],
-  );
-  assert.match(await ok("restore"), /Nothing was removed/v);
-  // The same for an answer and a next step.
-  await ok("answer", "rm", answer.id);
-  await ok("restore", answer.id);
-  await ok("step", "rm", "write it up");
-  await ok("restore", "write it up");
-  assert.equal(asTheAppReadsIt(service, 11, id).library.answers.length, 1);
-  assert.deepEqual(
-    asTheAppReadsIt(service, 11, id).library.projects[0].tasks.map((step) => [
-      step.text,
-      step.done,
-    ]),
-    [
-      ["Ask Noor on Monday", false],
-      ["Write it up", true],
-    ],
-  );
-  // An agent cannot delete the project by taking its last person out.
-  await ok("member", "rm", "probe", "Noor Haddad");
-  const leaving = await sri("project", "leave", "probe");
-  assert.equal(leaving.code, 1);
-  assert.match(leaving.stderr, /an agent cannot do/);
-});
-
-test("a change is made on what someone else wrote a moment before", async (t) => {
-  const {service, world, ok, json} = await agent(t);
-  const {id} = await json("project", "new", "Race");
-  await ok("step", "add", "race", "One");
-  // Just before the tool sends its change, the person adds a step and a
-  // line in their app.
-  let theirs;
-  world.before = (method, address) => {
-    if (method === "POST" && address.endsWith("/docs") && theirs) {
-      const now = service.request(11, "GET", `/projects/${id}`).body.docs[0];
-      service.request(11, "POST", `/projects/${id}/docs`, {
-        changes: [
-          {kind: "project", id, base: now.version, body: theirs(now.body)},
-        ],
-      });
-      theirs = undefined;
-    }
-  };
-
-  theirs = (body) => ({
-    ...body,
-    tasks: [
-      ...body.tasks,
-      {id: "99999999-9999-4999-8999-999999999999", text: "Theirs", done: false},
-    ],
-  });
-  const said = await ok("step", "add", "race", "Two");
-  assert.match(said, /Someone changed it at the same moment/);
-  theirs = (body) => ({...body, notes: "Typed in the app."});
-  await ok("notes", "append", "race", "--text", "Added by the agent.");
-  const {library} = asTheAppReadsIt(service, 11, id);
-  assert.deepEqual(
-    library.projects[0].tasks.map((step) => step.text),
-    ["One", "Theirs", "Two"],
-  );
-  assert.equal(
-    library.projects[0].notes,
-    "Typed in the app.\nAdded by the agent.",
-  );
-});
-
-test("the notes are not set over what was not read", async (t) => {
-  const {service, sri, ok, json} = await agent(t);
-  const {id} = await json("project", "new", "Notes");
-  // Empty notes can be set unread.
-  await ok("notes", "set", "notes", "--text", "One.\nTwo.");
-  await ok("notes", "set", "notes", "--text", "One.\nTwo.\nThree.");
-  // The person types meanwhile.
-  const now = service.request(11, "GET", `/projects/${id}`).body.docs[0];
-  service.request(11, "POST", `/projects/${id}/docs`, {
-    changes: [
-      {
-        kind: "project",
-        id,
-        base: now.version,
-        body: {
-          ...now.body,
-          notes: "One.\nTwo.\nThree.\nFour, typed in the app.",
-        },
-      },
-    ],
-  });
-  const refused = await sri("notes", "set", "notes", "--text", "Mine alone.");
-  assert.equal(refused.code, 1);
-  assert.match(refused.stderr, /changed since you last read them/);
-  assert.equal(
-    await ok("notes", "show", "notes"),
-    "One.\nTwo.\nThree.\nFour, typed in the app.\n",
-  );
-  await ok("notes", "set", "notes", "--text", "Mine, having read theirs.");
-  // A part is replaced only where it is the one place meant.
-  await ok("notes", "set", "notes", "--text", "a b a");
-  const twice = await sri(
-    "notes",
-    "replace",
-    "notes",
-    "--old",
-    "a",
-    "--new",
-    "c",
-  );
-  assert.match(twice.stderr, /2 times/);
-  const absent = await sri(
-    "notes",
-    "replace",
-    "notes",
-    "--old",
-    "zzz",
-    "--new",
-    "c",
-  );
-  assert.match(absent.stderr, /do not have that text/);
-  await ok("notes", "replace", "notes", "--old", "a", "--new", "c", "--all");
-  assert.equal(await ok("notes", "show", "notes"), "c b c\n");
-  // A fresh agent, which has read nothing, is refused too.
-  const other = await agent(t, {service});
-  const unread = await other.sri("notes", "set", "notes", "--text", "x");
-  assert.match(unread.stderr, /have not read these notes yet/);
-});
-
-test("what is typed wrong is said so that it can be typed right", async (t) => {
-  const {sri, ok, json} = await agent(t);
-  await json("project", "new", "Alpha one");
-  await json("project", "new", "Alpha two");
-  const fails = async (words, pattern) => {
-    const done = await sri(...words);
-    assert.equal(done.code, 1, words.join(" "));
-    assert.match(done.stderr, pattern, words.join(" "));
-    return done;
-  };
-
-  await fails(["show", "alpha"], /matches 2 projects; say it by its id/);
-  await fails(["show", "beta"], /No project matches "beta"[\s\S]*Alpha one/);
-  await fails(["show"], /Say which project/);
-  await ok("question", "add", "alpha one", "First?");
-  await fails(
-    ["question", "add", "alpha one", "x".repeat(501)],
-    /at most 500 characters; this is 501/,
-  );
-  await fails(["question", "add", "alpha one", "  "], /cannot be empty/);
-  await fails(["question", "add", "alpha one", "Two", "words"], /one text/);
-  await fails(
-    ["question", "set", "first", "--sent-to", "nobody"],
-    /one of: anthropic, swarm/,
-  );
-  await fails(
-    ["question", "set", "first", "--asked-on", "2026-02-30"],
-    /YYYY-MM-DD/,
-  );
-  await fails(
-    ["question", "set", "first", "--thread", "http://x.invalid/a"],
-    /begins https/,
-  );
-  await fails(["question", "set", "first"], /Say what to change/);
-  await fails(["question", "sett", "first"], /Did you mean "sri question set"/);
-  await fails(
-    ["question", "set", "first", "--detial", "x"],
-    /Did you mean --detail\?/,
-  );
-  await fails(["queston", "add"], /Did you mean "sri question"/);
-  await fails(["answer", "add", "first"], /Say the answer/);
-  await fails(
-    ["answer", "add", "first", "--text", "x", "--verdict", "great"],
-    /solved, letter, partial/,
-  );
-  await fails(
-    [
-      "meeting",
-      "add",
-      "alpha one",
-      "M",
-      "--date",
-      "2026-12-24",
-      "--time",
-      "15:00",
-    ],
-    /Say which time zone/,
-  );
-  await fails(
-    [
-      "meeting",
-      "add",
-      "alpha one",
-      "M",
-      "--time",
-      "15:00",
-      "--zone",
-      "Europe/Paris",
-    ],
-    /A time needs a day/,
-  );
-  await fails(
-    [
-      "meeting",
-      "add",
-      "alpha one",
-      "M",
-      "--date",
-      "2026-12-24",
-      "--time",
-      "3pm",
-      "--zone",
-      "UTC",
-    ],
-    /HH:MM/,
-  );
-  await fails(
-    [
-      "meeting",
-      "add",
-      "alpha one",
-      "M",
-      "--date",
-      "2026-12-24",
-      "--time",
-      "15:00",
-      "--zone",
-      "Mars/Olympus",
-    ],
-    /is not a time zone/,
-  );
-  await fails(
-    ["meeting", "add", "alpha one", "M", "--person", "Sam"],
-    /matches 2 people[\s\S]*zulip:13/,
-  );
-  await fails(
-    ["meeting", "add", "alpha one", "M", "--person", "Zed"],
-    /Nobody of the organization is called "Zed"/,
-  );
-  await fails(
-    ["meeting", "add", "alpha one", "M", "--guest", "not-an-address"],
-    /not an email address/,
-  );
-  await ok("meeting", "add", "alpha one", "M", "--person", "zulip:14=Lead");
-  // A question of another project is not one a meeting can be about.
-  await ok("question", "add", "alpha two", "Elsewhere?");
-  await fails(
-    ["meeting", "question", "M", "elsewhere"],
-    /No question matches "elsewhere"/,
-  );
-  // Help for one command, and with --help.
-  assert.match(await ok("help", "meeting"), /Google Calendar/);
-  assert.match(
-    await ok("meeting", "add", "--help"),
-    /sri meeting add PROJECT TITLE/,
-  );
-  assert.match(await ok("notes"), /sri notes replace/);
-  // A text from a file, and from standard input.
-  const file = path.join(os.tmpdir(), `sri-cli-test-${process.pid}.txt`);
-  await fs.writeFile(file, 'With "quotes"\nand lines.\n');
-  t.after(async () => fs.rm(file, {force: true}));
-  await ok("question", "set", "first", "--detail-file", file);
-  const shown = await json("question", "show", "first");
-  assert.equal(shown.detail, 'With "quotes"\nand lines.');
-  await fails(
-    ["question", "set", "first", "--detail-file", "/nonexistent/x"],
-    /Cannot read/,
-  );
-  await fails(
-    ["question", "set", "first", "--asked-on-file", file],
-    /no option --asked-on-file/,
-  );
-});
-
-test("a meeting that is in the calendar says so, and is not removed", async (t) => {
-  const {service, sri, ok, json} = await agent(t);
-  const {id} = await json("project", "new", "Calendar");
-  const meeting = await json(
-    "meeting",
-    "add",
-    "calendar",
-    "Weekly",
-    "--date",
-    "2026-12-24",
-    "--time",
-    "15:00",
-    "--zone",
-    "UTC",
-  );
-  // Noor's app puts it in her calendar.
-  const doc = service
-    .request(11, "GET", `/projects/${id}`)
-    .body.docs.find((one) => one.kind === "plan");
-  service.request(11, "POST", `/projects/${id}/docs`, {
-    changes: [
-      {
-        kind: "plan",
-        id: meeting.id,
-        base: doc.version,
-        body: {
-          ...doc.body,
-          event: {
-            id: "e1",
-            url: "https://calendar.invalid/e1",
-            meet: "https://meet.invalid/abc",
-            invited: ["ada@iliad.ac"],
-            sentAt: "2026-12-20T10:00:00.000Z",
-            by: {z: 12, n: "Noor Haddad"},
-          },
-        },
-      },
-    ],
-  });
-  const moved = await ok("meeting", "set", "weekly", "--time", "16:00");
-  assert.match(moved, /in Noor Haddad's Google Calendar/);
-  assert.match(moved, /Noor Haddad presses "Update the invitation"/);
-  assert.match(
-    await ok("meeting", "show", "weekly"),
-    /In Noor Haddad's Google Calendar since 2026-12-20, Meet: https:\/\/meet\.invalid\/abc/,
-  );
-  const removal = await sri("meeting", "rm", "weekly");
-  assert.equal(removal.code, 1);
-  assert.match(removal.stderr, /"Cancel the event"/);
-  // The event itself is never the tool's to change.
-  const {library} = asTheAppReadsIt(service, 11, id);
-  assert.equal(library.plans[0].event.id, "e1");
-  assert.equal(library.plans[0].time, "16:00");
-});
-
-test("what the others changed since the agent last asked, thing by thing", async (t) => {
-  const {service, ok, json} = await agent(t);
-  const {id} = await json("project", "new", "Watched");
-  await ok("notes", "append", "watched", "--text", "Start.\nMiddle.");
-  await ok("step", "add", "watched", "Mine", "Also mine");
-  const mine = await json("question", "add", "watched", "Mine?");
-  const meeting = await json(
-    "meeting",
-    "add",
-    "watched",
-    "Sync",
-    "--date",
-    "2026-12-29",
-    "--time",
-    "17:00",
-    "--zone",
-    "Europe/Amsterdam",
-    "--question",
-    "mine",
-  );
-  // Nothing of its own work is news to it.
-  assert.match(await ok("changes", "watched"), /Nobody else changed anything/v);
-
-  // The person works in the app: on the project's own document...
-  const theirs = (kind, doc, change, via = "") => {
-    const now = service
-      .request(11, "GET", `/projects/${id}`)
-      .body.docs.find((one) => one.kind === kind && one.id === doc);
-    service.request(
-      11,
-      "POST",
-      `/projects/${id}/docs`,
-      {
-        changes: [
-          {
-            kind,
-            id: doc,
-            base: now?.version ?? 0,
-            body: change(structuredClone(now?.body)),
-          },
-        ],
-      },
-      via,
-    );
-  };
-
-  theirs("project", id, (body) => ({
-    ...body,
-    notes: "Start.\nMiddle, reworded.\nTyped in the app.",
-    tasks: [
-      {...body.tasks[0], done: true},
-      {...body.tasks[1], text: "Also mine, reworded"},
-      {id: "99999999-9999-4999-8999-999999999999", text: "Theirs", done: false},
-    ],
-  }));
-  // ...and the agent on the same document, after them.
-  await ok("step", "add", "watched", "Mine again");
-  await ok("notes", "append", "watched", "--text", "The agent's line.");
-  theirs("question", "11111111-1111-4111-8111-111111111111", () => ({
-    text: "Theirs?",
-    detail: "",
-    createdAt: new Date().toISOString(),
-  }));
-  theirs(
-    "question",
-    mine.id,
-    (body) => ({...body, sentTo: "anthropic"}),
-    "Another agent",
-  );
-  theirs("plan", meeting.id, (body) => ({
-    ...body,
-    time: "18:30",
-    held: true,
-    items: [
-      {...body.items[0], goal: "Decide", owner: {z: 12, n: "Noor Haddad"}},
-    ],
-  }));
-  service.request(11, "PUT", `/projects/${id}/members/12`, {role: "member"});
-
-  const changed = await ok("changes", "watched");
-  for (const words of [
-    // Their part of a document the agent changed after them.
-    "- The project itself (by someone else; you changed it too, after them, so the service names you):",
-    "    next step ticked: Mine",
-    '    next step reworded: "Also mine" → "Also mine, reworded"',
-    "    next step added: Theirs",
-    "    notes - Middle.",
-    "    notes + Middle, reworded.",
-    "    notes + Typed in the app.",
-    '- New: question 11111111 "Theirs?" (by Ada Park, in the app, ',
-    `- Question ${mine.id.slice(0, 8)} "Mine?" (by Ada Park's agent "Another agent", `,
-    "    sent to: nobody → Anthropic",
-    `- Meeting ${meeting.id.slice(0, 8)} "Sync" (by Ada Park, in the app, `,
-    "    when: Tue 2026-12-29 17:00 Europe/Amsterdam (16:00 UTC), 60 min → Tue 2026-12-29 18:30 Europe/Amsterdam (17:30 UTC), 60 min",
-    "    held: no → yes",
-    '    on "Mine?", goal: "" → "Decide"',
-    '    on "Mine?", owner: nobody → Noor Haddad',
-    "- Noor Haddad was put in the project, as member",
-    "Your own changes are never listed here.",
-    "when you last asked or first saw it, to state",
-    "seconds ago and may still be typing",
-  ]) {
-    assert.ok(changed.includes(words), `${words}\n---\n${changed}`);
-  }
-
-  // Its own step and its own line are not among them.
-  assert.doesNotMatch(changed, /Mine again|The agent's line/v);
-  // Asked again, there is nothing new; and a removal is news.
-  assert.match(await ok("changes", "watched"), /Nobody else changed anything/v);
-  theirs("question", "11111111-1111-4111-8111-111111111111", () => null);
-  assert.match(
-    await ok("changes", "watched"),
-    /- Removed: question 11111111 "Theirs\?" \(by Ada Park, in the app/v,
-  );
-  // Everything after a state, its own too, by who was last.
-  const all = await ok("changes", "watched", "--since", "0");
-  assert.match(all, /the project itself; by you \(this agent\)/v);
-  assert.match(all, /"Mine\?"; by Ada Park's agent "Another agent"/v);
-  assert.match(all, /removed: question 11111111/v);
-  // Looking at the project does not use up the news.
-  theirs("project", id, (body) => ({...body, title: "Watched, renamed"}));
-  await ok("show", "watched");
-  assert.match(
-    await ok("changes", "watched"),
-    /name: "Watched" → "Watched, renamed"/v,
-  );
-});
-
-test("a change says what it changed, and a meeting's day says which day of the week", async (t) => {
-  const {ok, json, sri, world} = await agent(t);
-  await json("project", "new", "Said back", "--description", "One line.");
-  const set = await ok(
-    "project",
-    "set",
-    "said back",
-    "--description",
-    "One line. And more.",
-  );
-  assert.match(set, /description: "One line\." → "One line\. And more\."/v);
-  await ok(
-    "question",
-    "add",
-    "said back",
-    "First?",
-    "--person",
-    "me",
-    "--asked-by",
-    "me",
-  );
-  const question = await json("question", "show", "first");
-  assert.deepEqual(
-    [question.people, question.askedBy],
-    [["Ada Park"], "Ada Park"],
-  );
-  const changed = await ok(
-    "question",
-    "set",
-    "first",
-    "--sent-to",
-    "anthropic",
-    "--person",
-    "me",
-    "--person",
-    "Dan",
-  );
-  assert.match(changed, /working on it, added: Dan/v);
-  assert.match(changed, /sent to: nobody → Anthropic/v);
-  assert.doesNotMatch(changed, /added: Ada Park/v);
-  // "Tuesday the 30th" is a Wednesday: the answer shows it.
-  const planned = await ok(
-    "meeting",
-    "add",
-    "said back",
-    "Session",
-    "--date",
-    "2026-12-30",
-    "--time",
-    "16:00",
-    "--zone",
-    "Europe/Amsterdam",
-    "--question",
-    "first",
-    "--guest",
-    "mira@example.org",
-  );
-  assert.match(
-    planned,
-    /Wed 2026-12-30 16:00 Europe\/Amsterdam \(15:00 UTC\), 60 min/v,
-  );
-  assert.match(planned, /nobody has been invited or told, the guest neither/v);
-  const moved = await ok(
-    "meeting",
-    "set",
-    "session",
-    "--date",
-    "2026-12-31",
-    "--time",
-    "22:00",
-    "--zone",
-    "America/Los_Angeles",
-  );
-  assert.match(
-    moved,
-    /when: Wed 2026-12-30 16:00 Europe\/Amsterdam \(15:00 UTC\), 60 min → Thu 2026-12-31 22:00 America\/Los_Angeles \(Fri 2027-01-01 06:00 UTC\), 60 min/v,
-  );
-  world.now = () => new Date("2026-12-22T12:00:00Z");
-  assert.match(
-    await ok("meeting", "set", "session", "--held", "yes"),
-    /marked as held, but its day, Thu 2026-12-31, is still to come/v,
-  );
-  world.now = undefined;
-  assert.match(
-    await ok(
-      "meeting",
-      "question",
-      "session",
-      "first",
-      "--goal",
-      "Decide",
-      "--owner",
-      "me",
-    ),
-    /on "First\?", goal: "" → "Decide"\n {2}on "First\?", owner: nobody → Ada Park/v,
-  );
-  // The projects are listed with what they are about, and a project says
-  // when it was last changed and by whom.
-  assert.match(
-    await ok("projects"),
-    /Said back {2}\(.*\)\n {10}One line\. And more\./v,
-  );
-  assert.match(
-    await ok("show", "said back"),
-    /Last changed \d+ seconds ago, by you\./v,
-  );
-
-  // Notes: a line is put where it belongs, and a file's last line break
-  // is not part of the text.
-  await ok(
-    "notes",
-    "append",
-    "said back",
-    "--text",
-    "Reading\n- First paper\n- Third paper\n\nDecisions\n- One",
-  );
-  const file = path.join(os.tmpdir(), `sri-cli-insert-${process.pid}.txt`);
-  await fs.writeFile(file, "- Second paper\n");
-  t.after(async () => fs.rm(file, {force: true}));
-  await ok(
-    "notes",
-    "insert",
-    "said back",
-    "--after",
-    "First paper",
-    "--text-file",
-    file,
-  );
-  await ok(
-    "notes",
-    "insert",
-    "said back",
-    "--before",
-    "Decisions",
-    "--text",
-    "Open\n- Nothing\n",
-  );
-  await ok(
-    "notes",
-    "insert",
-    "said back",
-    "--after",
-    "- One",
-    "--text",
-    "- Two",
-  );
-  assert.equal(
-    await ok("notes", "show", "said back"),
-    "Reading\n- First paper\n- Second paper\n- Third paper\n\nOpen\n- Nothing\n\nDecisions\n- One\n- Two\n",
-  );
-  const twice = await sri(
-    "notes",
-    "insert",
-    "said back",
-    "--after",
-    "paper",
-    "--text",
-    "x",
-  );
-  assert.match(twice.stderr, /in the notes 3 times/v);
-  const replaced = await ok(
-    "notes",
-    "replace",
-    "said back",
-    "--old",
-    "- Nothing\n",
-    "--new",
-    "",
-  );
-  assert.match(replaced, /notes - - Nothing/v);
-  // What "notes show" prints goes back in as it was.
-  const shown = await ok("notes", "show", "said back");
-  await fs.writeFile(file, shown);
-  await ok("notes", "set", "said back", "--text-file", file);
-  assert.equal(await ok("notes", "show", "said back"), shown);
-});
-
-test("lists, a check of the day of the week, and the agent's own record", async (t) => {
-  const {sri, ok, json} = await agent(t);
-  await json("project", "new", "Listed", "--description", "About lists.");
-  await ok("step", "add", "listed", "One", "Two");
-  await ok("step", "done", "one");
-  await ok("question", "add", "listed", "Answered?", "--person", "me");
-  await ok("question", "add", "listed", "Open?");
-  await ok(
-    "answer",
-    "add",
-    "answered",
-    "--text",
-    "Yes.",
-    "--summary",
-    "Covered: all of it",
-    "--verdict",
-    "letter",
-  );
-  // Each kind alone, in one project or in all.
-  assert.match(
-    await ok("step", "list", "listed"),
-    /Listed \(\w{8}\):\n {2}\[x\] \w{8} {2}One\n {2}\[ \] \w{8} {2}Two/v,
-  );
-  const questions = await ok("question", "list");
-  assert.match(
-    questions,
-    /Answered\? {2}\(1 answer, best: solved according to the letter, spirit unclear; working on it: Ada Park\)/v,
-  );
-  assert.match(questions, /Open\? {2}\(no answer\)/v);
-  const open = await ok("question", "list", "listed", "--unanswered");
-  assert.match(open, /1 question without an answer/v);
-  assert.doesNotMatch(open, /Answered\?/v);
-  // An answer's key points stand apart from its text.
-  assert.match(
-    await ok("question", "show", "answered"),
-    /Key points:\nCovered: all of it\n\nYes\./v,
-  );
-
-  // "Thursday the 8th" when the 8th is a Friday: refused, with the days
-  // that are Thursdays, and nothing is planned.
-  const wrong = await sri(
-    "meeting",
-    "add",
-    "listed",
-    "Session",
-    "--date",
-    "2027-01-08",
-    "--weekday",
-    "Thursday",
-    "--time",
-    "17:00",
-    "--zone",
-    "Europe/Berlin",
-  );
-  assert.equal(wrong.code, 1);
-  assert.match(
-    wrong.stderr,
-    /2027-01-08 is a Fri, not a Thu\. Nothing was changed\.\nThe Thu before it is Thu 2027-01-07, the one after it Thu 2027-01-14\./v,
-  );
-  assert.match(await ok("meeting", "list", "listed"), /0 meetings/v);
-  const planned = await ok(
-    "meeting",
-    "add",
-    "listed",
-    "Session",
-    "--date",
-    "2027-01-07",
-    "--weekday",
-    "thu",
-    "--time",
-    "17:00",
-    "--zone",
-    "Europe/Berlin",
-    "--person",
-    "Noor Haddad=Lead",
-    "--question",
-    "open",
-  );
-  // Someone in the meeting who is not in the project is pointed out.
-  assert.match(planned, /Note: Noor Haddad is not in the project/v);
-  assert.doesNotMatch(planned, /Note: Ada Park/v);
-  // The same moment said in another zone is said to be the same moment.
-  const same = await ok(
-    "meeting",
-    "set",
-    "session",
-    "--time",
-    "16:00",
-    "--zone",
-    "Europe/London",
-    "--weekday",
-    "thu",
-  );
-  assert.match(same, /the same moment as before, said in another time zone/v);
-  assert.match(
-    await ok("meeting", "list", "--coming"),
-    /Thu 2027-01-07 16:00 Europe\/London \(16:00 UTC\), 60 min {2}Session {2}\(to come, 1 question, not in Google Calendar\)/v,
-  );
-  // A question newly on a meeting says what it was given there.
-  assert.match(
-    await ok(
-      "meeting",
-      "question",
-      "session",
-      "answered",
-      "--goal",
-      "Close it",
-      "--owner",
-      "me",
-    ),
-    /now about the question "Answered\?"; goal: "Close it"; owner: "Ada Park"/v,
-  );
-
-  // What was asked for and was so already is said, and a description is
-  // added to as it stands.
-  const again = await ok(
-    "question",
-    "set",
-    "open",
-    "--asked-by",
-    "Noor Haddad",
-    "--sent-to",
-    "swarm",
-  );
-  assert.doesNotMatch(again, /was so already/v);
-  assert.match(
-    await ok(
-      "question",
-      "set",
-      "open",
-      "--asked-by",
-      "Noor Haddad",
-      "--sent-to",
-      "anthropic",
-    ),
-    /sent to: our swarm → Anthropic\n {2}\(was so already: asked by\)/v,
-  );
-  assert.match(
-    await ok(
-      "project",
-      "set",
-      "listed",
-      "--append-description",
-      "Meets Thursdays.",
-    ),
-    /description: "About lists\." → "About lists\. Meets Thursdays\."/v,
-  );
-
-  // A meeting about one question takes what it is to reach on it at once;
-  // about two, that is said for each afterwards.
-  const direct = await ok(
-    "meeting",
-    "add",
-    "listed",
-    "Direct",
-    "--question",
-    "open",
-    "--goal",
-    "Agree the outline",
-    "--owner",
-    "Noor Haddad",
-    "--tried",
-    "Reading it twice",
-  );
-  assert.match(
-    direct,
-    /on "Open\?": goal "Agree the outline"; owner "Noor Haddad"; tried already "Reading it twice"/v,
-  );
-  assert.doesNotMatch(direct, /sri meeting question MEETING QUESTION/v);
-  const shown = await ok("meeting", "show", "direct");
-  assert.match(shown, /Goal: Agree the outline\n {3}Owner: Noor Haddad/v);
-  const two = await sri(
-    "meeting",
-    "add",
-    "listed",
-    "Two",
-    "--question",
-    "open",
-    "--question",
-    "answered",
-    "--goal",
-    "x",
-  );
-  assert.match(two.stderr, /needs exactly one --question; this has 2/v);
-  // Who in a meeting does not see it, and a meeting held before its day.
-  assert.match(
-    await ok("meeting", "show", "session"),
-    /Noor Haddad \(Lead\) \[not in the project: does not see this meeting\]/v,
-  );
-  await ok("meeting", "set", "session", "--held", "yes");
-  assert.match(
-    await ok("meeting", "list", "listed"),
-    /Session {2}\(marked held, though its day is still to come, 2 questions/v,
-  );
-  assert.match(
-    await ok("step", "edit", "two", "Two, reworded"),
-    /now reads "Two, reworded" \(it read "Two"\)/v,
-  );
-  // Something that is nowhere is not answered with a list of everything.
-  await json("project", "new", "Another");
-  const nowhere = await sri("step", "done", "no such step");
-  assert.match(
-    nowhere.stderr,
-    /No next step matches "no such step" in any of your projects\.\nSee what there is with: sri step list/v,
-  );
-
-  // The agent's own record: what it changed, as it was told at the time,
-  // and nothing of what it only read.
-  const log = await ok("log", "listed");
-  assert.match(log, /What this agent changed in "Listed", from this machine:/v);
-  assert.match(log, /UTC {2}Made the project "Listed"/v);
-  assert.match(
-    log,
-    /UTC {2}Ticked the next step \w{8} "One"\.\n {4}next step ticked: One/v,
-  );
-  assert.match(
-    log,
-    /UTC {2}Added 2 next steps to "Listed":\n {4}next step added: One\n {4}next step added: Two/v,
-  );
-  assert.match(log, /new: question "Answered\?"; working on it: Ada Park/v);
-  assert.match(
-    log,
-    /UTC {2}Changed the question \w{8} "Open\?":\n {4}sent to: our swarm → Anthropic\n/v,
-  );
-  // New things are written down with what they say, and none of the
-  // advice a command gives the agent is.
-  assert.match(
-    log,
-    /new: answer to "Answered\?": "Yes\."; key points "Covered: all of it"; verdict solved according to the letter/v,
-  );
-  assert.match(
-    log,
-    /new: meeting "Session", Thu 2027-01-07 17:00 Europe\/Berlin \(16:00 UTC\), 60 min, with Ada Park, Noor Haddad \(Lead\); on "Open\?"/v,
-  );
-  assert.doesNotMatch(log, /Note:|Google Calendar|sri member add/v);
-  assert.doesNotMatch(log, /without an answer|Key points/v);
-  assert.equal((await json("log", "--last", "2")).changes.length, 2);
-  // Every command that takes something away has a page that says what
-  // comes back.
-  assert.match(await ok("help", "restore"), /What does not: a file/v);
-  assert.match(await ok("help", "log"), /for the report to the\nperson/v);
-});
-
-test("signing in goes through the person, in two steps", async (t) => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-test-"));
-  t.after(async () => fs.rm(home, {recursive: true, force: true}));
-  let sent = false;
-  const asked = [];
-  const world = {
-    home,
-    environ: {},
-    hostname: "a box!",
-    sleep: async () => {
-      sent = true;
-    },
-    async request(method, address, body, token) {
-      asked.push([method, address, body, token]);
-      switch (address) {
-        case "/health": {
-          return {status: 200, body: {ok: true, projects: true, agents: true}};
-        }
-
-        case "/auth/start": {
-          return {
-            status: 200,
-            body: {
-              code: `I am letting "${body.agent}" in. Code: abc`,
-              agent: body.agent,
-              bot_name: "Overlay Bot",
-              bot_url: "https://chat.invalid/#narrow/dm/900-bot",
-              expires_in: 600,
-            },
-          };
-        }
-
-        case "/auth/finish": {
-          return sent
-            ? {
-                status: 200,
-                body: {token: "secret", user_id: 12, agent: "Claude on a-box-"},
-              }
-            : {
-                status: 404,
-                body: {detail: "the bot has not received the sign-in code yet"},
-              };
-        }
-
-        case "/people": {
-          return {status: 200, body: {people: zulip}};
-        }
-
-        default: {
-          return {status: token === "secret" ? 200 : 401, body: {projects: []}};
-        }
-      }
-    },
-  };
-  const before = await run(["projects"], world);
-  assert.match(before.stderr, /Not signed in[\s\S]*sri login/);
-  const early = await run(["login", "--finish"], world);
-  assert.match(early.stderr, /No sign-in is under way/);
-  const begun = await run(
-    ["login", "--service", "https://overlay.invalid/x"],
-    world,
-  );
-  assert.equal(begun.code, 0, begun.stderr);
-  assert.match(
-    begun.stdout,
-    /direct message to Overlay Bot in Zulip \(https:\/\/chat\.invalid\/#narrow\/dm\/900-bot\), within 10 minutes/,
-  );
-  assert.match(
-    begun.stdout,
-    /\n {4}I am letting "Claude on a-box-" in\. Code: abc\n/,
-  );
-  // Not sent yet: it says what to do again, and can be finished later.
-  const waiting = await run(["login", "--finish", "--wait", "0"], world);
-  assert.equal(waiting.code, 1);
-  assert.match(
-    waiting.stderr,
-    /has not received the sentence yet[\s\S]*Code: abc/,
-  );
-  const finished = await run(["login", "--finish"], world);
-  assert.equal(finished.code, 0, finished.stderr);
-  assert.match(
-    finished.stdout,
-    /Signed in as Noor Haddad \(Zulip number 12\), as their agent "Claude on a-box-"/,
-  );
-  // The token is kept for the owner of the folder alone, and is sent from then on.
-  const file = path.join(home, "session.json");
-  assert.equal((await fs.stat(file)).mode & 0o077, 0);
-  assert.equal(
-    JSON.parse(await fs.readFile(file, "utf8")).service,
-    "https://overlay.invalid/x",
-  );
-  assert.match(
-    (await run(["projects"], world)).stdout,
-    /No shared project yet/,
-  );
-  assert.equal(asked.at(-1)[3], "secret");
-  await run(["logout"], world);
-  assert.match((await run(["projects"], world)).stderr, /Not signed in/);
-});
-
-test("the service is reached at an address or at a socket", async (t) => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-sock-"));
-  t.after(async () => fs.rm(directory, {recursive: true, force: true}));
-  const seen = [];
-  const server = http.createServer((request, response) => {
-    let body = "";
-    request.on("data", (part) => {
-      body += part;
-    });
-    request.on("end", () => {
-      seen.push([
-        request.method,
-        request.url,
-        request.headers.authorization,
-        body,
-      ]);
-      response.writeHead(request.url === "/base/missing" ? 404 : 200, {
-        "Content-Type": "application/json",
-      });
-      response.end(JSON.stringify({detail: "said", url: request.url}));
-    });
-  });
-  const socket = path.join(directory, "s.sock");
-  await new Promise((resolve) => {
-    server.listen(socket, resolve);
-  });
-  t.after(() => server.close());
-  const viaSocket = await transport(`unix:${socket}`, {})(
-    "POST",
-    "/projects?x=1",
-    {a: "ü"},
-    "tok",
-  );
-  assert.deepEqual(viaSocket.body, {detail: "said", url: "/projects?x=1"});
-  assert.deepEqual(seen[0], [
-    "POST",
-    "/projects?x=1",
-    "Bearer tok",
-    '{"a":"ü"}',
-  ]);
-  const web = http.createServer((request, response) => {
-    seen.push([request.method, request.url]);
-    response.writeHead(request.url === "/base/missing" ? 404 : 200);
-    response.end(request.url === "/base/text" ? "not json" : "{}");
-  });
-  await new Promise((resolve) => {
-    web.listen(0, "127.0.0.1", resolve);
-  });
-  t.after(() => web.close());
-  const ask = transport(`http://127.0.0.1:${web.address().port}/base/`, {
-    HTTPS_PROXY: "http://proxy.invalid:1",
-  });
-  assert.equal((await ask("GET", "/missing")).status, 404);
-  assert.deepEqual(seen.at(-1), ["GET", "/base/missing"]);
-  const plain = await ask("GET", "/text");
-  assert.equal(plain.body, undefined);
-  assert.equal(plain.text, "not json");
-});
-
-test("an HTTPS service is reached through the proxy the environment names", async (t) => {
-  // A proxy that lets the tunnel be made and then looks at what comes
-  // through it: the beginning of a TLS conversation, and nothing asked of
-  // the name service for a host that does not exist.
-  const seen = [];
-  const proxy = http.createServer();
-  proxy.on("connect", (request, socket) => {
-    seen.push([request.url, request.headers["proxy-authorization"]]);
-    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-    socket.once("data", (first) => {
-      seen.push(first[0]);
-      socket.destroy();
-    });
-  });
-  await new Promise((resolve) => {
-    proxy.listen(0, "127.0.0.1", resolve);
-  });
-  t.after(() => proxy.close());
-  const environ = {
-    HTTPS_PROXY: `http://agent:s%3Acret@127.0.0.1:${proxy.address().port}`,
-    NO_PROXY: "localhost,.internal.invalid",
-  };
-  await assert.rejects(
-    transport("https://service.invalid/overlay", environ)("GET", "/health"),
-    (error) => !/ENOTFOUND|EAI_AGAIN/v.test(String(error.message)),
-  );
-  assert.deepEqual(seen, [
-    [
-      "service.invalid:443",
-      `Basic ${Buffer.from("agent:s:cret").toString("base64")}`,
-    ],
-    0x16, // A TLS handshake record.
-  ]);
-  // A host the environment says to reach directly is not sent to the proxy.
-  await assert.rejects(
-    transport("https://box.internal.invalid", environ)("GET", "/health"),
-    /ENOTFOUND|EAI_AGAIN/v,
-  );
-  assert.equal(seen.length, 2);
-  // A proxy that refuses says so in words.
-  const refusing = http.createServer();
-  refusing.on("connect", (request, socket) => {
-    socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
-  });
-  await new Promise((resolve) => {
-    refusing.listen(0, "127.0.0.1", resolve);
-  });
-  t.after(() => refusing.close());
-  await assert.rejects(
-    transport("https://service.invalid", {
-      https_proxy: `http://127.0.0.1:${refusing.address().port}`,
-    })("GET", "/health"),
-    /the proxy \(127\.0\.0\.1:\d+\) refused the way to service\.invalid: 403/v,
-  );
-});
-
-test("the app and the agent work in one project at the same time", async (t) => {
-  // The person's computer: a library that shares a project, as the window
-  // keeps it up to date (see tests/sri-share.test.mjs).
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-app-"));
-  t.after(async () => fs.rm(directory, {recursive: true, force: true}));
-  const store = new SriStore(directory);
-  store.act({
-    type: "sync-people",
-    me: 11,
-    people: zulip.map((one) => ({
-      zulipId: one.user_id,
-      name: one.name,
-      email: `user${one.user_id}@zulip.invalid`,
-    })),
-  });
-  const share = new SriShare(store);
-  const {service, ok, json} = await agent(t);
-  store.act({type: "create-project", title: "Together", description: ""});
-  const [{id}] = store.read().projects;
-  service.request(11, "POST", "/projects", {id});
-  share.begin(id);
-  const sync = () => {
-    const pulled = service.request(
-      11,
-      "GET",
-      `/projects/${id}?since=${share.revs()[id] ?? 0}`,
-    );
-    let step = share.pulled(id, pulled.body);
-    for (let round = 0; round < 4 && step.changes.length > 0; round++) {
-      const sent = step.changes;
-      const pushed = service.request(11, "POST", `/projects/${id}/docs`, {
-        changes: sent,
-      });
-      step = share.pushed(id, sent, pushed.body);
-    }
-  };
-
-  const project = () => store.read().projects[0];
-  const save = (changes) => {
-    const {title, description, notes, tasks} = project();
-    store.act({
-      type: "save-project",
-      id,
-      title,
-      description,
-      notes,
-      tasks,
-      ...changes,
-    });
-  };
-
-  save({notes: "The person's first line."});
-  store.act({type: "ask", text: "Theirs?", detail: "", projectId: id});
-  sync();
-
-  // The agent works on what the app shared...
-  await ok("step", "add", "together", "From the agent");
-  await ok("notes", "append", "together", "--text", "The agent's line.");
-  const question = await json("question", "add", "together", "The agent's?");
-  await ok("answer", "add", "theirs", "--text", "An answer from the agent.");
-  const meeting = await json(
-    "meeting",
-    "add",
-    "together",
-    "Sync",
-    "--question",
-    "theirs",
-  );
-  // ...while the person, who has not seen any of it yet, adds a step, ticks
-  // nothing, and asks another question.
-  save({
-    tasks: [
-      ...project().tasks,
-      {
-        id: "99999999-9999-4999-8999-999999999999",
-        text: "From the person",
-        done: false,
-      },
-    ],
-  });
-  store.act({type: "ask", text: "Also theirs?", detail: "", projectId: id});
-  sync();
-
-  const library = store.read();
-  assert.deepEqual(
-    library.projects[0].tasks.map((step) => step.text).toSorted(),
-    ["From the agent", "From the person"],
-  );
-  assert.equal(
-    library.projects[0].notes,
-    "The person's first line.\nThe agent's line.",
-  );
-  assert.deepEqual(library.questions.map((one) => one.text).toSorted(), [
-    "Also theirs?",
-    "The agent's?",
-    "Theirs?",
-  ]);
-  assert.equal(library.answers[0].text, "An answer from the agent.");
-  assert.equal(library.plans[0].id, meeting.id);
-  // The person is in the meeting their agent planned, as themselves.
-  assert.deepEqual(
-    library.plans[0].people.map((one) => one.personId),
-    [library.me],
-  );
-  // And the agent sees what the person did, at its next command.
-  const shown = await ok("show", "together");
-  assert.match(shown, /From the person/);
-  assert.match(shown, /Also theirs\?/);
-  // The person ticks the agent's step; the agent renames theirs: both hold.
-  save({
-    tasks: project().tasks.map((step) =>
-      step.text === "From the agent" ? {...step, done: true} : step,
-    ),
-  });
-  await ok("step", "edit", "from the person", "From the person, renamed");
-  sync();
-  assert.deepEqual(
-    store
-      .read()
-      .projects[0].tasks.map((step) => [step.text, step.done])
-      .toSorted(),
-    [
-      ["From the agent", true],
-      ["From the person, renamed", false],
-    ],
-  );
-  assert.match(await ok("show", "together"), /\[x\] \w{8} {2}From the agent/);
-  assert.ok(question.id);
-});
-
-test("everything else in the person's SRI, and the app acting for the agent", async (t) => {
-  // The person's computer, with the library, and its app bringing things
-  // up to date as the window does.
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-all-"));
-  t.after(async () => fs.rm(directory, {recursive: true, force: true}));
-  const store = new SriStore(directory);
-  store.act({
-    type: "sync-people",
-    me: 11,
-    people: zulip.map((one) => ({
-      zulipId: one.user_id,
-      name: one.name,
-      email: `user${one.user_id}@zulip.invalid`,
-    })),
-  });
-  const share = new SriShare(store);
-  const {service, world, sri, ok, json} = await agent(t);
-  const library = () => store.read();
-  store.act({type: "create-project", title: "Mine alone", description: ""});
-  const [project] = library().projects;
-  store.act({type: "ask", text: "In no project?", detail: "", projectId: null});
-  store.act({
-    type: "save-event",
-    id: null,
-    label: "Retreat",
-    date: "2027-02-01",
-    end: "2027-02-05",
-    place: "Lisbon",
-    detail: "Bring slides.",
-  });
-  store.change((draft) => {
-    draft.papers.push({
-      id: "88888888-8888-4888-8888-888888888888",
-      title: "Toy models",
-      fileName: "toy.pdf",
-      size: 1000,
-      tags: ["sae"],
-      projectId: null,
-      createdAt: new Date().toISOString(),
-      openedAt: null,
-      kind: null,
-      description: "",
-      ofAnswer: false,
-    });
-  });
-  share.held = () => [
-    {
-      id: "2026-12-20 weekly",
-      title: "Weekly sync",
-      start: "2026-12-20T15:00:00Z",
-      status: "prepared",
-      participants: ["Ada Park", "Noor Haddad"],
-      research: null,
-      problem: "",
-      notes: "- Ship the sweep.",
-      notesShared: false,
-      approved: false,
-      censored: [
-        {
-          id: 1,
-          quote: "my salary is low",
-          category: "personal",
-          whole: false,
-          removed: true,
-        },
-        {
-          id: 2,
-          quote: "the reviewer was rude",
-          category: "third party",
-          whole: true,
-          removed: false,
-        },
-      ],
-      approvable: true,
-      reason: "",
-      reviewer: "",
-      locked: false,
-      sriUrl: null,
-      brief: {
-        inShort: "The sweep ships.",
-        decisions: [{text: "Ship the sweep", from: 1}],
-        actions: [{owner: "Noor", task: "Run it", due: "Friday", from: 0}],
-        questions: [],
-        discussion: [],
-      },
-      driveUrl: null,
-      transcript: "Ada: shall we ship?\nNoor: yes.",
-      transcriptShared: null,
-    },
-  ];
-  const sync = (id) => {
-    const pulled = service.request(
-      11,
-      "GET",
-      `/projects/${id}?since=${share.revs()[id] ?? 0}`,
-    );
-    if (pulled.status !== 200) {
-      return; // Deleted, or not the person's any more.
-    }
-
-    let step = share.pulled(id, pulled.body);
-    for (let round = 0; round < 4 && step.changes.length > 0; round++) {
-      const sent = step.changes;
-      const pushed = service.request(11, "POST", `/projects/${id}/docs`, {
-        changes: sent,
-      });
-      step = share.pushed(id, sent, pushed.body);
-    }
-  };
-
-  // Until the person says so, the agent has shared projects and no more.
-  assert.match(await ok("whoami"), /nothing else of their SRI/v);
-  assert.match(await ok("projects"), /Only shared projects are listed/v);
-  const unseen = await sri("event", "list");
-  assert.match(
-    unseen.stderr,
-    /have not let their agents see the rest[\s\S]*Everything in my SRI/v,
-  );
-
-  // The person switches it on: the app keeps the library's place and the
-  // project that is theirs alone on the service.
-  store.act({type: "agents", see: true, act: false});
-  const {space} = library().agents;
-  service.request(11, "POST", "/projects", {id: space});
-  share.begin(space);
-  service.request(11, "POST", "/projects", {id: project.id});
-  share.begin(project.id);
-  const app = () => {
-    sync(space);
-    sync(project.id);
-  };
-
-  app();
-  const fresh = await agent(t, {service});
-  assert.match(
-    await fresh.ok("whoami"),
-    /You see everything in their SRI[\s\S]*does not act for you/v,
-  );
-  const listed = await fresh.ok("projects");
-  assert.match(listed, /Mine alone/v);
-  assert.doesNotMatch(listed, /no project {2}\(/v);
-  assert.match(
-    listed,
-    /Outside projects: 1 event, no sprint, 1 question, 1 artifact, 1 meeting held/v,
-  );
-
-  // Events and the sprint.
-  assert.match(
-    await fresh.ok("events"),
-    /Mon 2027-02-01 to Fri 2027-02-05 {2}Retreat, Lisbon\nNo sprint is set\./v,
-  );
-  await fresh.ok(
-    "event",
-    "add",
-    "Deadline",
-    "--date",
-    "2027-03-01",
-    "--detail",
-    "Abstracts.",
-  );
-  assert.match(
-    await fresh.ok(
-      "event",
-      "set",
-      "retreat",
-      "--place",
-      "Porto",
-      "--end",
-      "2027-02-06",
-    ),
-    /last day: Fri 2027-02-05 → Sat 2027-02-06\n {2}place: "Lisbon" → "Porto"/v,
-  );
-  const wrongDay = await fresh.sri(
-    "event",
-    "add",
-    "Report",
-    "--date",
-    "2027-01-31",
-    "--weekday",
-    "friday",
-  );
-  assert.match(wrongDay.stderr, /2027-01-31 is a Sun, not a Fri/v);
-  const badEvent = await fresh.sri(
-    "event",
-    "set",
-    "retreat",
-    "--end",
-    "2027-01-01",
-  );
-  assert.match(badEvent.stderr, /ends on or after the day it starts/v);
-  await fresh.ok(
-    "sprint",
-    "set",
-    "--label",
-    "Sprint 4",
-    "--start",
-    "2027-01-04",
-    "--end",
-    "2027-01-29",
-  );
-  assert.match(
-    await fresh.ok("sprint"),
-    /Sprint 4, Mon 2027-01-04 to Fri 2027-01-29/v,
-  );
-  // A question in no project, and an answer to the one that was there.
-  await fresh.ok("question", "add", "none", "The agent's, outside?");
-  await fresh.ok(
-    "answer",
-    "add",
-    "in no project",
-    "--text",
-    "Answered outside.",
-  );
-  assert.match(
-    await fresh.ok("question", "list", "none"),
-    /no project \(\w{8}\): 2 questions\n {2}\w{8} {2}In no project\? {2}\(1 answer, no verdict\)/v,
-  );
-  // What is said about an artifact.
-  assert.match(
-    await fresh.ok("artifacts"),
-    /Toy models {2}\(toy\.pdf; kind not said; in no project; tags: sae\)/v,
-  );
-  assert.match(
-    await fresh.ok(
-      "artifact",
-      "set",
-      "toy",
-      "--kind",
-      "context",
-      "--project",
-      "mine alone",
-      "--description",
-      "The superposition paper.",
-      "--tags",
-      "sae, toy",
-    ),
-    /tag added: toy\n {2}kind: not said → context/v,
-  );
-  assert.match(
-    await fresh.ok("artifact", "show", "toy"),
-    /Its file: 1000 bytes, added \d{4}-\d\d-\d\d \(sri artifact get 88888888/v,
-  );
-  // Its file: not there until the app has sent it; then saved here, and
-  // not over a file that is there.
-  const early = await fresh.sri("artifact", "get", "toy");
-  assert.match(early.stderr, /is not on the service yet/v);
-  const pdf = Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 1, 2, 250, 251, 252]);
-  service.request(
-    11,
-    "PUT",
-    `/projects/${space}/files/88888888-8888-4888-8888-888888888888`,
-    pdf,
-  );
-  const out = path.join(directory, "fetched", "toy.pdf");
-  assert.match(
-    await fresh.ok("artifact", "get", "toy", "--out", out),
-    /Saved the file of "Toy models" to .*toy\.pdf \(10 bytes\)/v,
-  );
-  assert.deepEqual(await fs.readFile(out), pdf);
-  const again = await fresh.sri("artifact", "get", "toy", "--out", out);
-  assert.match(again.stderr, /is there already/v);
-  await fresh.ok("artifact", "get", "toy", "--out", out, "--force");
-  // A meeting that was held: its brief, notes and what was said.
-  assert.match(
-    await fresh.ok("held", "list"),
-    /2026-12-20 15:00 UTC {2}Weekly sync {2}\(prepared; research or private: not decided; 2 people\)/v,
-  );
-  const shown = await fresh.ok("held", "show", "weekly");
-  for (const words of [
-    "## In short\nThe sweep ships.",
-    "- Ship the sweep",
-    "- Noor: Run it (by Friday)",
-    "## Notes (private)\n- Ship the sweep.",
-  ]) {
-    assert.ok(shown.includes(words), `${words}\n---\n${shown}`);
-  }
-
-  assert.equal(
-    await fresh.ok("held", "transcript", "weekly"),
-    "Ada: shall we ship?\nNoor: yes.\n",
-  );
-  const noShared = await fresh.sri("held", "transcript", "weekly", "--shared");
-  assert.match(noShared.stderr, /no version that may be shared/v);
-
-  // The app is opened again: what the agent changed is in the library.
-  app();
-  assert.deepEqual(
-    library()
-      .events.map((one) => [one.label, one.place, one.end])
-      .toSorted(),
-    [
-      ["Deadline", "", null],
-      ["Retreat", "Porto", "2027-02-06"],
-    ],
-  );
-  assert.equal(library().schedule.sprint.label, "Sprint 4");
-  assert.deepEqual(
-    library()
-      .questions.filter((one) => one.projectId === null)
-      .map((one) => one.text)
-      .toSorted(),
-    ["In no project?", "The agent's, outside?"],
-  );
-  assert.equal(library().answers[0].text, "Answered outside.");
-  assert.deepEqual(
-    [
-      library().papers[0].kind,
-      library().papers[0].projectId,
-      library().papers[0].tags,
-      library().papers[0].description,
-    ],
-    ["context", project.id, ["sae", "toy"], "The superposition paper."],
-  );
-  // And what the person changes meanwhile is news to the agent.
-  store.act({
-    type: "ask",
-    text: "Theirs, outside?",
-    detail: "",
-    projectId: null,
-  });
-  app();
-  const news = await fresh.ok("changes", "library");
-  assert.match(
-    news,
-    /New: question \w{8} "Theirs, outside\?" \(by Ada Park, in the app/v,
-  );
-  assert.doesNotMatch(news, /Deadline|space|transcript/v);
-
-  // What only the app can do. Not allowed yet: said before anything is asked.
-  await fresh.ok(
-    "meeting",
-    "add",
-    "mine alone",
-    "Sync",
-    "--date",
-    "2027-01-07",
-    "--time",
-    "16:00",
-    "--zone",
-    "Europe/London",
-  );
-  const notAllowed = await fresh.sri("meeting", "calendar", "sync");
-  assert.match(
-    notAllowed.stderr,
-    /they have not let agents act through it[\s\S]*Let them act through this app/v,
-  );
-  store.act({type: "agents", see: true, act: true});
-  app();
-  // The app is closed: the request waits, and the agent is told so.
-  const later = await agent(t, {service});
-  later.world.sleep = async () => {};
-  const waiting = await later.ok("meeting", "calendar", "sync", "--wait", "0");
-  assert.match(
-    waiting,
-    /asked of the app \(request \w{8}\), and not done yet/v,
-  );
-  assert.match(
-    await later.ok("requests"),
-    /Putting "Sync" in Google Calendar and inviting {2}\[asked by Claude in a test\] {2}asked/v,
-  );
-  // The app opens and does it; asked again, the agent learns how it went.
-  const carryOut = () => {
-    app();
-    for (const {id, request} of share.requests()) {
-      if (request.do === "add-artifact") {
-        // As the app does: the file is taken into the library under an id
-        // of its own, sent back under that id, and the upload removed.
-        const {upload, fileName, title, kind, answer} = request.args;
-        const bytes = service.request(
-          11,
-          "GET",
-          `/projects/${space}/files/${upload}`,
-        ).bytes;
-        const id = crypto.randomUUID();
-        store.change((draft) => {
-          draft.papers.push({
-            id,
-            title: title ?? fileName,
-            fileName: `${id}${path.extname(fileName)}`,
-            size: bytes.length,
-            tags: [],
-            projectId: null,
-            createdAt: new Date().toISOString(),
-            openedAt: null,
-            kind: kind ?? null,
-            description: "",
-            ofAnswer: answer !== undefined,
-          });
-          if (answer !== undefined) {
-            draft.answers.find((one) => one.id === answer).paperId = id;
-          }
-        });
-        service.request(11, "PUT", `/projects/${space}/files/${id}`, bytes);
-        service.request(11, "DELETE", `/projects/${space}/files/${upload}`);
-      }
-
-      if (request.do === "act") {
-        store.act(request.args.action);
-      }
-
-      if (request.do === "delete-project") {
-        // As the app's Delete does for a project that is the person's alone.
-        service.request(
-          11,
-          "PUT",
-          `/projects/${request.args.project}/members/11`,
-          {role: null},
-        );
-      }
-
-      share.answer(id, {
-        ...request,
-        state: request.do === "post-meeting" ? "refused" : "done",
-        result:
-          request.do === "calendar"
-            ? "In Google Calendar. Google tells those invited."
-            : request.do === "delete-project"
-              ? "Project deleted."
-              : request.do === "add-artifact"
-                ? "Added as an artifact."
-                : request.do === "held"
-                  ? `The app did: ${request.args.what}${request.args.passage === undefined ? "" : ` ${request.args.passage}`}, asked by ${request.by}.`
-                  : request.do === "act"
-                    ? "Artifact removed."
-                    : "Not this.",
-        doneAt: new Date().toISOString(),
-      });
-    }
-
-    app();
-  };
-
-  carryOut();
-  assert.match(
-    await later.ok("request", "show", "calendar"),
-    /done, .* UTC: In Google Calendar\. Google tells those invited\./v,
-  );
-  // With the app open, the answer comes while the tool waits.
-  const open = await agent(t, {service});
-  open.world.sleep = async () => carryOut();
-  assert.match(
-    await open.ok("meeting", "calendar", "sync"),
-    /Putting "Sync" in Google Calendar and inviting: done by the app\. In Google Calendar\./v,
-  );
-  const nowhere = await open.sri("meeting", "post", "sync");
-  assert.match(
-    nowhere.stderr,
-    /has no Zulip channel, so there is nowhere to post/v,
-  );
-  await open.ok(
-    "project",
-    "set",
-    "mine alone",
-    "--channel",
-    "https://chat.invalid/#narrow/channel/5-mine",
-  );
-  const refused = await open.sri("meeting", "post", "sync");
-  assert.equal(refused.code, 1);
-  assert.match(refused.stderr, /the app refused\. Not this\./v);
-  // What is coming up, in one list across projects and outside them.
-  const coming = await open.ok("coming");
-  assert.match(
-    coming,
-    /Thu 2027-01-07 16:00 Europe\/London \(16:00 UTC\), 60 min {2}Sync {2}\(meeting \w{8} in "Mine alone", not in Google Calendar\)/v,
-  );
-  assert.match(
-    coming,
-    /Mon 2027-01-04 to Fri 2027-01-29 {2}Sprint 4 {2}\(the sprint\)/v,
-  );
-  assert.match(coming, /Mon 2027-03-01 {2}Deadline/v);
-  // A request says which agent asked, and a meeting is not posted where
-  // its project has no channel.
-  assert.match(await open.ok("requests"), /\[asked by Claude in a test\]/v);
-  // A file of this machine becomes an artifact of the person's, and comes
-  // back as it went.
-  const notes = path.join(directory, "Sweep notes.md");
-  await fs.writeFile(notes, "# Sweep\n\nWidth 65k is dead by 11%.\n");
-  assert.match(
-    await open.ok(
-      "artifact",
-      "add",
-      notes,
-      "--title",
-      "Sweep notes",
-      "--kind",
-      "own",
-    ),
-    /Adding Sweep notes\.md \(35 bytes\) to the person's artifacts: done by the app\. Added as an artifact\./v,
-  );
-  assert.match(
-    await open.ok("artifacts"),
-    /Sweep notes {2}\(.*\.md; self-made; in no project\)/v,
-  );
-  const back = path.join(directory, "back.md");
-  await open.ok("artifact", "get", "sweep notes", "--out", back);
-  assert.equal(
-    await fs.readFile(back, "utf8"),
-    "# Sweep\n\nWidth 65k is dead by 11%.\n",
-  );
-  const exe = path.join(directory, "tool.exe");
-  await fs.writeFile(exe, "x");
-  const refusedKind = await open.sri("artifact", "add", exe);
-  assert.match(refusedKind.stderr, /SRI keeps documents, data and figures/v);
-  // Removed only when said twice, and its file is kept here first.
-  const unsureFile = await open.sri("artifact", "rm", "sweep notes");
-  assert.match(unsureFile.stderr, /say it again with --yes/v);
-  const gone = await open.ok("artifact", "rm", "sweep notes", "--yes");
-  const keptAt = /Its file is kept at (?<file>\S+)\./v.exec(gone).groups.file;
-  assert.equal(
-    await fs.readFile(keptAt, "utf8"),
-    "# Sweep\n\nWidth 65k is dead by 11%.\n",
-  );
-  assert.doesNotMatch(await open.ok("artifacts"), /Sweep notes/v);
-  // An answer's own file: attached, and fetched.
-  await open.ok("answer", "attach", "in no project", notes);
-  const answerFile = path.join(directory, "answer.md");
-  assert.match(
-    await open.ok("answer", "file", "in no project", "--out", answerFile),
-    /Saved the answer's file/v,
-  );
-  assert.equal((await fs.readFile(answerFile, "utf8")).length, 35);
-  // An answer says that it has a file; and a copy of an artifact can be one.
-  assert.match(
-    await open.ok("question", "show", "in no project"),
-    /Its file: .*, 35 bytes \(sri answer file \w{8}/v,
-  );
-  await open.ok("artifact", "add", notes, "--title", "Kept notes");
-  assert.match(
-    await open.ok(
-      "answer",
-      "attach",
-      "in no project",
-      "--artifact",
-      "kept notes",
-    ),
-    /Attaching Kept notes\.md \(35 bytes\) to the answer/v,
-  );
-  const neither = await open.sri("answer", "attach", "in no project");
-  assert.match(neither.stderr, /Say which file/v);
-
-  // The review of a research meeting's shared notes: what is marked, and
-  // each step of it asked of the app in the agent's name.
-  const review = await open.ok("held", "show", "weekly");
-  assert.doesNotMatch(review, /Review of what is shared/v);
-  share.held = (
-    (before) => () =>
-      before().map((one) => ({...one, research: true}))
-  )(share.held);
-  app();
-  const underReview = await (
-    await agent(t, {service})
-  ).ok("held", "show", "weekly");
-  for (const words of [
-    "## Review of what is shared",
-    '  1. taken out [personal]: "my salary is low"',
-    '  2. kept (the whole turn) [third party]: "the reviewer was rude"',
-    "Not approved yet; it can be: sri held set MEETING --approve",
-  ]) {
-    assert.ok(underReview.includes(words), `${words}\n---\n${underReview}`);
-  }
-
-  assert.match(
-    await open.ok("held", "set", "weekly", "--remove", "2"),
-    /Taking out passage 2 of the held meeting "Weekly sync": done by the app\. The app did: remove 2, asked by Claude in a test\./v,
-  );
-  assert.match(
-    await open.ok("held", "set", "weekly", "--approve"),
-    /Approving the shared notes of the held meeting "Weekly sync": done by the app\. The app did: approve/v,
-  );
-  assert.match(
-    await open.ok("held", "set", "weekly", "--collection"),
-    /Adding the approved notes of "Weekly sync" to the collection: done by the app/v,
-  );
-  const two = await open.sri("held", "set", "weekly", "--approve", "--drive");
-  assert.match(two.stderr, /Say one thing/v);
-  // Deleting a project is asked for twice over.
-  const unsure = await open.sri("project", "delete", "mine alone");
-  assert.match(unsure.stderr, /say it again with --yes/v);
-  // Deleted by the app, it is said what it held, and it can be made again.
-  const deleted = await open.ok("project", "delete", "mine alone", "--yes");
-  assert.match(
-    deleted,
-    /Deleting the project "Mine alone": done by the app\. Project deleted\.\nIt held 0 next steps, 0 questions, 0 answers, 1 meeting, 0 lines of notes\.\nTo put it back: sri restore \w{8}/v,
-  );
-  assert.ok(!service.projects.has(project.id));
-  assert.doesNotMatch(await open.ok("projects"), /Mine alone/v);
-  assert.match(
-    await open.ok("restore", "mine alone"),
-    /Put back the project "Mine alone" with all it held/v,
-  );
-  assert.deepEqual(
-    [...service.projects.get(project.id).members],
-    [[11, "owner"]],
-  );
-  assert.match(
-    await open.ok("show", "mine alone"),
-    /## Meetings \(1\)\n\w{8} {2}Thu 2027-01-07/v,
-  );
-  assert.match(
-    await open.ok("log"),
-    /Putting "Sync" in Google Calendar and inviting: done by the app/v,
-  );
-  assert.match(
-    await ok("help", "everything"),
-    /Let them act through this app/v,
-  );
-});
-
-// The person's computer beside the agent: a library that keeps one project
-// on the service, as the window keeps it up to date (`sync` is one round of
-// that; see tests/sri-share.test.mjs).
-async function personsApp(t, service, title) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-app-"));
-  t.after(async () => fs.rm(directory, {recursive: true, force: true}));
-  const store = new SriStore(directory);
-  store.act({
-    type: "sync-people",
-    me: 11,
-    people: zulip.map((one) => ({
-      zulipId: one.user_id,
-      name: one.name,
-      email: `user${one.user_id}@zulip.invalid`,
-    })),
-  });
-  const share = new SriShare(store);
+// A person's app with a project that has an artifact in it: the file is
+// on their computer, and what is said about it is on the service.
+async function withArtifact(t, service, title) {
+  const mine = await computer(t, service);
+  const {store} = mine;
   store.act({type: "create-project", title, description: ""});
-  const [{id}] = store.read().projects;
-  service.request(11, "POST", "/projects", {id});
-  share.begin(id);
-  const sync = () => {
-    const pulled = service.request(
-      11,
-      "GET",
-      `/projects/${id}?since=${share.revs()[id] ?? 0}`,
-    );
-    let step = share.pulled(id, pulled.body);
-    for (let round = 0; round < 4 && step.changes.length > 0; round++) {
-      const sent = step.changes;
-      const pushed = service.request(11, "POST", `/projects/${id}/docs`, {
-        changes: sent,
-      });
-      step = share.pushed(id, sent, pushed.body);
-    }
-  };
-
-  const person = (zulipId) =>
-    store.read().people.find((one) => one.zulipId === zulipId);
-  // A meeting as the app plans one, with its day and time.
-  const plan = (name, date, time, more = {}) => {
-    store.act({
-      type: "plan-meeting",
-      projectId: id,
-      questionId: null,
-      title: name,
-      ...more,
-    });
-    const made = store.read().plans.at(-1);
-    store.act({
-      type: "save-plan",
-      id: made.id,
-      title: name,
-      date,
-      time,
-      minutes: 60,
-      zone: "Europe/Amsterdam",
-    });
-    return made.id;
-  };
-
-  return {store, id, sync, person, plan};
-}
-
-// Makes a meeting of the app the first of a sprint's series, a week apart:
-// a kick-off, checkpoints and a round-off. A meeting that repeats is the
-// same meeting again each time, so each is then given its type as on its
-// own page in the app.
-function sprintOf(store, first, count) {
-  store.act({type: "plan-repeat", id: first, weeks: 1, count});
-  const library = store.read();
-  const all = seriesOf(
-    library,
-    library.plans.find((one) => one.id === first),
-  );
-  for (const [at, one] of all.entries()) {
-    store.act({
-      type: "save-plan",
-      id: one.id,
-      title: one.title,
-      date: one.date,
-      time: one.time,
-      minutes: one.minutes,
-      planType:
-        at === 0
-          ? "kickoff"
-          : at === all.length - 1
-            ? "roundoff"
-            : "checkpoint",
-    });
-  }
-}
-
-// A document of a project as the service has it.
-const onService = (service, id, kind, doc) =>
-  service
-    .request(11, "GET", `/projects/${id}`)
-    .body.docs.find((one) => one.kind === kind && one.id === doc).body;
-
-const signed = `Ada Park, through their agent ${agentName}`;
-
-test("next steps are commitments: whose, by when, where they stand, and who said so", async (t) => {
-  const {service, world, sri, ok, json} = await agent(t);
-  world.now = () => new Date("2027-01-12T16:00:00Z");
-  const {store, id, sync, person, plan} = await personsApp(
-    t,
-    service,
-    "Sprint",
-  );
-  const kickoff = plan("Sprint sync", "2027-01-05", "15:00");
-  sprintOf(store, kickoff, 3);
-  const [, checkpoint] = store.read().plans.map((one) => one.id);
-  sync();
-  const elsewhere = await json("project", "new", "Other");
-  const stray = await json("meeting", "add", "other", "Elsewhere");
-
-  // Steps are added as someone's, with a day, out of a meeting.
-  const added = await json(
-    "step",
-    "add",
-    "sprint",
-    "Run the sweep",
-    "Write the probe",
-    "--owner",
-    "noor",
-    "--due",
-    "2027-01-11",
-    "--meeting",
-    kickoff,
-  );
-  const [sweep, probe] = added.steps;
-  assert.deepEqual(
-    [sweep.owner, sweep.planId, sweep.due, sweep.status, sweep.history],
-    [{z: 12, n: "Noor Haddad"}, kickoff, "2027-01-11", "open", []],
-  );
-  const plain = await json("step", "add", "sprint", "Tidy up");
-  // A meeting of another project is not one a step comes out of.
-  const wrong = await sri("step", "add", "sprint", "X", "--meeting", stray.id);
-  assert.equal(wrong.code, 1);
-  assert.match(
-    wrong.stderr,
-    /The meeting "Elsewhere" is of the project "Other", not of "Sprint"/v,
-  );
-  assert.ok(elsewhere.id);
-
-  // Where a step stands is set with who said so, and at which meeting.
-  const risk = await ok(
-    "step",
-    "set",
-    "run the sweep",
-    "--status",
-    "risk",
-    "--at",
-    checkpoint,
-  );
-  assert.match(
-    risk,
-    /Changed the next step \w{8} "Run the sweep"; it is at risk, due Mon 2027-01-11:\n {2}next step now at risk \(was open\): Run the sweep\n {2}recorded with the step: at risk, by Ada Park, through their agent Claude in a test, at the meeting "Sprint sync"/v,
-  );
-  assert.match(
-    await ok(
-      "step",
-      "set",
-      probe.id,
-      "--status",
-      "renegotiated",
-      "--text",
-      "Write the probe for layer 6",
-      "--due",
-      "2027-01-19",
-      "--at",
-      checkpoint,
-    ),
-    /next step reworded: "Write the probe" → "Write the probe for layer 6"\n {2}next step now renegotiated \(was open\)[^\n]*\n {2}next step due Tue 2027-01-19 \(was Mon 2027-01-11\)/v,
-  );
-  // Without a status, an owner, a day or other words are changed and no
-  // record is kept; and a tick keeps the record in step.
-  await ok("step", "set", "tidy up", "--owner", "me", "--due", "2027-01-15");
-  await ok("step", "done", "tidy up");
-  await ok("step", "undone", "tidy up");
-  await ok("step", "done", "tidy up");
-  assert.match(
-    await ok("step", "set", "tidy up", "--status", "done"),
-    /It was so already/v,
-  );
-  for (const [words, why] of [
-    [
-      ["--status", "late"],
-      /--status is one of: open, done, risk, renegotiated/v,
-    ],
-    [["--due", "Friday"], /--due is a day written as YYYY-MM-DD/v],
-    [["--owner", "Nobody Atall"], /Nobody of the organization is called/v],
-    [["--at", checkpoint], /say --status as well/v],
-    [["--status", "risk", "--at", stray.id], /is of the project "Other"/v],
-    [[], /Say what to change: --status, --due, --owner or --text\./v],
-  ]) {
-    // eslint-disable-next-line no-await-in-loop
-    const refused = await sri("step", "set", "tidy up", ...words);
-    assert.equal(refused.code, 1, words.join(" "));
-    assert.match(refused.stderr, why);
-  }
-
-  // The app reads all of it: whose, the day, the meeting, where each stands
-  // and the record of who said so, as its own `changeStep` writes it.
-  sync();
-  const read = Object.fromEntries(
-    store.read().projects[0].tasks.map((step) => [step.id, step]),
-  );
-  assert.deepEqual(
-    {
-      ...read[sweep.id],
-      history: read[sweep.id].history.map(({at: _, ...entry}) => entry),
-    },
-    {
-      id: sweep.id,
-      text: "Run the sweep",
-      done: false,
-      ownerId: person(12).id,
-      planId: kickoff,
-      due: "2027-01-11",
-      status: "risk",
-      history: [
-        {by: signed, status: "risk", planId: checkpoint, text: "", due: null},
-      ],
-    },
-  );
-  assert.deepEqual(
-    [
-      read[probe.id].text,
-      read[probe.id].due,
-      read[probe.id].status,
-      read[probe.id].done,
-      read[probe.id].history.map(({at: _, ...entry}) => entry),
-    ],
-    [
-      "Write the probe for layer 6",
-      "2027-01-19",
-      "renegotiated",
-      false,
-      [
-        {
-          by: signed,
-          status: "renegotiated",
-          planId: checkpoint,
-          // What it said and when it was due before.
-          text: "Write the probe",
-          due: "2027-01-11",
-        },
-      ],
-    ],
-  );
-  assert.deepEqual(
-    [
-      read[plain.steps[0].id].ownerId,
-      read[plain.steps[0].id].due,
-      read[plain.steps[0].id].status,
-      read[plain.steps[0].id].done,
-      read[plain.steps[0].id].history.map((entry) => [
-        entry.status,
-        entry.by,
-        entry.planId,
-      ]),
-    ],
-    [
-      person(11).id,
-      "2027-01-15",
-      "done",
-      true,
-      [
-        ["done", signed, null],
-        ["open", signed, null],
-        ["done", signed, null],
-      ],
-    ],
-  );
-  // What the tool wrote is what the app would write: nothing is rewritten.
-  assert.deepEqual(
-    sharedDocs(store.read(), id).get(`project/${id}`),
-    onService(service, id, "project", id),
-  );
-
-  // The person sets one in the app; the agent's lists say all of it.
-  store.act({
-    type: "set-task",
-    projectId: id,
-    id: sweep.id,
-    status: "done",
-    by: "Ada Park",
-    at: checkpoint,
-  });
-  sync();
-  const listed = await ok("step", "list", "sprint");
-  for (const words of [
-    /\[x\] \w{8} {2}Run the sweep {2}\(Noor Haddad; due Mon 2027-01-11\)/v,
-    /\[ \] \w{8} {2}Write the probe for layer 6 {2}\(Noor Haddad; due Tue 2027-01-19; renegotiated\)/v,
-    /\[x\] \w{8} {2}Tidy up {2}\(Ada Park; due Fri 2027-01-15\)/v,
-  ]) {
-    assert.match(listed, words);
-  }
-
-  await ok("step", "set", probe.id, "--due", "2027-01-08");
-  assert.match(
-    await ok("show", "sprint"),
-    /\[ \] \w{8} {2}Write the probe for layer 6 {2}\(Noor Haddad; due Fri 2027-01-08, overdue; renegotiated\)/v,
-  );
-  const shown = await ok("step", "show", "run the sweep");
-  for (const words of [
-    "Whose: Noor Haddad",
-    "Due: Mon 2027-01-11",
-    "Stands: done",
-    "Came out of the meeting ",
-    "What became of it:",
-    `at risk, by ${signed}, at the meeting `,
-    "done, by Ada Park, at the meeting ",
-  ]) {
-    assert.ok(shown.includes(words), `${words}\n---\n${shown}`);
-  }
-
-  assert.match(
-    await ok("step", "show", probe.id),
-    /renegotiated, by Ada Park, through their agent Claude in a test, at the meeting \w{8} "Sprint sync" \(before that: "Write the probe", due 2027-01-11\)/v,
-  );
-  const data = await json("step", "list", "sprint");
-  assert.deepEqual(
-    data.steps.map((step) => [step.text, step.status, step.overdue]),
-    [
-      ["Run the sweep", "done", false],
-      ["Write the probe for layer 6", "renegotiated", true],
-      ["Tidy up", "done", false],
-    ],
-  );
-  assert.match(
-    await ok("help", "step"),
-    /--status\s+renegotiated, --text and --due are its new words and day/v,
-  );
-});
-
-test("what follows from a meeting is proposed by the agent and decided in the app", async (t) => {
-  const {service, world, sri, ok, json, home} = await agent(t);
-  world.now = () => new Date("2027-01-12T16:00:00Z");
-  const {store, id, sync, person, plan} = await personsApp(
-    t,
-    service,
-    "Sprint",
-  );
-  const library = () => store.read();
-  const planOf = (planId) => library().plans.find((one) => one.id === planId);
-  store.act({
-    type: "ask",
-    text: "Does the probe transfer?",
-    detail: "",
-    projectId: id,
-  });
-  store.act({type: "ask", text: "Which width?", detail: "", projectId: id});
-  const [transfer, width] = library().questions;
-  // A sprint of four weekly meetings, led by Noor; and besides it a meeting
-  // that is nobody's and one that is Noor's.
-  const kickoff = plan("Sprint sync", "2027-01-05", "15:00");
-  store.act({
-    type: "plan-role",
-    id: kickoff,
-    personId: person(12).id,
-    role: "Lead",
-  });
-  sprintOf(store, kickoff, 4);
-  const [, checkpoint, third] = library().plans.map((one) => one.id);
-  const hallway = plan("Hallway chat", "2027-01-08", null);
-  store.act({type: "plan-owner", id: hallway, ownerId: null});
-  const noors = plan("Noor's review", "2027-01-07", "10:00");
-  store.act({type: "plan-owner", id: noors, ownerId: person(12).id});
-  store.change((draft) => {
-    draft.plans.find((one) => one.id === checkpoint).event = {
-      id: "e2",
-      url: "https://calendar.invalid/event?eid=e2",
-      meet: "https://meet.invalid/abc-defg-hij",
-      invited: ["noor@iliad.ac"],
-      sentAt: "2027-01-02T10:00:00.000Z",
-      by: person(11).id,
-      master: "series1",
-      organiser: "ada@iliad.ac",
-      foreign: false,
-    };
-  });
-  sync();
-
-  // The person's meetings that have started and have no cards wait.
-  const waiting = await json("meeting", "waiting");
-  assert.deepEqual(
-    waiting.meetings.map((one) => [
-      one.id,
-      one.type,
-      one.series,
-      one.start,
-      one.held,
-      one.meet,
-      one.eventUrl,
-    ]),
-    [
-      [
-        kickoff,
-        "kickoff",
-        {at: 1, of: 4},
-        "2027-01-05T14:00:00.000Z",
-        false,
-        "",
-        "",
-      ],
-      [
-        checkpoint,
-        "checkpoint",
-        {at: 2, of: 4},
-        "2027-01-12T14:00:00.000Z",
-        false,
-        "https://meet.invalid/abc-defg-hij",
-        "https://calendar.invalid/event?eid=e2",
-      ],
-    ],
-  );
-  const inWords = await ok("meeting", "waiting");
-  for (const words of [
-    /^\w{8} {2}Sprint sync {2}\(kick-off, 1 of 4 in its series; in "Sprint" \w{8}\)\n {10}Tue 2027-01-05 15:00 Europe\/Amsterdam \(14:00 UTC\), 60 min; not marked held\n {10}Not in Google Calendar\./v,
-    /Sprint sync {2}\(checkpoint, 2 of 4 in its series; in "Sprint" \w{8}\)\n[^\n]*\n {10}In Ada Park's Google Calendar since 2027-01-02, Meet: https:\/\/meet\.invalid\/abc-defg-hij\.\n {10}Its event in the calendar: https:\/\/calendar\.invalid\/event\?eid=e2/v,
-    /2 meetings wait for what follows from them\. For each: sri meeting context ID, then sri meeting propose ID FILE/v,
-    /\(1 meeting that took place is nobody's, and not listed: --unowned lists those too\./v,
-  ]) {
-    assert.match(inWords, words);
-  }
-
-  assert.deepEqual(
-    (await json("meeting", "waiting", "--unowned")).meetings.map((one) => [
-      one.id,
-      one.owned,
-    ]),
-    [
-      [kickoff, true],
-      [hallway, false],
-      [checkpoint, true],
-    ],
-  );
-  // The meetings of a series have one name: they are told apart by day.
-  const which = await sri("meeting", "context", "sprint sync");
-  assert.match(
-    which.stderr,
-    /"sprint sync" matches 4 meetings; say it by its id:\n {2}\w{8} {2}Sprint sync {2}\(Tue 2027-01-05, kick-off, 1 of 4 in its series\)\n {2}\w{8} {2}Sprint sync {2}\(Tue 2027-01-12, checkpoint, 2 of 4 in its series\)/v,
-  );
-
-  // What the checkpoint is held against: the commitments of the kick-off.
-  const steps = await json(
-    "step",
-    "add",
-    "sprint",
-    "Run the sweep",
-    "Write the probe",
-    "--owner",
-    "Noor Haddad",
-    "--due",
-    "2027-01-11",
-    "--meeting",
-    kickoff,
-  );
-  const [sweep, probe] = steps.steps;
-  await ok("step", "add", "sprint", "Order the GPUs");
-  await ok("meeting", "question", checkpoint, "transfer", "--goal", "Decide");
-  const context = await json("meeting", "context", checkpoint);
-  assert.deepEqual(context.meeting, {
-    id: checkpoint,
-    project: id,
-    projectTitle: "Sprint",
-    title: "Sprint sync",
-    type: "checkpoint",
-    date: "2027-01-12",
-    time: "15:00",
-    zone: "Europe/Amsterdam",
-    minutes: 60,
-    start: "2027-01-12T14:00:00.000Z",
-    held: false,
-    owner: "Ada Park",
-    lead: "Noor Haddad",
-    people: [
-      {name: "Ada Park", role: ""},
-      {name: "Noor Haddad", role: "Lead"},
-    ],
-    guests: [],
-    thread: "",
-    meet: "https://meet.invalid/abc-defg-hij",
-    eventUrl: "https://calendar.invalid/event?eid=e2",
-  });
-  assert.deepEqual(
-    [
-      context.series.at,
-      context.series.of,
-      context.series.before.id,
-      context.series.after.id,
-      context.nextMeeting,
-    ],
-    [2, 4, kickoff, third, "2027-01-19"],
-  );
-  assert.deepEqual(
-    context.agenda.parts.map((part) => [part.kind, part.title, part.minutes]),
-    [
-      ["commitments", "To-do check", 10],
-      ["blockers", "Blockers and key updates", 20],
-      ["next", "Next week's to-dos", 10],
-    ],
-  );
-  assert.deepEqual(context.agenda.questions, [
-    {
-      id: transfer.id,
-      text: "Does the probe transfer?",
-      goal: "Decide",
-      success: "",
-      toTry: "",
-      tried: "",
-      owner: "",
-      agreed: "",
-    },
-  ]);
-  assert.deepEqual(context.commitments, [
-    {
-      id: sweep.id,
-      text: "Run the sweep",
-      owner: "Noor Haddad",
-      due: "2027-01-11",
-      status: "open",
-      overdue: true,
-      meeting: kickoff,
-    },
-    {
-      id: probe.id,
-      text: "Write the probe",
-      owner: "Noor Haddad",
-      due: "2027-01-11",
-      status: "open",
-      overdue: true,
-      meeting: kickoff,
-    },
-  ]);
-  assert.deepEqual(
-    [
-      context.made,
-      context.open.map((step) => step.text),
-      context.memo,
-      context.charter,
-      context.decision,
-      context.summary,
-      context.decisions,
-      context.people,
-      context.questions.map((one) => one.text),
-      context.follow,
-      context.cards,
-    ],
-    [
-      [],
-      ["Order the GPUs"],
-      null,
-      null,
-      "",
-      "",
-      [],
-      ["Ada Park", "Noor Haddad"],
-      ["Does the probe transfer?", "Which width?"],
-      null,
-      [],
-    ],
-  );
-  const read = await ok("meeting", "context", checkpoint);
-  for (const words of [
-    "Type: checkpoint, 2 of 4 in its series (every week)",
-    "The meeting before it: ",
-    "Owner of the meeting: Ada Park",
-    "Lead: Noor Haddad",
-    "People: Ada Park, Noor Haddad (Lead)",
-    "To-do check (10 min)  [commitments]",
-    "   Goal: Decide",
-    "## Commitments of the meeting before it (2)",
-    "Run the sweep  (Noor Haddad; due Mon 2027-01-11, overdue; open)",
-    "## The project's other open next steps (1)",
-    "Order the GPUs  (nobody's; no day; open)",
-    "## The people who can be named on a card\nAda Park, Noor Haddad",
-    "## Cards on it: none yet",
-    "(A new to-do is due by the next meeting of the series, Tue 2027-01-19, unless another day was said.)",
-  ]) {
-    assert.ok(read.includes(words), `${words}\n---\n${read}`);
-  }
-
-  // The agent proposes; ids and names as the tool takes them everywhere.
-  const before = {
-    project: onService(service, id, "project", id),
-    plan: onService(service, id, "plan", checkpoint),
-  };
-  const file = path.join(home, "cards.json");
-  await fs.writeFile(
-    file,
-    JSON.stringify({
-      from: "the transcript of 12 January",
-      cards: [
-        {
-          kind: "outcome",
-          question: transfer.id.slice(0, 8),
-          text: " It transfers to layer 6. ",
-          source: "Noor reported the layer 6 result.",
-        },
-        {
-          kind: "todo",
-          text: "Repeat it at width 4096",
-          owner: "noor",
-          due: "2027-01-19",
-        },
-        {kind: "status", step: sweep.id.slice(0, 8), status: "done"},
-        {
-          kind: "status",
-          step: "write the probe",
-          status: "renegotiated",
-          text: "Write the probe for layers 6 and 8",
-          due: "2027-01-26",
-        },
-        {kind: "decision", text: "Keep the linear probe."},
-        {kind: "answer", question: "which width", text: "4096 is enough."},
-        {
-          kind: "meeting",
-          title: "Width review",
-          date: "2027-01-21",
-          time: "10:00",
-          questions: ["which width"],
-          people: [{name: "Noor Haddad", role: "Lead"}, {name: "me"}],
-        },
-        {
-          kind: "charter",
-          object: "The probe basis",
-          hypothesis: "It transfers across layers",
-          deliverables: "A write-up",
-          decisionDay: "2027-01-26",
-        },
-        {kind: "post", text: "The probe transfers.\nNext: width 4096."},
-      ],
-    }),
-  );
-  const said = await ok("meeting", "propose", checkpoint, file);
-  for (const words of [
-    /^Put 9 cards on the meeting \w{8} "Sprint sync" of "Sprint", for a person to say yes or no to: 1 agreed on a question, 1 to-do, 2 statuses of to-dos, 1 decision, 1 answer, 1 follow-up meeting, 1 sprint charter, 1 summary\./v,
-    /\[open\] \w{8} {2}agreed on "Does the probe transfer\?": "It transfers to layer 6\."/v,
-    /\[open\] \w{8} {2}to-do "Repeat it at width 4096" \(Noor Haddad; due Tue 2027-01-19\)/v,
-    /\[open\] \w{8} {2}the to-do "Run the sweep" is done/v,
-    /the to-do "Write the probe" is renegotiated; it now reads "Write the probe for layers 6 and 8"; it is now due Tue 2027-01-26/v,
-    /follow-up meeting "Width review", Thu 2027-01-21 10:00, with Noor Haddad \(Lead\), Ada Park, about "Which width\?"/v,
-    /sprint charter \(object of study, hypothesis for the month, 4-week deliverables; decision meeting Tue 2027-01-26\)/v,
-    /Nothing was carried out: nothing changed but the cards\. Each is done when a person says yes to it on the meeting's page in the app/v,
-    /The meeting is now marked as held\./v,
-  ]) {
-    assert.match(said, words);
-  }
-
-  // Nothing but the cards changed, and that the meeting was held.
-  const after = onService(service, id, "plan", checkpoint);
-  assert.deepEqual(onService(service, id, "project", id), before.project);
-  assert.deepEqual(
-    {...after, follow: null, held: false},
-    {...before.plan, follow: null, held: false},
-  );
-  assert.equal(after.held, true);
-  assert.deepEqual(
-    [after.follow.by, after.follow.from, after.follow.announced],
-    [signed, "the transcript of 12 January", false],
-  );
-  assert.equal(after.follow.draftedAt, "2027-01-12T16:00:00.000Z");
-  // Every card is in the app's own form, with nothing left for it to fill
-  // in: the app leaves out a card it cannot read.
-  assert.equal(after.follow.cards.length, 9);
-  for (const card of after.follow.cards) {
-    assert.deepEqual(sriFollowCardSchema.parse(card), card);
-    assert.equal(card.state, "proposed");
-  }
-
-  assert.deepEqual(
-    after.follow.cards.map((card) => [
-      card.kind,
-      card.text,
-      card.questionId,
-      card.stepId,
-      card.status,
-      card.owner,
-      card.date,
-      card.time,
-    ]),
-    [
-      [
-        "outcome",
-        "It transfers to layer 6.",
-        transfer.id,
-        null,
-        null,
-        "",
-        null,
-        null,
-      ],
-      [
-        "todo",
-        "Repeat it at width 4096",
-        null,
-        null,
-        null,
-        "Noor Haddad",
-        "2027-01-19",
-        null,
-      ],
-      ["status", "", null, sweep.id, "done", "", null, null],
-      [
-        "status",
-        "Write the probe for layers 6 and 8",
-        null,
-        probe.id,
-        "renegotiated",
-        "",
-        "2027-01-26",
-        null,
-      ],
-      ["decision", "Keep the linear probe.", null, null, null, "", null, null],
-      ["answer", "4096 is enough.", width.id, null, null, "", null, null],
-      ["meeting", "Width review", null, null, null, "", "2027-01-21", "10:00"],
-      ["charter", "", null, null, null, "", "2027-01-26", null],
-      [
-        "post",
-        "The probe transfers.\nNext: width 4096.",
-        null,
-        null,
-        null,
-        "",
-        null,
-        null,
-      ],
-    ],
-  );
-  assert.equal(
-    after.follow.cards[0].source,
-    "Noor reported the layer 6 result.",
-  );
-  assert.deepEqual(after.follow.cards[6].questions, [width.id]);
-  assert.deepEqual(after.follow.cards[6].people, [
-    {name: "Noor Haddad", role: "Lead"},
-    {name: "Ada Park", role: ""},
-  ]);
-  assert.deepEqual(after.follow.cards[7].fields, {
-    object: "The probe basis",
-    hypothesis: "It transfers across layers",
-    success: "",
-    deliverables: "A write-up",
-    criteria: "",
-  });
-  const proposed = await json("meeting", "show", checkpoint);
-  assert.deepEqual(proposed.follow.cards, after.follow.cards);
-  assert.match(
-    await ok("log"),
-    /proposal put on it: decision "Keep the linear probe\."/v,
-  );
-
-  // The app has all nine, and it no longer waits.
-  sync();
-  assert.deepEqual(
-    planOf(checkpoint).follow.cards.map((card) => card.id),
-    after.follow.cards.map((card) => card.id),
-  );
-  assert.equal(planOf(checkpoint).held, true);
-  assert.deepEqual(
-    (await json("meeting", "waiting")).meetings.map((one) => one.id),
-    [kickoff],
-  );
-
-  // Cards nobody has decided are not written over unasked.
-  await fs.writeFile(
-    file,
-    JSON.stringify({
-      from: "a second reading",
-      cards: [{kind: "decision", text: "Drop the MLP probe."}],
-    }),
-  );
-  const inTheWay = await sri("meeting", "propose", checkpoint, file);
-  assert.equal(inTheWay.code, 1);
-  assert.match(
-    inTheWay.stderr,
-    /The meeting has 9 cards that nobody has said yes or no to yet \(drafted 2027-01-12 by Ada Park, through their agent Claude in a test\), and new ones would take their place\. Nothing was put on the meeting\.[\s\S]*--replace/v,
-  );
-  assert.deepEqual(onService(service, id, "plan", checkpoint), after);
-
-  // Saying yes in the app does what each card says, as the person.
-  const card = (kind, at = 0) =>
-    planOf(checkpoint).follow.cards.filter((one) => one.kind === kind)[at];
-  const yes = (one) => {
-    store.act({
-      type: "follow-accept",
-      id: checkpoint,
-      cardId: one.id,
-      by: "Ada Park",
-    });
-  };
-
-  const tasks = () => library().projects[0].tasks;
-  yes(card("status", 0));
-  const swept = tasks().find((step) => step.id === sweep.id);
-  assert.deepEqual(
-    [swept.status, swept.done, swept.history.map(({at: _, ...entry}) => entry)],
-    [
-      "done",
-      true,
-      [
-        {
-          by: "Ada Park",
-          status: "done",
-          planId: checkpoint,
-          text: "",
-          due: null,
-        },
-      ],
-    ],
-  );
-  yes(card("status", 1));
-  const probed = tasks().find((step) => step.id === probe.id);
-  assert.deepEqual(
-    [
-      probed.status,
-      probed.done,
-      probed.text,
-      probed.due,
-      probed.history.map(({at: _, ...entry}) => entry),
-    ],
-    [
-      "renegotiated",
-      false,
-      "Write the probe for layers 6 and 8",
-      "2027-01-26",
-      [
-        {
-          by: "Ada Park",
-          status: "renegotiated",
-          planId: checkpoint,
-          text: "Write the probe",
-          due: "2027-01-11",
-        },
-      ],
-    ],
-  );
-  const todo = card("todo");
-  yes(todo);
-  assert.deepEqual(tasks().at(-1), {
-    id: todo.id,
-    text: "Repeat it at width 4096",
-    done: false,
-    ownerId: person(12).id,
-    planId: checkpoint,
-    due: "2027-01-19",
-    status: "open",
-    history: [],
-  });
-  const decision = card("decision");
-  yes(decision);
-  assert.deepEqual(
-    planOf(checkpoint).decisions.map(({at: _, ...one}) => one),
-    [{id: decision.id, text: "Keep the linear probe.", by: "Ada Park"}],
-  );
-  yes(card("charter"));
-  // The charter is the sprint's: it is kept on the kick-off.
-  assert.equal(planOf(checkpoint).charter, null);
-  const {at: _, approvedAt: __, ...charter} = planOf(kickoff).charter;
-  assert.deepEqual(charter, {
-    object: "The probe basis",
-    hypothesis: "It transfers across layers",
-    success: "",
-    deliverables: "A write-up",
-    criteria: "",
-    decisionDay: "2027-01-26",
-    by: "Ada Park, through their agent Claude in a test",
-    approvedBy: "Ada Park",
-  });
-  yes(card("post"));
-  assert.equal(
-    planOf(checkpoint).summary,
-    "The probe transfers.\nNext: width 4096.",
-  );
-  yes(card("outcome"));
-  assert.equal(planOf(checkpoint).items[0].outcome, "It transfers to layer 6.");
-  const answer = card("answer");
-  yes(answer);
-  assert.deepEqual(
-    library().answers.map((one) => [one.id, one.questionId, one.text]),
-    [[answer.id, width.id, "4096 is enough."]],
-  );
-  const follow = card("meeting");
-  yes(follow);
-  const next = planOf(follow.id);
-  assert.deepEqual(
-    [
-      next.title,
-      next.date,
-      next.time,
-      next.zone,
-      next.people,
-      next.items.map((item) => item.questionId),
-    ],
-    [
-      "Width review",
-      "2027-01-21",
-      "10:00",
-      "Europe/Amsterdam",
-      [
-        {personId: person(12).id, role: "Lead"},
-        {personId: person(11).id, role: ""},
-      ],
-      [width.id],
-    ],
-  );
-  assert.ok(
-    planOf(checkpoint).follow.cards.every(
-      (one) => one.state === "accepted" && one.decidedBy === "Ada Park",
-    ),
-  );
-  sync();
-
-  // The agent reads what became of it.
-  const record = await ok("meeting", "show", checkpoint);
-  for (const words of [
-    "(held)",
-    "Type: checkpoint, 2 of 4 in its series (every week)",
-    "Owner of the meeting: Ada Park",
-    "Part: To-do check (10 min)  [shows the commitments of the meeting before, and where each stands]",
-    "   Outcome: It transfers to layer 6.",
-    "Sprint charter, kept on the kick-off ",
-    `; written by ${signed} on `,
-    "; approved by Ada Park on ",
-    "  Object of study: The probe basis",
-    "  Decision meeting: Tue 2027-01-26",
-    "Summary:\nThe probe transfers.\nNext: width 4096.",
-    "Decisions:\n- Keep the linear probe.  (Ada Park, ",
-    `What follows from it, as proposed 2027-01-12 by ${signed}, from the transcript of 12 January: 9 cards (0 open, 9 said yes to, 0 said no to)`,
-    '  the to-do "Run the sweep" is done',
-    "    rests on: Noor reported the layer 6 result.",
-  ]) {
-    assert.ok(record.includes(words), `${words}\n---\n${record}`);
-  }
-
-  assert.match(
-    record,
-    /- \[yes, Ada Park \d{4}-\d\d-\d\d\] \w{8} {2}decision "Keep the linear probe\."/v,
-  );
-  const changes = await ok("changes", "sprint");
-  for (const words of [
-    /proposal said yes to by Ada Park: decision "Keep the linear probe\."/v,
-    /decision recorded: "Keep the linear probe\."/v,
-    /summary \+ The probe transfers\./v,
-    /sprint charter written by Ada Park, through their agent Claude in a test/v,
-    /next step ticked: Run the sweep/v,
-    /next step now renegotiated \(was open\): Write the probe for layers 6 and 8/v,
-    /next step added: Repeat it at width 4096 \(Noor Haddad's; due Tue 2027-01-19\)/v,
-  ]) {
-    assert.match(changes, words);
-  }
-
-  const now = await json("meeting", "context", checkpoint);
-  assert.deepEqual(
-    [
-      now.made.map((step) => [step.text, step.owner, step.due]),
-      now.commitments.map((step) => [step.text, step.status, step.due]),
-      now.summary,
-      now.decisions.map((one) => one.text),
-      now.charter.meeting,
-      now.charter.approvedBy,
-      now.cards.map((one) => one.state),
-    ],
-    [
-      [["Repeat it at width 4096", "Noor Haddad", "2027-01-19"]],
-      [
-        ["Run the sweep", "done", "2027-01-11"],
-        ["Write the probe for layers 6 and 8", "renegotiated", "2027-01-26"],
-      ],
-      "The probe transfers.\nNext: width 4096.",
-      ["Keep the linear probe."],
-      kickoff,
-      "Ada Park",
-      Array.from({length: 9}, () => "accepted"),
-    ],
-  );
-
-  // A later draft: what was said yes to stays in front; what was said no
-  // to goes; what is still open goes only when that is asked for.
-  world.stdin = () =>
-    JSON.stringify({
-      from: "a second reading",
-      cards: [
-        {kind: "decision", text: "Drop the MLP probe."},
-        {kind: "todo", text: "Tell Sam", owner: "", due: null},
-        {kind: "charter", success: "Two layers"},
-      ],
-    });
-  const second = await json("meeting", "propose", checkpoint, "-");
-  assert.deepEqual(
-    [second.counts, second.kept, second.replaced, second.carriedOut],
-    [{todo: 1, decision: 1, charter: 1}, 9, 0, false],
-  );
-  sync();
-  const [drop, tell, amended] = planOf(checkpoint).follow.cards.slice(9);
-  assert.equal(planOf(checkpoint).follow.cards.length, 12);
-  // Said yes to, a charter card is the charter, whole: what it does not
-  // say is as the sprint's charter has it.
-  assert.deepEqual(
-    [amended.fields, amended.date],
-    [
-      {
-        object: "The probe basis",
-        hypothesis: "It transfers across layers",
-        success: "Two layers",
-        deliverables: "A write-up",
-        criteria: "",
-      },
-      "2027-01-26",
-    ],
-  );
-  store.act({
-    type: "follow-card",
-    id: checkpoint,
-    cardId: drop.id,
-    state: "rejected",
-    by: "Ada Park",
-  });
-  sync();
-  const open = await sri("meeting", "propose", checkpoint, "-");
-  assert.match(
-    open.stderr,
-    /has 2 cards that nobody has said yes or no to yet/v,
-  );
-  world.stdin = () =>
-    JSON.stringify({
-      from: "a third reading",
-      cards: [{kind: "post", text: "A better summary."}],
-    });
-  assert.match(
-    await ok("meeting", "propose", checkpoint, "-", "--replace"),
-    /^Put 1 card on the meeting[^\n]*: 1 summary\.\n[^\n]*\n9 cards that were said yes to before stay on it, in front\.\n3 cards from before went: 2 that nobody had decided, 1 that was said no to\./v,
-  );
-  sync();
-  assert.deepEqual(
-    planOf(checkpoint).follow.cards.map((one) => one.state),
-    [...Array.from({length: 9}, () => "accepted"), "proposed"],
-  );
-  assert.equal(planOf(checkpoint).follow.from, "a third reading");
-  assert.ok(tell.id);
-  assert.deepEqual(
-    (await json("meeting", "waiting", "--all")).meetings.map((one) => [
-      one.id,
-      one.follow?.cards ?? 0,
-      one.follow?.open ?? 0,
-    ]),
-    [
-      [kickoff, 0, 0],
-      [checkpoint, 10, 1],
-    ],
-  );
-  assert.match(await ok("help", "follow-up"), /"kind": "status", "step": ID/v);
-  assert.match(await ok("help"), /AFTER A MEETING \(sri help follow-up\)/v);
-});
-
-test("a file of proposals with a card that is wrong puts nothing on the meeting", async (t) => {
-  const {service, world, sri, ok, json} = await agent(t);
-  world.now = () => new Date("2027-01-12T16:00:00Z");
-  const {store, id, sync, person, plan} = await personsApp(
-    t,
-    service,
-    "Sprint",
-  );
-  store.act({type: "ask", text: "On the agenda?", detail: "", projectId: id});
-  store.act({type: "ask", text: "Of the project?", detail: "", projectId: id});
-  const [agenda] = store.read().questions;
-  const meeting = plan("Review", "2027-01-20", "15:00");
-  store.act({
-    type: "plan-question",
-    id: meeting,
-    questionId: agenda.id,
-    on: true,
-  });
-  store.act({
-    type: "plan-role",
-    id: meeting,
-    personId: person(12).id,
-    role: "Lead",
-  });
-  sync();
-  await ok("step", "add", "sprint", "Done already");
-  await ok("step", "done", "done already");
-  await ok("step", "add", "sprint", "Still open");
-  const good = {kind: "decision", text: "Go on."};
-  const propose = async (cards, ...more) => {
-    world.stdin = () =>
-      typeof cards === "string"
-        ? cards
-        : JSON.stringify(
-            Array.isArray(cards) ? {from: "the notes", cards} : cards,
-          );
-    return sri("meeting", "propose", "review", "-", ...more);
-  };
-
-  for (const [cards, why] of [
-    [
-      [good, {kind: "task", text: "x"}],
-      /Card 2 is not right, so nothing was put on the meeting: "task" is not a kind of card; the kinds are outcome, todo, status, decision, answer, meeting, charter, post\./v,
-    ],
-    [[{text: "x"}], /Card 1 is not right[^\n]*it has no "kind"/v],
-    [["a decision"], /Card 1 is not right[^\n]*it has no "kind"/v],
-    [
-      [good, good],
-      /Card 2 \(decision\) is not right[^\n]*it says the same as card 1\./v,
-    ],
-    [
-      [{kind: "outcome", question: "of the project", text: "Agreed."}],
-      /Card 1 \(outcome\) is not right, so nothing was put on the meeting: the question \w{8} "Of the project\?" is the project's, but it is not on this meeting's agenda\. What the meeting answered of it is an "answer" card\.\nOn its agenda:\n {2}\w{8} {2}On the agenda\?/v,
-    ],
-    [
-      [{kind: "outcome", question: "nowhere", text: "Agreed."}],
-      /"nowhere" is not a question on this meeting's agenda\./v,
-    ],
-    [
-      [{kind: "answer", question: "nowhere", text: "42."}],
-      /Card 1 \(answer\) is not right[^\n]*"nowhere" is not a question of the project "Sprint"\.\nIts questions:\n {2}\w{8} {2}On the agenda\?\n {2}\w{8} {2}Of the project\?/v,
-    ],
-    [
-      [{kind: "answer", text: "42."}],
-      /it has to say which question, by its id\./v,
-    ],
-    [
-      [{kind: "status", step: "nowhere", status: "done"}],
-      /Card 1 \(status\) is not right[^\n]*"nowhere" is not a next step \(a to-do\) of the project "Sprint"\.\nIts next steps:\n {2}\w{8} {2}Done already\n {2}\w{8} {2}Still open/v,
-    ],
-    [
-      [{kind: "status", step: "still open", status: "late"}],
-      /"status" is one of open, done, risk, renegotiated; "late" is not\./v,
-    ],
-    [
-      [{kind: "status", step: "done already", status: "done"}],
-      /the next step \w{8} "Done already" is done already, so the card would change nothing\./v,
-    ],
-    [
-      [
-        {
-          kind: "status",
-          step: "still open",
-          status: "risk",
-          text: "Other words",
-        },
-      ],
-      /"text" and "due" are the new words and the new day of a step that was renegotiated; with the status "risk" there are none\./v,
-    ],
-    [
-      [
-        {kind: "status", step: "still open", status: "risk"},
-        {kind: "status", step: "still open", status: "done"},
-      ],
-      /Card 2 \(status\) is not right[^\n]*card 1 says where the same next step stands already\./v,
-    ],
-    [
-      [{kind: "todo", text: "Ask", owner: "Sam Okafor"}],
-      /Card 1 \(todo\) is not right, so nothing was put on the meeting: "Sam Okafor" is not one of the people of the project or of the meeting, who are: Ada Park, Noor Haddad\./v,
-    ],
-    [
-      [
-        {
-          kind: "meeting",
-          title: "Next",
-          people: [{name: "Noor"}, {name: "Sam Whitlock", role: "Audit"}],
-        },
-      ],
-      /Card 1 \(meeting\) is not right[^\n]*"Sam Whitlock" is not one of the people of the project or of the meeting, who are: Ada Park, Noor Haddad\./v,
-    ],
-    [
-      [{kind: "todo", text: "Ask", due: "next week"}],
-      /"due" is a day written as YYYY-MM-DD, such as 2026-12-24; "next week" is not\./v,
-    ],
-    [
-      [{kind: "todo", text: "Ask", due: "2027-02-30"}],
-      /"due" is a day written as YYYY-MM-DD/v,
-    ],
-    [
-      [{kind: "meeting", title: "Next", date: "2027-01-21", time: "25:00"}],
-      /Card 1 \(meeting\) is not right[^\n]*A time is written as HH:MM on a 24-hour clock, such as 15:30; "25:00" is not\./v,
-    ],
-    [[{kind: "meeting", title: "Next", time: "10:00"}], /a time needs a day/v],
-    [
-      [{kind: "meeting", title: "Next", questions: ["nowhere"]}],
-      /"nowhere" is not a question of the project "Sprint"\./v,
-    ],
-    [
-      [{kind: "charter", decisionDay: "2027-02-01"}],
-      /Card 1 \(charter\) is not right[^\n]*it says nothing: give at least one of "object", "hypothesis", "success", "deliverables", "criteria"\./v,
-    ],
-    [
-      [{kind: "decision", text: "  "}],
-      /Card 1 \(decision\) is not right[^\n]*"text" is empty: it says what was decided\./v,
-    ],
-    [[{kind: "post"}], /"text" is empty: it says the summary\./v],
-    [
-      [
-        {kind: "post", text: "One."},
-        {kind: "post", text: "Two."},
-      ],
-      /Card 2 \(post\) is not right[^\n]*card 1 is the summary already, and there is one\./v,
-    ],
-    [
-      [{kind: "todo", text: "x".repeat(241)}],
-      /"text" can be at most 240 characters; this is 241\./v,
-    ],
-    [
-      [{...good, source: "x".repeat(1001)}],
-      /"source" can be at most 1000 characters; this is 1001\./v,
-    ],
-    [
-      [{kind: "todo", text: "Ask", date: "2027-01-21"}],
-      /a "todo" card has no "date"; it takes "text", "owner", "due", "source"\./v,
-    ],
-    ["{not json", /What came on standard input is not JSON: /v],
-    [{cards: [good]}, /Say what the proposals rest on: "from"/v],
-    [{from: "the notes"}, /this has no list of cards/v],
-    [{from: "the notes", cards: [good], by: "me"}, /and no "by"/v],
-    [[], /There is no card in the file, so nothing to propose\./v],
-  ]) {
-    // eslint-disable-next-line no-await-in-loop
-    const refused = await propose(cards);
-    assert.equal(refused.code, 1, JSON.stringify(cards));
-    assert.match(refused.stderr, why);
-  }
-
-  // As data too; and nothing was put on the meeting, nor is it held.
-  const asData = await propose([{kind: "task"}], "--json");
-  assert.match(JSON.parse(asData.stdout).error, /Card 1 is not right/v);
-  const missing = await sri("meeting", "propose", "review");
-  assert.match(missing.stderr, /Say which file holds the proposals/v);
-  const untouched = onService(service, id, "plan", meeting);
-  assert.deepEqual([untouched.follow, untouched.held], [null, false]);
-
-  // A good one goes on; the meeting is to come, which it can be left as.
-  const done = await propose([good], "--not-held");
-  assert.equal(done.code, 0, done.stderr);
-  assert.match(done.stdout, /The meeting is not marked as held\./v);
-  assert.equal(onService(service, id, "plan", meeting).held, false);
-  const held = await propose([good], "--replace");
-  assert.match(
-    held.stdout,
-    /The meeting is now marked as held\. Note: its day, Wed 2027-01-20, is still to come\./v,
-  );
-  sync();
-  const [kept] = store.read().plans;
-  assert.deepEqual(
-    [kept.held, kept.follow.cards.map((card) => [card.kind, card.text])],
-    [true, [["decision", "Go on."]]],
-  );
-  assert.ok((await json("meeting", "show", "review")).follow);
-});
-
-test("a checkpoint's memo and the sprint's charter are written for the person", async (t) => {
-  const {service, world, sri, ok, json} = await agent(t);
-  world.now = () => new Date("2027-01-11T20:00:00Z");
-  const {store, id, sync, plan} = await personsApp(t, service, "Sprint");
-  const planOf = (planId) =>
-    store.read().plans.find((one) => one.id === planId);
-  const kickoff = plan("Sprint sync", "2027-01-05", "15:00");
-  sprintOf(store, kickoff, 3);
-  const [, checkpoint, roundoff] = store.read().plans.map((one) => one.id);
-  const lone = plan("Lone checkpoint", "2027-01-12", "09:00", {
-    planType: "checkpoint",
-  });
-  store.act({type: "plan-owner", id: lone, ownerId: null});
-  sync();
-
-  // The checkpoint starts in 18 hours and has no memo.
-  const missing = await ok("meeting", "missing-memos");
-  assert.match(
-    missing,
-    /^\w{8} {2}Sprint sync {2}\(checkpoint, 2 of 3 in its series; in "Sprint" \w{8}\)\n {10}Tue 2027-01-12 15:00 Europe\/Amsterdam \(14:00 UTC\), 60 min; starts in 18 hours; its people were not reminded yet\n1 checkpoint starts within 24 hours without a memo\./v,
-  );
-  assert.deepEqual(
-    (await json("meeting", "missing-memos", "--unowned")).meetings.map(
-      (one) => one.id,
-    ),
-    [lone, checkpoint],
-  );
-  assert.match(
-    await ok("meeting", "memo", checkpoint),
-    /The meeting "Sprint sync" has no memo yet\./v,
-  );
-  const wrote = await ok(
-    "meeting",
-    "memo",
-    checkpoint,
-    "--state",
-    "On track.",
-    "--next",
-    "The width sweep.",
-  );
-  assert.match(
-    wrote,
-    /^Wrote the memo of the checkpoint \w{8} "Sprint sync", Tue 2027-01-12[^\n]*:\n {2}memo written by Ada Park, through their agent Claude in a test\n {2}memo, current state: "" → "On track\."\n {2}memo, next week's commitment: "" → "The width sweep\."/v,
-  );
-  await ok("meeting", "memo", checkpoint, "--blockers", "No GPUs.");
-  assert.match(
-    await ok("meeting", "memo", checkpoint, "--blockers", "No GPUs."),
-    /It said so already; nothing changed\./v,
-  );
-  sync();
-  // What the app reads is a memo as its own `plan-memo` writes one.
-  assert.deepEqual(planOf(checkpoint).memo, {
-    state: "On track.",
-    changed: "",
-    blockers: "No GPUs.",
-    next: "The width sweep.",
-    by: signed,
-    at: "2027-01-11T20:00:00.000Z",
-  });
-  assert.deepEqual(
-    sharedDocs(store.read(), id).get(`plan/${checkpoint}`),
-    onService(service, id, "plan", checkpoint),
-  );
-  assert.match(
-    await ok("meeting", "missing-memos"),
-    /^No checkpoint of the person you work for starts within 24 hours without a memo\./v,
-  );
-  assert.match(
-    await ok("meeting", "memo", checkpoint),
-    /^Memo by Ada Park, through their agent Claude in a test, 2027-01-11:\n {2}Current state: On track\.\n {2}Blockers: No GPUs\.\n {2}Next week's commitment: The width sweep\./v,
-  );
-  assert.match(
-    await ok("meeting", "show", checkpoint),
-    /\nMemo by Ada Park, through their agent Claude in a test, 2027-01-11:\n {2}Current state: On track\./v,
-  );
-  for (const [words, why] of [
-    [
-      [kickoff, "--state", "x"],
-      /The weekly memo is a checkpoint's, and "Sprint sync" is a kick-off\./v,
-    ],
-    [
-      [checkpoint, "--state", "x", "--rm"],
-      /--rm takes the memo away: say it alone\./v,
-    ],
-    [
-      [checkpoint, "--state", "x".repeat(2001)],
-      /--state can be at most 2000 characters/v,
-    ],
-    [[lone, "--state", " "], /A memo says something/v],
-  ]) {
-    // eslint-disable-next-line no-await-in-loop
-    const refused = await sri("meeting", "memo", ...words);
-    assert.equal(refused.code, 1, words.join(" "));
-    assert.match(refused.stderr, why);
-  }
-
-  assert.match(
-    await ok("meeting", "memo", checkpoint, "--rm"),
-    /Took the memo of "Sprint sync" away\.\n {2}memo taken away/v,
-  );
-  sync();
-  assert.equal(planOf(checkpoint).memo, null);
-
-  // The charter is the sprint's: named by any of its meetings, it is kept
-  // on the kick-off, unapproved, with the round-off's day for the decision.
-  assert.match(
-    await ok("meeting", "charter", checkpoint),
-    /The sprint of "Sprint sync" has no charter yet\. One would be kept on the kick-off of its series, \w{8} "Sprint sync"\./v,
-  );
-  const chartered = await ok(
-    "meeting",
-    "charter",
-    checkpoint,
-    "--object",
-    "The probe basis",
-    "--hypothesis",
-    "It transfers across layers",
-  );
-  assert.match(
-    chartered,
-    /^Wrote the sprint's charter, kept on the kick-off of its series, \w{8} "Sprint sync":\n {2}sprint charter written by Ada Park, through their agent Claude in a test\n {2}sprint charter, object of study: "" → "The probe basis"\n[\s\S]*It is not approved: approving a charter is a person's/v,
-  );
-  sync();
-  assert.equal(planOf(checkpoint).charter, null);
-  assert.deepEqual(planOf(kickoff).charter, {
-    object: "The probe basis",
-    hypothesis: "It transfers across layers",
-    success: "",
-    deliverables: "",
-    criteria: "",
-    decisionDay: planOf(roundoff).date,
-    by: signed,
-    at: "2027-01-11T20:00:00.000Z",
-    approvedBy: "",
-    approvedAt: "",
-  });
-  assert.equal(planOf(roundoff).date, "2027-01-19");
-  // A person approves it in the app; changed by the agent, it is to be
-  // approved again, and stays whose it was.
-  store.act({type: "plan-charter-approve", id: kickoff, by: "Ada Park"});
-  sync();
-  assert.match(
-    await ok("meeting", "charter", roundoff),
-    /^Sprint charter, kept on the kick-off \w{8} "Sprint sync" \(Tue 2027-01-05\); written by Ada Park, through their agent Claude in a test on 2027-01-11; approved by Ada Park on \d{4}-\d\d-\d\d\n {2}Object of study: The probe basis\n {2}Hypothesis for the month: It transfers across layers\n {2}Decision meeting: Tue 2027-01-19/v,
-  );
-  assert.match(
-    await ok("meeting", "charter", roundoff, "--object", "The probe basis"),
-    /It said so already; nothing changed\./v,
-  );
-  assert.equal(
-    onService(service, id, "plan", kickoff).charter.approvedBy,
-    "Ada Park",
-  );
-  world.now = () => new Date("2027-01-12T08:00:00Z");
-  assert.match(
-    await ok(
-      "meeting",
-      "charter",
-      roundoff,
-      "--success",
-      "Two layers",
-      "--decision-day",
-      "2027-01-20",
-    ),
-    /sprint charter, success criteria: "" → "Two layers"\n {2}sprint charter, decision meeting: 2027-01-19 → 2027-01-20\n {2}sprint charter is to be approved again/v,
-  );
-  sync();
-  assert.deepEqual(
-    [
-      planOf(kickoff).charter.success,
-      planOf(kickoff).charter.decisionDay,
-      planOf(kickoff).charter.by,
-      planOf(kickoff).charter.at,
-      planOf(kickoff).charter.approvedBy,
-      planOf(kickoff).charter.approvedAt,
-    ],
-    ["Two layers", "2027-01-20", signed, "2027-01-11T20:00:00.000Z", "", ""],
-  );
-  assert.deepEqual(
-    sharedDocs(store.read(), id).get(`plan/${kickoff}`),
-    onService(service, id, "plan", kickoff),
-  );
-  assert.equal(
-    (await json("meeting", "charter", checkpoint)).charter.meeting,
-    kickoff,
-  );
-  for (const [words, why] of [
-    [
-      ["--decision-day", "soon"],
-      /--decision-day is a day written as YYYY-MM-DD/v,
-    ],
-    [["--object", "x", "--rm"], /--rm takes the charter away: say it alone\./v],
-  ]) {
-    // eslint-disable-next-line no-await-in-loop
-    const refused = await sri("meeting", "charter", checkpoint, ...words);
-    assert.equal(refused.code, 1, words.join(" "));
-    assert.match(refused.stderr, why);
-  }
-
-  assert.match(
-    await ok("meeting", "charter", checkpoint, "--rm"),
-    /Took the sprint's charter away, from the kick-off of its series/v,
-  );
-  sync();
-  assert.equal(planOf(kickoff).charter, null);
-  assert.match(
-    await ok("help", "meeting"),
-    /"meeting charter" writes the charter of the sprint/v,
-  );
-});
-
-test("the artifacts the app shares in a project stay as they are through what the tool changes there", async (t) => {
-  const {service, ok, json} = await agent(t);
-  const {store, id, sync, plan} = await personsApp(t, service, "Probe study");
-  // The person's app: an artifact in the project, which a meeting of it is
-  // to read. The tool writes no artifact's document in a project.
+  const id = store.read().projects.at(-1).id;
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-file-"));
   t.after(async () => fs.rm(folder, {recursive: true, force: true}));
   const file = path.join(folder, "Sweep_report.md");
   await fs.writeFile(file, "# The sweep\n");
   await store.importFiles([file], id);
   const [paper] = store.read().papers;
-  const meeting = plan("Basis sync", "2027-01-05", "15:00");
+  await mine.sync();
+  return {...mine, id, paper};
+}
+
+test("the artifacts the app shares in a project stay as they are through what the tool changes there", async (t) => {
+  const a = await agent(t);
+  const {service} = a;
+  // The person's app: an artifact in the project, which a meeting of it is
+  // to read. What the tool changes in the project leaves the artifact's
+  // document alone.
+  const {store, sync, id, paper} = await withArtifact(
+    t,
+    service,
+    "Probe study",
+  );
+  store.act({
+    type: "plan-meeting",
+    projectId: id,
+    questionId: null,
+    title: "Basis sync",
+  });
+  const meeting = store.read().plans.at(-1).id;
+  store.act({
+    type: "save-plan",
+    id: meeting,
+    title: "Basis sync",
+    date: "2027-01-05",
+    time: "15:00",
+    minutes: 60,
+    zone: "Europe/Amsterdam",
+  });
   store.act({type: "plan-reading", id: meeting, paperId: paper.id});
   const [reading] = store.read().plans[0].reading;
-  sync();
+  await sync();
   const asWritten = onService(service, id, "paper", paper.id);
   assert.deepEqual(asWritten, {
     title: "Sweep report",
@@ -3669,15 +1752,25 @@ test("the artifacts the app shares in a project stay as they are through what th
 
   // The agent reads the project and changes the project, the meeting that
   // is to read the artifact, a to-do and a topic.
-  assert.match(await ok("show", "probe", "--all"), /# Probe study/v);
-  await ok("notes", "append", "probe", "--text", "From the agent.");
-  await ok("step", "add", "probe", "Read the sweep report");
-  await ok("question", "add", "probe", "Does it scale?");
-  await ok("meeting", "set", "basis sync", "--time", "16:00");
-  await ok("meeting", "person", "basis sync", "Noor Haddad", "--role", "Lead");
-  const mine = await json("meeting", "add", "probe", "Follow-up");
-  await ok("member", "add", "probe", "Noor", "--role", "member");
-  await ok("changes", "probe");
+  assert.match(await a.ok("show", "probe"), /Probe study/v);
+  await a.ok("notes", "append", "probe", "From the agent.");
+  await a.act("add-task", {projectId: id, text: "Read the sweep report"});
+  await a.act("ask", {text: "Does it scale?", detail: "", projectId: id});
+  await a.ok("act", "save-plan", "--id", "basis sync", "--time", "16:00");
+  await a.act("plan-role", {
+    id: meeting,
+    personId: "Noor Haddad",
+    role: "Lead",
+  });
+  const added = (
+    await a.act("plan-meeting", {
+      projectId: id,
+      questionId: null,
+      title: "Follow-up",
+    })
+  ).made.find((one) => one.kind === "meeting");
+  await a.ok("act", "add-member", "--id", "probe", "--name", "Noor Haddad");
+  await a.ok("changes");
 
   // The artifact's document is as the app wrote it, untouched, and what
   // the meeting is to read still says which artifact it is.
@@ -3686,12 +1779,17 @@ test("the artifacts the app shares in a project stay as they are through what th
   assert.deepEqual(onService(service, id, "plan", meeting).reading, [
     {id: reading.id, title: "Sweep report", url: "", paper: paper.id},
   ]);
-  assert.deepEqual(onService(service, id, "plan", mine.id).reading, []);
+  assert.deepEqual(onService(service, id, "plan", added.id).reading, []);
+  // The agent sees it listed with its project, without being let into
+  // what is in no project.
+  assert.match(
+    await a.ok("file", "list"),
+    /Sweep report\.md {2}12 bytes {2}shared in "Probe study"\n\nThese are the artifacts shared in the person's projects/,
+  );
 
   // The person's app takes what the agent changed, and its artifact is
   // what it was: its own, its file here, on the meeting to be read.
-  sync();
-  const library = store.read();
+  const library = await sync();
   assert.deepEqual(library.papers, [paper]);
   assert.deepEqual(
     [paper.projectId, paper.shares, paper.here, paper.origin],
@@ -3705,7 +1803,7 @@ test("the artifacts the app shares in a project stay as they are through what th
   assert.equal(library.projects[0].notes, "From the agent.");
   // Nothing is left for it to send, and the artifact's document is the
   // same one still.
-  sync();
+  await sync();
   assert.equal(version(), 1);
 
   // Someone else's app reads the project for the first time: the artifact
@@ -3729,4 +1827,305 @@ test("the artifacts the app shares in a project stay as they are through what th
   for (const doc of read.docs) {
     assert.deepEqual(back.get(`${doc.kind}/${doc.id}`), doc.body, doc.kind);
   }
+});
+
+test("an artifact is shared in another project and taken out of one through the tool, and its file is fetched from a project", async (t) => {
+  const a = await agent(t);
+  const {service} = a;
+  const {store, sync, id, paper} = await withArtifact(
+    t,
+    service,
+    "Probe study",
+  );
+  store.act({type: "create-project", title: "Second study", description: ""});
+  const second = store.read().projects.at(-1).id;
+  await sync();
+  const body = onService(service, id, "paper", paper.id);
+
+  // Shared in a second project: its people see it listed, as the app
+  // writes it, and the tool says who sends the file.
+  assert.match(
+    await a.ok("actions", "paper-share"),
+    /Shares an artifact \(paper\) in one more project, or takes it out of one\./,
+  );
+  const shared = await a.ok(
+    "act",
+    "paper-share",
+    "--id",
+    "sweep report",
+    "--projectId",
+    "second study",
+    "--on",
+    "true",
+  );
+  assert.match(
+    shared,
+    /Its file is kept on the service for them once an app that has the file has run/,
+  );
+  assert.deepEqual(onService(service, second, "paper", paper.id), body);
+  assert.deepEqual(onService(service, id, "paper", paper.id), body);
+  // It is listed with both projects, the one it is filed under and the
+  // one it is shared in besides.
+  for (const title of ["probe study", "second study"]) {
+    // eslint-disable-next-line no-await-in-loop
+    assert.match(await a.ok("show", title), /Artifacts \(1\):\n.*Sweep report/);
+    assert.match(
+      // eslint-disable-next-line no-await-in-loop
+      await a.ok("list", "artifacts", "--project", title),
+      /Sweep report/,
+    );
+  }
+  let library = await sync();
+  assert.deepEqual(
+    [library.papers[0].projectId, library.papers[0].shares],
+    [id, [second]],
+  );
+  assert.deepEqual(
+    [library.papers[0].here, library.papers[0].origin],
+    [true, "own"],
+  );
+
+  // Its file, once the person's app has sent it, is fetched from a
+  // project it is shared in.
+  const none = await a.sri("file", "get", "sweep report");
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /Its file is not on the service \(yet\)/);
+  service.request(
+    11,
+    "PUT",
+    `/projects/${second}/files/${paper.id}`,
+    Buffer.from("# The sweep\n"),
+  );
+  const out = path.join(a.home, "fetched.md");
+  await a.ok("file", "get", "sweep report", "--out", out);
+  assert.equal(await fs.readFile(out, "utf8"), "# The sweep\n");
+
+  // Taken out of the project it is filed under, it is filed under the
+  // other; out of that too, it is in no project. The person's own artifact
+  // stays on their computer; the agent, who saw it through its projects,
+  // sees it no more.
+  await a.ok(
+    "act",
+    "paper-share",
+    "--id",
+    "sweep report",
+    "--projectId",
+    "probe study",
+    "--on",
+    "false",
+  );
+  assert.equal(onService(service, id, "paper", paper.id), null);
+  library = await sync();
+  assert.deepEqual(
+    [library.papers[0].projectId, library.papers[0].shares],
+    [second, []],
+  );
+  await a.ok(
+    "act",
+    "paper-share",
+    "--id",
+    "sweep report",
+    "--projectId",
+    "second study",
+    "--on",
+    "false",
+  );
+  library = await sync();
+  assert.deepEqual(
+    library.papers.map((one) => [one.id, one.projectId, one.shares, one.here]),
+    [[paper.id, null, [], true]],
+  );
+  const hidden = await a.sri("file", "list");
+  assert.equal(hidden.code, 1);
+  assert.match(
+    hidden.stderr,
+    /the person has not let agents see what is in none/,
+  );
+});
+
+test("the artifacts of the person's projects stay the agent's to see when what is in no project is taken back", async (t) => {
+  const a = await agent(t);
+  const {service} = a;
+  const {store, sync, id, paper} = await withArtifact(
+    t,
+    service,
+    "Probe study",
+  );
+  // The person lets agents see everything, and has a second artifact that
+  // is in no project.
+  store.act({type: "agents", see: true, act: false, approve: false});
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-loose-"));
+  t.after(async () => fs.rm(folder, {recursive: true, force: true}));
+  const file = path.join(folder, "Loose_note.md");
+  await fs.writeFile(file, "# Loose\n");
+  await store.importFiles([file], null);
+  await sync();
+  const place = store.read().agents.space;
+  assert.match(
+    await a.ok("file", "list"),
+    /Sweep report\.md {2}12 bytes {2}shared in "Probe study"\n.*Loose note\.md {2}8 bytes\n$/,
+  );
+  // Taken back: the artifact in no project is the agent's to see no more,
+  // the one shared in a project still is, as one that came from it.
+  store.act({type: "agents", see: false, act: false, approve: false});
+  service.projects.delete(place); // As the window takes the place away.
+  assert.match(
+    await a.ok("file", "list"),
+    /^\S+ {2}Sweep report\.md {2}12 bytes {2}shared in "Probe study"\n\nThese are the artifacts shared in the person's projects/,
+  );
+  const seen = JSON.parse(await a.ok("library", "--json")).papers;
+  assert.deepEqual(
+    seen.map((one) => [one.id, one.projectId, one.here, one.origin]),
+    [[paper.id, id, false, "shared"]],
+  );
+  // What the agent then changes in the project leaves the artifact's
+  // document as the app wrote it, and the person's own as it was.
+  await a.act("add-task", {projectId: id, text: "Read the sweep report"});
+  assert.equal(
+    service.projects.get(id).docs.get(`paper/${paper.id}`).version,
+    1,
+  );
+  const library = await sync();
+  assert.deepEqual(
+    library.papers.map((one) => [one.title, one.projectId, one.here]),
+    [
+      ["Sweep report", id, true],
+      ["Loose note", null, true],
+    ],
+  );
+});
+
+test("a meeting that is in Google Calendar is deleted only where the agent says that its event stays", async (t) => {
+  const a = await agent(t);
+  const made = await project(a);
+  const mine = await computer(t, a.service);
+  await mine.sync();
+  mine.store.setPlanEvent(made.meeting, {
+    id: "event-1",
+    url: "https://calendar.invalid/e/1",
+    meet: "",
+    invited: ["noor@example.org"],
+    sentAt: "2026-12-30T10:00:00.000Z",
+    by: mine.store.read().me,
+    master: "",
+    organiser: "",
+    foreign: false,
+  });
+  await mine.sync();
+  // As it stands it is refused, and the agent is told what the person is
+  // asked in the app: whether the event goes too.
+  const refused = await a.sri("act", "delete-plan", "--id", "basis sync");
+  assert.equal(refused.code, 1);
+  assert.match(
+    refused.stderr,
+    /Cancel the meeting's calendar event first\.\n.*whether the event in Google Calendar goes too.*\n {2}--events keep deletes the meeting here and leaves the event in Google Calendar as it is: it stays for those invited, and nobody is told\.\n.*sri app calendar --meeting MEETING --what cancel/,
+  );
+  assert.equal((await mine.sync()).plans.length, 1);
+  // Said to stay, the event is not touched: nothing is asked of the app.
+  const done = await a.ok(
+    "act",
+    "delete-plan",
+    "--id",
+    "basis sync",
+    "--events",
+    "keep",
+  );
+  assert.match(
+    done,
+    /Google Calendar was not touched: the event stays there as it is/,
+  );
+  assert.deepEqual((await mine.sync()).plans, []);
+  assert.ok(
+    [...a.service.projects.values()].every((one) =>
+      [...one.docs.values()].every((doc) => doc.kind !== "request"),
+    ),
+  );
+});
+
+test("an observer's agent reads a project and changes nothing in it; one manager; a project the service no longer lists leaves the tool", async (t) => {
+  const a = await agent(t);
+  const {service} = a;
+  // Noor's project, with the person (Ada) in it as an observer.
+  const noor = await computer(t, service, 12);
+  noor.store.act({
+    type: "create-project",
+    title: "Probe study",
+    description: "",
+  });
+  const id = noor.store.read().projects[0].id;
+  await noor.sync();
+  service.request(12, "PUT", `/projects/${id}/members/11`, {role: "member"});
+  await noor.sync();
+  const ada = noor.store.read().people.find((one) => one.zulipId === 11).id;
+  noor.store.act({type: "member-as", id, personId: ada, as: "observer"});
+  await noor.sync();
+
+  assert.match(await a.ok("show", "probe"), /Probe study/);
+  const before = kept(service);
+  const refused = await a.sri(
+    "act",
+    "add-task",
+    "--projectId",
+    "probe",
+    "--text",
+    "Not mine to add",
+  );
+  assert.equal(refused.code, 1);
+  assert.match(
+    refused.stderr,
+    /You are an observer of Probe study: an observer reads a project and changes nothing in it\.\nThat is said of the person you work for: what they may not change, you may not change for them\./,
+  );
+  assert.equal(kept(service), before);
+  assert.deepEqual((await noor.sync()).projects[0].tasks, []);
+
+  // A project has one manager: Noor's agent cannot make her a member, and
+  // appointing Sam makes her one.
+  const hers = await agent(t, {me: 12, service});
+  const one = await hers.sri(
+    "act",
+    "member-role",
+    "--id",
+    "probe",
+    "--personId",
+    "me",
+    "--role",
+    "member",
+  );
+  assert.equal(one.code, 1);
+  assert.match(one.stderr, /A project always has one manager\./);
+  await hers.ok("act", "add-member", "--id", "probe", "--name", "Sam Okafor");
+  await hers.ok(
+    "act",
+    "member-role",
+    "--id",
+    "probe",
+    "--personId",
+    "Sam Okafor",
+    "--role",
+    "owner",
+  );
+  assert.deepEqual(
+    [...service.projects.get(id).members].toSorted(([x], [y]) => x - y),
+    [
+      [11, "member"],
+      [12, "member"],
+      [13, "owner"],
+    ],
+  );
+
+  // Taken out of the project on the service, it leaves the tool's library
+  // as it leaves the person's app, and the agent is told so.
+  service.request(13, "PUT", `/projects/${id}/members/11`, {role: null});
+  const after = await a.sri("projects");
+  assert.equal(after.code, 0);
+  assert.match(after.stdout, /No project yet/);
+  assert.equal(
+    after.stderr,
+    'sri: note: "Probe study" is no longer the person\'s on the service (they were taken out of it, or it was deleted), so it is gone from here too.\n',
+  );
+  assert.equal((await a.sri("projects")).stderr, "");
+  // No copy of it is written on the agent's machine, as an app writes one
+  // on the person's own (`removed`): the library there is the service's.
+  await assert.rejects(fs.access(path.join(a.home, "library", "removed")));
+  assert.deepEqual(JSON.parse(await a.ok("library", "--json")).plans, []);
 });

@@ -67,9 +67,11 @@ import {
   sriFollowKinds,
   sriPlanTypes,
   sriStepStatuses,
+  sriApprovals,
   threadLabel,
   paperProjects,
   sriOneManager,
+  throughAgent,
   workspaceName,
   toDay,
   upcomingEvents,
@@ -81,11 +83,22 @@ import {
   type AgentRequest,
   type ShareStepAsked,
   type ShareStepDone,
-  shareListSchema,
+  heldApprovals,
   mergeText,
-  sharePulledSchema,
-  sharePushedSchema,
 } from "../../../common/sri-share.ts";
+import {
+  type Effect,
+  effectDone,
+  effectPost,
+  effectsOf,
+  memoReminder,
+  owedFor,
+} from "../../../common/sri-due.ts";
+import {
+  memberOnService,
+  putOnService,
+  shareRound,
+} from "../../../common/sri-round.ts";
 import {
   followAnswerSchema,
   followCards,
@@ -432,8 +445,15 @@ function caretAfter(before: string, caret: number, after: string): number {
     : found + (caret - lineStart);
 }
 
+// Why a project cannot be put on the service yet: the app has not been told
+// by Zulip which account is the person's.
+const noZulipAccount =
+  "open the organization in the Zulip tab once, so that the app knows which account is yours";
+
 export class SriWorkspace {
   private library: SriLibrary = emptyLibrary();
+  // What was owed and has been tried since the app started (see doOwed).
+  private readonly owedTried = new Set<string>();
   private page: Page = "home";
   private projectId: string | undefined;
   private filter: Filter = "all";
@@ -463,6 +483,7 @@ export class SriWorkspace {
   // The Agents page: who is signed in as the person, why that could not
   // be asked, and what agents asked this app to do since it was opened.
   private agentList: AgentsView["list"];
+  private agentVotes: AgentsView["votes"];
   private agentProblem = "";
   private readonly agentLog: AgentsView["log"] = [];
   // The library's own place on the service was made, or found made.
@@ -837,7 +858,52 @@ export class SriWorkspace {
       this.projectDialog(this.library.projects.find((item) => item.id === id));
     },
     "delete-project": (id) => {
-      void this.deleteProject(id);
+      const project = this.library.projects.find((one) => one.id === id);
+      const manager = project?.members.some(
+        (member) =>
+          member.personId === this.library.me && member.role === "owner",
+      );
+      // Refused before anything is asked, of the person or of the
+      // service (as `deleteProject` refuses it too).
+      if (
+        !project?.shared ||
+        manager !== true ||
+        this.library.plans.some(
+          (plan) => plan.projectId === id && plan.event !== null,
+        )
+      ) {
+        void this.deleteProject(id);
+        return;
+      }
+
+      // Its manager deletes it for everyone, which is asked first.
+      const others = project.members.length - 1;
+      let sure = false;
+      const dialog = this.showDialog({
+        title: "Delete project",
+        submit: "Delete for everyone",
+        body: html`<p class="sri-dialog-note">
+          ${project.title} is deleted for everyone:
+          ${
+            others === 0
+              ? "nobody else is in it."
+              : `${plural(others, "other person", "other people")} ${others === 1 ? "is" : "are"} taken out of it, and it goes from their ${workspaceName} too.`
+          }
+          Its meetings, topics, to-dos and notes go, and the files of its
+          artifacts go from Iliad's server (each person keeps the artifacts they
+          added themselves, unshared). Its Zulip channel and what was posted
+          there stay as they are. This cannot be undone.
+        </p>`,
+        values: {},
+        onSubmit: async () => {
+          sure = true;
+        },
+      });
+      dialog.addEventListener("close", () => {
+        if (sure) {
+          void this.deleteProject(id);
+        }
+      });
     },
     // A copy of another library on this computer becomes this account's.
     "adopt-library": (id) => {
@@ -864,6 +930,9 @@ export class SriWorkspace {
     },
     "agent-revoke": (id) => {
       void this.revokeAgent(id);
+    },
+    "agent-vote-withdraw": (id) => {
+      void this.withdrawVote(id);
     },
     "show-plan": (id) => {
       this.navigate("plan", id);
@@ -1343,13 +1412,11 @@ export class SriWorkspace {
 
   private async apply(action: SriAction): Promise<void> {
     this.library = await ipcRenderer.invoke("sri-action", action);
-    // A project's first meeting gives it its meetings thread.
-    if (
-      action.type === "plan-meeting" ||
-      action.type === "plan-link" ||
-      action.type === "plan-sprint"
-    ) {
-      void this.meetingsThread(action.projectId);
+    // What the change brings with it outside the library (sri-due.ts): a
+    // project's first meeting gives it its meetings thread, and a topic
+    // that was just opened in a project gets its own.
+    for (const effect of effectsOf(action, this.library)) {
+      void this.doEffect(effect);
     }
 
     // A change to a meeting may call for another reminder to wait in
@@ -1368,15 +1435,6 @@ export class SriWorkspace {
         void this.scheduleReminders();
       }, 2000);
       (this.scheduleTimer as {unref?: () => void}).unref?.();
-    }
-
-    // A topic is a conversation in Zulip: one that was just opened in a
-    // project gets its thread.
-    if (action.type === "ask" && action.projectId !== null) {
-      const made = this.library.questions.at(-1);
-      if (made && made.threads.length === 0) {
-        void this.topicThread(made.id);
-      }
     }
     // What was changed in a project is sent on a moment later, and a
     // project that was just made is put on the service.
@@ -1517,98 +1575,42 @@ export class SriWorkspace {
 
     await this.keepForAgents();
     // A project is kept on the service from when it is made: one that is
-    // not there yet is put there now, with the people in it.
-    let problem = "";
-    for (const project of this.library.projects) {
-      if (!project.shared && !project.left) {
-        // eslint-disable-next-line no-await-in-loop
-        const put = await this.putOnServer(project.id);
-        problem = put.problem === "" ? problem : put.problem;
-        if (put.without > 0) {
-          this.notify(
-            `${project.title} is saved on Iliad's server. ${plural(put.without, "person", "people")} without a Zulip account ${
-              put.without === 1 ? "is" : "are"
-            } not in it there.`,
-          );
-        }
-      }
-    }
-
-    const listed = await this.service("GET", "/projects");
-    const list = shareListSchema.safeParse(listed.body);
-    if (listed.status !== 200 || !list.success) {
-      return `Not up to date: ${this.refusal(listed)}.`;
-    }
-
-    let step = await this.shareStep({step: "revs"});
-    const mine = new Set(list.data.projects.map((one) => one.id));
-    for (const id of new Set([...mine, ...Object.keys(step.revs)])) {
-      if (!mine.has(id)) {
-        // One the person is deleting here just now is theirs to finish.
-        if (this.leaving.has(id)) {
-          continue;
-        }
-
-        // Taken out of it, or the project is gone there: it leaves this
-        // computer too. The library's own place for agents is only let go.
-        const title = this.library.projects.find((one) => one.id === id)?.title;
-        step = await this.shareStep({
-          step: id === this.library.agents.space ? "end" : "gone",
-          id,
-        });
-        if (title !== undefined) {
-          if (this.projectId === id) {
-            this.projectId = undefined;
-            this.page = this.page === "project" ? "projects" : this.page;
-          }
-
-          this.notify(
-            `${title} is no longer yours on Iliad's server (you were taken out of it, or it was deleted), so it is gone from here too.`,
-          );
-        }
-
-        continue;
+    // not there yet is put there now, with the people in it. The round
+    // itself is the one the tool for agents runs too (sri-round.ts). One
+    // the person is deleting here just now (`leaving`) is theirs to finish.
+    const {problem, put, gone} = await shareRound(
+      this.service.bind(this),
+      this.shareStep.bind(this),
+      this.refusal.bind(this),
+      noZulipAccount,
+      this.leaving,
+    );
+    // Taken out of it, or the project is gone there: it has left this
+    // computer too (the step `gone`), and the person is told.
+    for (const one of gone) {
+      if (this.projectId === one.id) {
+        this.projectId = undefined;
+        this.page = this.page === "project" ? "projects" : this.page;
       }
 
-      if (!(id in step.revs)) {
-        step = await this.shareStep({step: "begin", id});
-      }
-
-      const pulled = await this.service(
-        "GET",
-        `/projects/${id}?since=${step.revs[id] ?? 0}`,
+      this.notify(
+        `${one.title} is no longer yours on Iliad's server (you were taken out of it, or it was deleted), so it is gone from here too.`,
       );
-      const answer = sharePulledSchema.safeParse(pulled.body);
-      if (pulled.status !== 200 || !answer.success) {
-        problem = this.refusal(pulled);
-        continue;
-      }
+    }
 
-      step = await this.shareStep({step: "pulled", id, answer: answer.data});
-      // What the service refuses because someone else was first comes back
-      // brought together, and is sent again: a few rounds settle it.
-      for (let round = 0; round < 4 && step.changes.length > 0; round++) {
-        const sent = step.changes;
-        const pushed = await this.service("POST", `/projects/${id}/docs`, {
-          changes: sent,
-        });
-        const taken = sharePushedSchema.safeParse(pushed.body);
-        if (pushed.status !== 200 || !taken.success) {
-          problem = this.refusal(pushed);
-          break;
-        }
-
-        step = await this.shareStep({
-          step: "pushed",
-          id,
-          sent,
-          answer: taken.data,
-        });
+    for (const one of put) {
+      if (one.without > 0) {
+        this.notify(
+          `${one.title} is saved on Iliad's server. ${plural(one.without, "person", "people")} without a Zulip account ${
+            one.without === 1 ? "is" : "are"
+          } not in it there.`,
+        );
       }
     }
 
     await this.sendFiles();
     await this.answerAgents();
+    void this.doOwed();
     return problem === ""
       ? `Up to date at ${new Date().toLocaleTimeString(undefined, {
           hour: "2-digit",
@@ -1971,6 +1973,12 @@ export class SriWorkspace {
         }
 
         const {meeting, what, notes, passage} = args.data;
+        if (heldApprovals.has(what) && !this.library.agents.approve) {
+          return refused(
+            "Approving a research meeting's shared notes and publishing them are the person's own yes, and they have not said that an agent may give it. They say so in SRI, under Agents: \"Let them say yes for me\".",
+          );
+        }
+
         let told: string | undefined;
         try {
           if (what === "keep" || what === "remove") {
@@ -1993,11 +2001,7 @@ export class SriWorkspace {
               (one) => one.id === this.library.me,
             );
             const now = await ipcRenderer.invoke("sri-meeting-notes", meeting);
-            const reviewer =
-              `${me?.name ?? "The person"}, through their agent ${request.by === "" ? "(unnamed)" : request.by}`.slice(
-                0,
-                120,
-              );
+            const reviewer = throughAgent(me?.name ?? "", request.by);
             const after = await ipcRenderer.invoke(
               "sri-meeting-approve",
               meeting,
@@ -2067,6 +2071,15 @@ export class SriWorkspace {
           return refused("What agents may do is the person's own to say.");
         }
 
+        if (
+          sriApprovals.includes(action.data.type) &&
+          !this.library.agents.approve
+        ) {
+          return refused(
+            'This is the person\'s own yes, and they have not said that an agent may give it. They say so in SRI, under Agents: "Let them say yes for me".',
+          );
+        }
+
         this.notify("");
         return went(await this.send(action.data));
       }
@@ -2090,6 +2103,9 @@ export class SriWorkspace {
             agent: z.string(),
             created: z.number(),
             last_used: z.number(),
+            // Which sentence of consent it was let in under, in words; a
+            // service from before that was kept says nothing.
+            reach: z.string().max(200).optional(),
           }),
         ),
       })
@@ -2097,6 +2113,23 @@ export class SriWorkspace {
     if (asked.status === 200 && read.success) {
       this.agentList = read.data.agents;
       this.agentProblem = "";
+      // The person's votes that an agent cast for them. A service that
+      // does not let agents vote has none to list.
+      const cast = z
+        .object({
+          votes: z.array(
+            z.object({
+              kind: z.enum(["topic", "message"]),
+              target_id: z.number(),
+              value: z.number(),
+              via: z.string(),
+              updated: z.number(),
+              stream_id: z.number(),
+            }),
+          ),
+        })
+        .safeParse((await this.service("GET", "/votes/agents")).body);
+      this.agentVotes = cast.success ? cast.data.votes : undefined;
     } else {
       this.agentList = undefined;
       this.agentProblem =
@@ -2108,6 +2141,22 @@ export class SriWorkspace {
     if (this.page === "agents") {
       this.render();
     }
+  }
+
+  // Takes back a vote that an agent cast for the person: it is the
+  // person's own vote, withdrawn as from the Zulip side.
+  private async withdrawVote(id: string): Promise<void> {
+    const [kind, target] = id.split("/");
+    const done = await this.service("PUT", `/votes/${kind}/${target}`, {
+      value: 0,
+    });
+    this.notify(
+      done.status === 200
+        ? "Vote withdrawn."
+        : `Not withdrawn: ${this.refusal(done)}.`,
+      done.status !== 200,
+    );
+    await this.loadAgents();
   }
 
   private async revokeAgent(id: string): Promise<void> {
@@ -2126,12 +2175,13 @@ export class SriWorkspace {
   // deletes it there, and so is every project that was kept there for
   // agents alone; what is here stays.
   private async setAgents(
-    which: "agents-see" | "agents-act",
+    which: "agents-see" | "agents-act" | "agents-approve",
     on: boolean,
   ): Promise<void> {
     const before = this.library.agents;
     const see = which === "agents-see" ? on : before.see;
     const act = see && (which === "agents-act" ? on : before.act);
+    const approve = see && (which === "agents-approve" ? on : before.approve);
     const me = this.library.people.find((one) => one.id === this.library.me);
     if (see && (me?.zulipId === null || me === undefined)) {
       this.notify(
@@ -2158,12 +2208,16 @@ export class SriWorkspace {
     }
 
     await this.send(
-      {type: "agents", see, act},
+      {type: "agents", see, act, approve},
       see
         ? before.see
-          ? act
-            ? "Your agents can now act through this app."
-            : "Your agents can no longer act through this app."
+          ? which === "agents-approve"
+            ? approve
+              ? "Your agents can now say yes to proposals and approve charters for you."
+              : "Saying yes to proposals and approving charters is yours alone again."
+            : act
+              ? "Your agents can now act through this app."
+              : "Your agents can no longer act through this app."
           : `Your agents now see everything in your ${workspaceName}.`
         : "Taken off the server again: your agents see only the projects you are in.",
     );
@@ -2197,66 +2251,13 @@ export class SriWorkspace {
   private async putOnServer(
     id: string,
   ): Promise<{problem: string; without: number}> {
-    const project = this.library.projects.find((one) => one.id === id);
-    const me = this.library.people.find((one) => one.id === this.library.me);
-    if (!project) {
-      return {problem: "", without: 0};
-    }
-
-    if (me?.zulipId === null || me === undefined) {
-      return {
-        problem:
-          "open the organization in the Zulip tab once, so that the app knows which account is yours",
-        without: 0,
-      };
-    }
-
-    const made = await this.service("POST", "/projects", {id});
-    // 409: there already, perhaps from here and cut short; go on.
-    if (made.status !== 200 && made.status !== 409) {
-      return {problem: this.refusal(made), without: 0};
-    }
-
-    // There already, and not the person's there (they were taken out of
-    // it): it is not theirs to save again, and saying that it is shared
-    // would have it taken from this computer at the next bringing up to
-    // date. It stays as it is here.
-    if (made.status === 409) {
-      const listed = await this.service("GET", "/projects");
-      const list = shareListSchema.safeParse(listed.body);
-      if (listed.status !== 200 || !list.success) {
-        return {problem: this.refusal(listed), without: 0};
-      }
-
-      if (list.data.projects.every((one) => one.id !== id)) {
-        return {
-          problem:
-            "a project of this name is there, and you are not in it; ask its manager to put you in",
-          without: 0,
-        };
-      }
-    }
-
-    const others = project.members.flatMap((member) => {
-      const person = this.library.people.find(
-        (one) => one.id === member.personId,
-      );
-      return person && person.id !== me.id ? [{person, role: member.role}] : [];
-    });
-    for (const {person, role} of others) {
-      if (person.zulipId !== null) {
-        // eslint-disable-next-line no-await-in-loop
-        await this.service("PUT", `/projects/${id}/members/${person.zulipId}`, {
-          role,
-        });
-      }
-    }
-
-    await this.shareStep({step: "begin", id});
-    return {
-      problem: "",
-      without: others.filter((one) => one.person.zulipId === null).length,
-    };
+    return putOnService(
+      this.service.bind(this),
+      this.shareStep.bind(this),
+      this.refusal.bind(this),
+      id,
+      noZulipAccount,
+    );
   }
 
   // The same, asked for by the person: of a project that is on this
@@ -2297,8 +2298,14 @@ export class SriWorkspace {
     personId: string,
     role: "owner" | "member" | null,
   ): Promise<boolean> {
-    const person = this.library.people.find((one) => one.id === personId);
-    if (person?.zulipId === null || person === undefined) {
+    const done = await memberOnService(
+      this.service.bind(this),
+      this.library,
+      projectId,
+      personId,
+      role,
+    );
+    if (done === undefined) {
       this.notify(
         "Only someone with a Zulip account can be in a shared project: choose one of the names offered.",
         true,
@@ -2306,11 +2313,6 @@ export class SriWorkspace {
       return false;
     }
 
-    const done = await this.service(
-      "PUT",
-      `/projects/${projectId}/members/${person.zulipId}`,
-      {role},
-    );
     if (done.status !== 200) {
       this.notify(`Not changed: ${this.refusal(done)}.`, true);
     }
@@ -2343,28 +2345,88 @@ export class SriWorkspace {
     }
 
     if (project?.shared && this.library.me !== null) {
-      // Out of it on the service first. The bringing up to date that
-      // follows leaves it to this deleting, which takes it from this
-      // computer in its own way (its topics stay, in no project).
+      // A project that is on the service is deleted there, for everyone,
+      // by its manager alone: everyone else is taken out of it, then the
+      // manager, and the service keeps nothing of a project nobody is in.
+      // Anyone else leaves it: it goes from their computer and stays for
+      // the others. Either way it leaves this computer as a project does
+      // that the service no longer has for the person (a copy of what it
+      // held is kept beside the library).
+      const zulip = (personId: string): number | null =>
+        this.library.people.find((one) => one.id === personId)?.zulipId ?? null;
+      const mine = zulip(this.library.me);
+      const manager = project.members.some(
+        (member) =>
+          member.personId === this.library.me && member.role === "owner",
+      );
+      if (mine === null) {
+        this.notify(
+          "Open the organization in the Zulip tab once, so that the app knows which account is yours.",
+          true,
+        );
+        return;
+      }
+
       this.leaving.add(id);
       try {
-        if (!(await this.shareMember(id, this.library.me, null))) {
-          return;
+        const out = [
+          ...(manager
+            ? project.members.flatMap((member) => {
+                const one = zulip(member.personId);
+                return one === null || one === mine ? [] : [one];
+              })
+            : []),
+          mine,
+        ];
+        const taken: number[] = [];
+        for (const one of out) {
+          // eslint-disable-next-line no-await-in-loop
+          const done = await this.service(
+            "PUT",
+            `/projects/${id}/members/${one}`,
+            {role: null},
+          );
+          if (done.status !== 200) {
+            // Refused half-way: whoever was taken out already is put back,
+            // so that the project is as it was, and its channel's people
+            // are not taken out of the channel for it afterwards.
+            for (const back of taken) {
+              // eslint-disable-next-line no-await-in-loop
+              await this.service("PUT", `/projects/${id}/members/${back}`, {
+                role: "member",
+              });
+            }
+
+            this.notify(
+              `${manager ? "Not deleted" : "Not left"}: ${this.refusal(done)}.`,
+              true,
+            );
+            // eslint-disable-next-line no-await-in-loop
+            await this.syncShared();
+            return;
+          }
+
+          taken.push(one);
         }
 
-        await this.shareStep({step: "end", id});
+        await this.shareStep({step: "gone", id});
       } finally {
         this.leaving.delete(id);
       }
+
+      this.page = "projects";
+      this.projectId = undefined;
+      this.changed();
+      this.notify(
+        manager
+          ? `${project.title} is deleted, for everyone who was in it.`
+          : `You left ${project.title}. It stays for the others in it.`,
+      );
+      return;
     }
 
     this.page = "projects";
-    if (this.library.projects.some((one) => one.id === id)) {
-      await this.send({type: "delete-project", id}, "Project deleted.");
-    } else {
-      this.changed();
-      this.notify("Project deleted.");
-    }
+    await this.send({type: "delete-project", id}, "Project deleted.");
   }
 
   // `form` is the one-line form the change was typed into: once the change
@@ -2610,7 +2672,9 @@ export class SriWorkspace {
 
       const {change, id} = target.dataset;
       if (
-        (change === "agents-see" || change === "agents-act") &&
+        (change === "agents-see" ||
+          change === "agents-act" ||
+          change === "agents-approve") &&
         target instanceof HTMLInputElement
       ) {
         void this.setAgents(change, target.checked);
@@ -4707,6 +4771,7 @@ export class SriWorkspace {
       shareable: this.shareable,
       agents: {
         list: this.agentList,
+        votes: this.agentVotes,
         problem: this.agentProblem,
         log: this.agentLog,
       },
@@ -5798,36 +5863,16 @@ export class SriWorkspace {
     // Only the people of a private channel are reminded: a project whose
     // channel anyone can join may hold very many people, and one with no
     // channel says nothing of who reads it. Until Zulip has said which
-    // channels are private, nobody is.
+    // channels are private, nobody is. Only this app can know that, which
+    // is why the reminder is this app's alone (the tool for agents and the
+    // overlay's bot never send it).
     const channel = zulipChannel(project?.channel ?? "");
     if (!channel || this.closedChannels?.has(channel.id) !== true) {
       return undefined;
     }
 
-    const people = (project?.members ?? []).flatMap((member) => {
-      const person = this.library.people.find(
-        (one) => one.id === member.personId,
-      );
-      // An observer follows the project and writes no memo.
-      return person &&
-        person.id !== me &&
-        person.zulipId !== null &&
-        member.as !== "observer"
-        ? [person]
-        : [];
-    });
-    const content = [
-      `The weekly memo for **${project?.title ?? "the project"}** is due: its checkpoint **${plan.title}** is on ${plan.date ?? ""} at ${plan.time ?? ""}${
-        plan.zone === "" ? "" : ` (${zonePlace(plan.zone)} time)`
-      }${ahead ? "." : ", and nobody has written the memo yet."}`,
-      "It is three to five lines in all: current state, what changed, blockers, next week's to-dos.",
-      `Write it in ${workspaceName}, on that meeting's page (Meetings, then ${plan.title}). ${
-        ahead
-          ? `This reminder was scheduled by the app for ${this.myName()}, whose meeting it is; if the memo has been written since, nothing is needed.`
-          : `This reminder is sent by the app for ${this.myName()}, whose meeting it is.`
-      }`,
-    ].join("\n");
-    return {project, people, content};
+    // Who is told and in what words: sri-due.ts.
+    return {project, ...memoReminder(this.library, plan, me, ahead)};
   }
 
   // The reminders of memos that are not due yet are put in Zulip as
@@ -5855,8 +5900,6 @@ export class SriWorkspace {
         // eslint-disable-next-line no-await-in-loop
         await this.scheduleReminder(id, me, mine);
       }
-
-      this.noteScheduled(mine);
     } finally {
       this.scheduling = false;
     }
@@ -5992,9 +6035,12 @@ export class SriWorkspace {
           return; // Zulip has not sent them yet.
         }
 
+        const own = new Set(Object.values(this.readScheduled(mine)).flat());
         for (const one of failed) {
-          // eslint-disable-next-line no-await-in-loop
-          await this.askZulip(zulipScript(zulipUnschedule, one.id));
+          if (own.has(one.id)) {
+            // eslint-disable-next-line no-await-in-loop
+            await this.askZulip(zulipScript(zulipUnschedule, one.id));
+          }
         }
 
         // Sent to someone: the meeting's people were reminded. Where Zulip
@@ -6017,6 +6063,16 @@ export class SriWorkspace {
       // Not what is called for any more (the memo is written, the meeting
       // was held or moved or is someone else's now, or other people are to
       // be written to): taken back, and scheduled anew below if need be.
+      // Only what this computer scheduled itself is taken back: the
+      // meeting's note of what waits is shared with its project, and is
+      // not trusted to name messages of the person's that are no
+      // reminders. What another computer of theirs scheduled is that
+      // computer's to take back.
+      const own = new Set(Object.values(this.readScheduled(mine)).flat());
+      if (has.ids.some((one) => !own.has(one.id))) {
+        return;
+      }
+
       for (const one of has.ids) {
         const back = z
           .object({ok: z.boolean()})
@@ -6129,21 +6185,6 @@ export class SriWorkspace {
     this.writeScheduled(mine, known);
   }
 
-  // What the meetings name as waiting is known on this computer too. What
-  // is known and named by no meeting stays known until it was taken back
-  // (`unscheduleStrays`).
-  private noteScheduled(mine: number): void {
-    for (const plan of this.library.plans) {
-      if (plan.scheduled?.by === mine) {
-        this.keepScheduled(
-          mine,
-          plan.id,
-          plan.scheduled.ids.map((one) => one.id),
-        );
-      }
-    }
-  }
-
   // Takes back what waits in Zulip for a meeting that no longer names it:
   // its meeting was deleted or left this computer with its project, it
   // was taken back or sent already (Zulip then says it is not there, which
@@ -6189,23 +6230,15 @@ export class SriWorkspace {
   }
 
   private async remindMemo(id: string, me: string): Promise<void> {
+    // When it is due: sri-due.ts, which also says that one that waits in
+    // Zulip is Zulip's to send (`scheduleReminders`) and not due from here.
     const plan = this.library.plans.find((one) => one.id === id);
-    const due = plan && memoDue(plan);
-    const times = plan && planTimes(plan);
-    const now = Date.now();
-    if (
-      !plan ||
-      !due ||
-      !times ||
-      plan.ownerId !== me ||
-      plan.held ||
-      plan.memo !== null ||
-      plan.reminded !== "" ||
-      // One that waits in Zulip is Zulip's to send (`scheduleReminders`).
-      plan.scheduled !== null ||
-      now < due.getTime() ||
-      now >= times.start.getTime()
-    ) {
+    const post = effectPost(
+      this.library,
+      {what: "memo-reminder", about: id},
+      new Date(),
+    );
+    if (!plan || plan.ownerId !== me || post?.to !== "people") {
       return;
     }
 
@@ -6294,42 +6327,25 @@ export class SriWorkspace {
     this.announcing = true;
     try {
       for (const plan of this.library.plans) {
-        const open = (plan.follow?.cards ?? []).filter(
-          (card) => card.state === "proposed",
+        // When it is due, where it is said and in what words: sri-due.ts.
+        const post = effectPost(
+          this.library,
+          {what: "proposals-ready", about: plan.id},
+          new Date(),
         );
-        const project = this.library.projects.find(
-          (one) => one.id === plan.projectId,
-        );
-        const channel = zulipChannel(project?.channel ?? "");
-        const topic = zulipTopic(plan.thread);
-        if (
-          plan.ownerId !== me ||
-          !plan.follow ||
-          plan.follow.announced ||
-          open.length === 0 ||
-          !channel ||
-          topic === undefined
-        ) {
+        if (plan.ownerId !== me || post?.to !== "channel") {
           continue;
         }
 
-        const counts = (Object.keys(sriFollowKinds) as SriFollowCard["kind"][])
-          .flatMap((kind) => {
-            const many = open.filter((card) => card.kind === kind).length;
-            return many === 0
-              ? []
-              : [`${many} × ${sriFollowKinds[kind].toLowerCase()}`];
-          })
-          .join(", ");
         let said: unknown;
         try {
           // eslint-disable-next-line no-await-in-loop
           said = await this.hooks.inZulip(
-            channel.origin,
+            post.channel.origin,
             zulipScript(zulipPost, {
-              channel: channel.id,
-              topic,
-              content: `**Proposals for what follows from this meeting are ready** in ${workspaceName}, on the meeting's page (Meetings, then ${plan.title}): ${counts}. They were drafted by a model from ${plan.follow.from}; nothing is done until someone says yes to each.`,
+              channel: post.channel.id,
+              topic: post.topic,
+              content: post.content,
             }),
           );
         } catch {
@@ -7292,7 +7308,14 @@ export class SriWorkspace {
     const own = project?.members.find(
       (one) => byPerson.get(one.personId)?.zulipId === mine,
     );
-    if (!project?.shared || !channel || own?.role !== "owner") {
+    // (Nor for a project that is being deleted just now: its people are
+    // being taken out of it, and are not to be taken out of its channel.)
+    if (
+      !project?.shared ||
+      !channel ||
+      own?.role !== "owner" ||
+      this.leaving.has(id)
+    ) {
       return;
     }
 
@@ -8105,6 +8128,55 @@ export class SriWorkspace {
     }
   }
 
+  // Does one thing a change brings with it outside the library, as this
+  // person, from their own Zulip.
+  private async doEffect(effect: Effect): Promise<void> {
+    switch (effect.what) {
+      case "meetings-thread": {
+        await this.meetingsThread(effect.about);
+        break;
+      }
+
+      case "topic-thread": {
+        await this.topicThread(effect.about);
+        break;
+      }
+
+      // A meeting's event is made where the person lets the app act for
+      // their agents, as when an agent asks for it outright.
+      case "calendar": {
+        if (this.library.agents.act) {
+          await this.planEvent(effect.about, "send");
+        }
+
+        break;
+      }
+
+      // The reminder of a memo and the note that proposals are ready are
+      // due by the clock: the minute's tick does them (remindMemos,
+      // announceDrafts).
+      case "memo-reminder":
+      case "proposals-ready": {
+        break;
+      }
+    }
+  }
+
+  // What was left owed for this person, by a change their agent made while
+  // no app of theirs was open, is done now that one is: each once for as
+  // long as the app runs, since what stood in the way an hour ago (no
+  // channel, no sign-in to Google) is tried again at the next start and
+  // not every quarter of a minute.
+  private async doOwed(): Promise<void> {
+    for (const owed of owedFor(this.library, new Date())) {
+      if (!this.owedTried.has(owed.id)) {
+        this.owedTried.add(owed.id);
+        // eslint-disable-next-line no-await-in-loop
+        await this.doEffect(owed);
+      }
+    }
+  }
+
   // The conversation of a project's channel that its meetings are posted
   // in, by its name: the one the project names, or, where it names none,
   // one that is made now ("Meetings") and noted on the project. Undefined
@@ -8141,15 +8213,19 @@ export class SriWorkspace {
     project: SriProject,
     channel: NonNullable<ReturnType<typeof zulipChannel>>,
   ): Promise<string | undefined> {
-    const projectId = project.id;
+    const effect = {what: "meetings-thread" as const, about: project.id};
+    const post = effectPost(this.library, effect, new Date());
+    if (post?.to !== "channel") {
+      return undefined;
+    }
+
     try {
-      const topic = "Meetings";
       const said = await this.hooks.inZulip(
         channel.origin,
         zulipScript(zulipPost, {
           channel: channel.id,
-          topic,
-          content: `**The meetings of ${project.title}** are posted in this thread from ${workspaceName}: each as it is planned, and what it came to once it was held.`,
+          topic: post.topic,
+          content: post.content,
         }),
       );
       const posted = zulipPostedSchema.safeParse(said);
@@ -8157,12 +8233,13 @@ export class SriWorkspace {
         return undefined;
       }
 
-      const thread = zulipTopicLink(channel, topic, posted.data.id);
-      await this.enqueue(async () =>
-        this.apply({type: "project-meetings", id: projectId, thread}),
-      ).catch(() => undefined);
+      const done = effectDone(this.library, effect, post, posted.data.id);
+      if (done) {
+        await this.enqueue(async () => this.apply(done)).catch(() => undefined);
+      }
+
       this.redrawWhenIdle();
-      return topic;
+      return post.topic;
     } catch {
       return undefined;
     }
@@ -8192,21 +8269,20 @@ export class SriWorkspace {
       return;
     }
 
-    const topic = question.text.slice(0, 60).trim();
+    const effect = {what: "topic-thread" as const, about: questionId};
+    const post = effectPost(this.library, effect, new Date());
+    if (post?.to !== "channel") {
+      return;
+    }
+
     let said: unknown;
     try {
       said = await this.hooks.inZulip(
         channel.origin,
         zulipScript(zulipPost, {
           channel: channel.id,
-          topic,
-          content: `**${question.text}**\n${
-            question.detail.trim() === ""
-              ? `A topic of ${project.title}, opened in ${workspaceName}${
-                  this.myName() === "" ? "" : ` by ${this.myName()}`
-                }.`
-              : question.detail.trim()
-          }`,
+          topic: post.topic,
+          content: post.content,
         }),
       );
     } catch {
@@ -8229,17 +8305,8 @@ export class SriWorkspace {
       return;
     }
 
-    const now = this.library.questions.find((one) => one.id === questionId);
-    if (now && now.threads.length === 0) {
-      const save: SriAction = {
-        type: "save-question",
-        id: now.id,
-        text: now.text,
-        detail: now.detail,
-        projectId: now.projectId,
-        askedBy: now.askedBy,
-        threads: [zulipTopicLink(channel, topic, posted.data.id)],
-      };
+    const save = effectDone(this.library, effect, post, posted.data.id);
+    if (save) {
       if (say) {
         await this.send(
           save,
