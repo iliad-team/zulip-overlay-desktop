@@ -2350,8 +2350,8 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
     draft.me = ada.id;
   });
 
-  // While it is in the calendar, neither it nor its project is deleted,
-  // which would leave the event behind.
+  // While it is in the calendar, its project is not deleted, and neither
+  // is it unless it is said that its event is to stay there (see below).
   t.assert.throws(
     () => store.act({type: "delete-plan", id: plan.id}),
     /calendar event first/v,
@@ -2390,6 +2390,48 @@ test("a planned meeting is put in Google Calendar, brought up to date there and 
   await cancelPlanEvent(store, google, plan.id);
   t.assert.strictEqual(now().event, null);
   store.act({type: "delete-plan", id: plan.id});
+
+  // A meeting is deleted here only, its event to stay: the meeting is
+  // gone, Google is asked nothing, and the event is in the calendar as it
+  // was, with those invited to it.
+  const kept = store
+    .act({
+      type: "plan-meeting",
+      projectId: project.id,
+      questionId: null,
+      title: "Stays in the calendar",
+    })
+    .plans.at(-1);
+  store.act({type: "plan-person", id: kept.id, name: "Noor Haddad"});
+  store.act({
+    type: "save-plan",
+    id: kept.id,
+    title: kept.title,
+    date: "2027-01-19",
+    time: "15:30",
+    minutes: 45,
+  });
+  await sendPlanEvent(store, google, kept.id, zone);
+  const {event: inCalendar} = store.read().plans.at(-1);
+  t.assert.ok(cloud.events[inCalendar.id]);
+  const there = structuredClone(cloud.events[inCalendar.id]);
+  const askedBefore = cloud.calendar.length;
+  t.assert.throws(
+    () => store.act({type: "delete-plan", id: kept.id}),
+    /Cancel the meeting's calendar event first\./v,
+  );
+  store.act({type: "delete-plan", id: kept.id, events: "keep"});
+  t.assert.deepStrictEqual(store.read().plans, []);
+  t.assert.strictEqual(cloud.calendar.length, askedBefore);
+  t.assert.deepStrictEqual(cloud.events[inCalendar.id], there);
+  t.assert.deepStrictEqual(
+    there.attendees.map((one) => one.email),
+    ["ada@iliad.test", "noor@iliad.ac"],
+  );
+  // With no meeting of it in the calendar, the project is deleted too.
+  store.act({type: "delete-project", id: project.id});
+  t.assert.deepStrictEqual(store.read().projects, []);
+  delete cloud.events[inCalendar.id];
 
   // A sign-in from before the app asked for the calendar says where the
   // calendar is allowed too, and that the sign-in stays; it asks Google

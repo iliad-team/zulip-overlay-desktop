@@ -47,27 +47,28 @@ Features surprise each other where they share something. Before adding or
 changing one, find the places it uses here, read the entries of the others
 that use them, and add it to the line.
 
-| Shared                                              | Used by                                            | What to know                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| --------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A message's top right corner                        | F1, F2, the ⋯ button                               | Appended to Zulip's own column of hover buttons; always shown, in gray.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| A message's ⋯ menu                                  | F3, F4, F7, F8                                     | Opens on a click only. The button goes away when every feature in the menu is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Zulip's menu of a channel (⋮ in the left sidebar)   | F9                                                 | Zulip's own menu, drawn afresh each time it opens. The overlay adds one line to it and nothing else there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| The line under a message's text                     | F2, F3, F7                                         | Reply count, thread cards, the row for asking Muse to edit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| The text of a message                               | F2, F3, F5, F6, F8                                 | F5 wraps passages in marks; F2 and F3 restyle the first line; F6 tints spoiler blocks. Whatever reads a message's text from the page must skip what the overlay added (`data-zo`).                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| The first line of a message, a mention and a link   | F2, F3, F8                                         | F2 writes it with ↩, F3 with "thread from this message". The link's text is all that tells them apart. Zulip's own quote-and-reply has the same shape and is drawn as a reply.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Topic names with " / " in them                      | F3                                                 | Any topic "A / B" is folded under a topic "A", whoever named it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| The topic header bar                                | F1                                                 | The topic's vote stands after the topic's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| The left sidebar's topic list                       | F1, F3                                             | One function draws the sort order and the tree. It changes the order with CSS, never by moving Zulip's elements.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Zulip's compose box                                 | F2, F3, F7                                         | F2 writes at the start of the draft, F7 at its end, F3 opens a new conversation and sets its topic. Zulip closes the box on a click outside it, so anything clicked must be inside it.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Spoiler blocks that begin with ⚫, 🔴, 🟡 or 🟢     | F6, F7                                             | F7 writes them, F6 tints them, also those typed by hand.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| The sign-in to the overlay service                  | F0, F1, F5, F7, F8, S11                            | F0 signs in. Muse accepts the same token, so without the overlay service there is no Ask Muse either. S11 uses the token the overlay holds in the Zulip page, so shared projects are brought up to date only while that page is open and signed in.                                                                                                                                                                                                                                                                                                                                                                         |
-| One request for each screenful of messages          | F1, F5 from the service; F2, F3, F6, F7 from Zulip | Scores and inline reactions come from the service; who wrote a message, where and when comes from Zulip. It is sent whichever switches are off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| The browser's storage for the Zulip site            | F0, F1, F3                                         | `zo-settings`, `zo-token-<user id>`, `zo-sort`, `zo-folded`. Kept on this computer only, apart for each browser and for the app.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| The bar across the top of the app's window          | A1, A4, S6                                         | The Zulip / SRI switch, a test build's label, an event's countdown, the sprint.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| The passage between the Zulip side and the SRI side | F8, F9, S2, S5, S9, S10, A1                        | F8 hands a message to SRI, F9 a channel. A link to a Zulip conversation in SRI loads that conversation in the organization's tab, leaving whatever was open there; a project's link to a page that is not Zulip's opens in the person's browser instead (S5). S2, S5, S9 and S10 go the other way without showing it: SRI runs a short script in the organization's Zulip page (next line).                                                                                                                                                                                                                                 |
-| The Zulip page's own session, used from SRI         | S2, S5, S9 to S12, S15 to S17                      | SRI's scripts (`sri-zulip.ts`) are run in the Zulip page of the overlay's organization by the window, with the session of whoever is signed in there; the app holds no Zulip key. They read who is in the organization and in a channel and which channel folder each channel is in, post a meeting, open a topic's thread and a project's meetings thread, send a direct message, make a project's channel, and ask the overlay service and Muse. They are not part of the overlay's script and do not look at its switches. With no such tab open, or nobody signed in, they do nothing and SRI says so where it matters. |
-| The Google sign-in under `~/.config/sri`            | S3, S10                                            | One sign-in for both. It asks for Meet and Drive (S3) and for the calendar's events (S10). A sign-in made before the calendar was asked for still serves S3; the Meetings page then says so and offers "Allow the calendar too", which asks Google once more without signing the person out.                                                                                                                                                                                                                                                                                                                                |
-| The SRI library on this computer                    | S1 to S6, S9 to S12                                | One file, `library.json`, and the copies of the files, in a folder for each Zulip account under the app's own data folder (S12). Meetings are kept apart (S3). Beside it `share.json`, what was last seen of each shared project on the service (S11).                                                                                                                                                                                                                                                                                                                                                                      |
+| Shared                                              | Used by                                            | What to know                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A message's top right corner                        | F1, F2, the ⋯ button                               | Appended to Zulip's own column of hover buttons; always shown, in gray.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| A message's ⋯ menu                                  | F3, F4, F7, F8                                     | Opens on a click only. The button goes away when every feature in the menu is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Zulip's menu of a channel (⋮ in the left sidebar)   | F9                                                 | Zulip's own menu, drawn afresh each time it opens. The overlay adds one line to it and nothing else there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| The line under a message's text                     | F2, F3, F7                                         | Reply count, thread cards, the row for asking Muse to edit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| The text of a message                               | F2, F3, F5, F6, F8                                 | F5 wraps passages in marks; F2 and F3 restyle the first line; F6 tints spoiler blocks. Whatever reads a message's text from the page must skip what the overlay added (`data-zo`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| The first line of a message, a mention and a link   | F2, F3, F8                                         | F2 writes it with ↩, F3 with "thread from this message". The link's text is all that tells them apart. Zulip's own quote-and-reply has the same shape and is drawn as a reply.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Topic names with " / " in them                      | F3                                                 | Any topic "A / B" is folded under a topic "A", whoever named it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| The topic header bar                                | F1                                                 | The topic's vote stands after the topic's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| The left sidebar's topic list                       | F1, F3                                             | One function draws the sort order and the tree. It changes the order with CSS, never by moving Zulip's elements.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Zulip's compose box                                 | F2, F3, F7                                         | F2 writes at the start of the draft, F7 at its end, F3 opens a new conversation and sets its topic. Zulip closes the box on a click outside it, so anything clicked must be inside it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Spoiler blocks that begin with ⚫, 🔴, 🟡 or 🟢     | F6, F7                                             | F7 writes them, F6 tints them, also those typed by hand.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| The sign-in to the overlay service                  | F0, F1, F5, F7, F8, S4, S11                        | F0 signs in. Muse accepts the same token, so without the overlay service there is no Ask Muse either. S11 uses the token the overlay holds in the Zulip page, so shared projects are brought up to date only while that page is open and signed in. S4 sends and fetches the files of shared artifacts with the same token, from the app's main process.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| One request for each screenful of messages          | F1, F5 from the service; F2, F3, F6, F7 from Zulip | Scores and inline reactions come from the service; who wrote a message, where and when comes from Zulip. It is sent whichever switches are off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| The browser's storage for the Zulip site            | F0, F1, F3                                         | `zo-settings`, `zo-token-<user id>`, `zo-sort`, `zo-folded`. Kept on this computer only, apart for each browser and for the app.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| The bar across the top of the app's window          | A1, S6                                             | The Zulip / SRI switch, an event's countdown, the sprint. A test build has no label there (A4).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| The passage between the Zulip side and the SRI side | F8, F9, S2, S5, S9, S10, A1                        | F8 hands a message to SRI, F9 a channel. A link to a Zulip conversation in SRI loads that conversation in the organization's tab, leaving whatever was open there; a project's link to a page that is not Zulip's opens in the person's browser instead (S5). S2, S5, S9 and S10 go the other way without showing it: SRI runs a short script in the organization's Zulip page (next line).                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| The Zulip page's own session, used from SRI         | S2, S5, S9 to S12, S15 to S17                      | SRI's scripts (`sri-zulip.ts`) are run in the Zulip page of the overlay's organization by the window, with the session of whoever is signed in there; the app holds no Zulip key. They read who is in the organization and in a channel and which channel folder each channel is in, post a meeting, open a topic's thread and a project's meetings thread, send a direct message, make a project's channel, and ask the overlay service and Muse. They are not part of the overlay's script and do not look at its switches. With no such tab open, or nobody signed in, they do nothing and SRI says so where it matters. What the app does by the clock (asking who is signed in, the channels' colours, folders and people, the memo reminder, bringing shared projects up to date) it does whichever side of the window is shown. |
+| The Google sign-in under `~/.config/sri`            | S3, S10                                            | One sign-in for both. It asks for Meet and Drive (S3) and for the calendar's events (S10). A sign-in made before the calendar was asked for still serves S3; the Meetings page then says so and offers "Allow the calendar too", which asks Google once more without signing the person out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| The SRI library on this computer                    | S1 to S6, S9 to S12                                | One file, `library.json`, and the copies of the files, in a folder for each Zulip account under the app's own data folder (S12); the file of an artifact someone else shared is copied there when it is first opened (S4). Meetings are kept apart (S3). Beside it `share.json`, what was last seen of each shared project on the service, and the folder `removed`, a copy of what each of the last twenty projects held that left this computer (S11).                                                                                                                                                                                                                                                                                                                                                                               |
+| The files the overlay service keeps with a project  | S4, S14                                            | S4 keeps the file of each artifact that is in a project with that project, for its people. S14, where its first box is ticked, keeps every file of the library with the library's own place, for the person and their agents, so the same file can be kept there in both. Both go from the app's main process, a few at each bringing up to date, by the same addresses of the service, and both need a service whose `/health` says how large a file it takes (`files`).                                                                                                                                                                                                                                                                                                                                                              |
 
 ## The overlay on Zulip's page
 
@@ -456,10 +457,12 @@ code. Everything it adds to the page carries the attribute `data-zo`.
 - **Does:** A copy of the app made to try a branch with real people before
   it is released. It is installed under its own name, "Iliad Overlay
   Test", beside a released copy and with its own settings, sign-in and SRI
-  library; it talks to the test copy of the overlay service; a yellow
-  label in the bar across the top of the window says that it is a test
-  build, of which branch and commit; and it never updates itself to a
-  release. A test build made to follow the test builds updates itself to
+  library; it talks to the test copy of the overlay service; and it never
+  updates itself to a release. Nothing in the bar across the top of the
+  window says that it is a test build. The one line under SRI's column of
+  panels, which says where projects are kept, reads there "Projects are
+  kept on the test copy of Iliad's server", where a release reads
+  "Projects are kept on Iliad's server". A test build made to follow the test builds updates itself to
   newer test builds, as a release does to newer releases; any other does
   not update at all.
 - **Where:** Desktop app only, and only in a build that the workflow
@@ -482,25 +485,34 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   file among the app's resources that a release's build cannot have. F0 and everything that
   uses its sign-in, which here is to the test copy. F7: Muse's service
   does not know the test copy's sign-ins, so Ask Muse does not work in a
-  test build, and "Draft the follow-up" (S16) says so there. A1's bar, where the label stands, on the Zulip side too. S3:
+  test build, and "Draft the follow-up" (S16) says so there. S11, whose
+  line under the column of panels is the one that names the test copy;
+  it shows on the SRI side only, so on the Zulip side a test build looks
+  like a release. A copy of the app pointed at another service
+  (`ZULIP_OVERLAY_SERVICE`) names that service's host in the same line. S3:
   the Google sign-in under `~/.config/sri` and the meetings under
   `~/.local/share/sri` are shared with a released copy on the same
   computer, since they are not under the app's own name.
 - **Code:** `app/common/overlay-config.ts` (`overlayTestBuild`,
-  `overlayServiceUrl`); `app/main/autoupdater.ts`;
-  `app/renderer/js/pages/sri.ts` (`mountSri`);
+  `overlayServiceUrl`, `overlayTestServiceUrl`); `app/main/autoupdater.ts`;
+  `app/renderer/js/pages/sri.ts` (`keptWhere`);
   `tools/overlay-test-build.mjs`; `.github/workflows/overlay-build.yml`.
-- **Checked by:** Nothing in the pull-request checks. Tried by hand from
-  source with a mark file, against the test copy, and packaged for Linux
-  to read what it says of itself. A test build updating itself has not
-  been watched on any system.
+- **Checked by:** `tests/sri-ui.test.mjs`, run by the pull-request
+  checks, checks that the bar has no label and what the line under the
+  column of panels reads for the real service; what it reads in a test
+  build is not checked. Tried by hand from source with a mark file,
+  against the test copy, and packaged for Linux, both from when a test
+  build still had its label. A test build updating itself has not been
+  watched on any system.
 - **Since:** Never in a release, by its nature.
 
 ## The SRI workspace
 
 The second side of the desktop app's window: a research workspace kept on
 this computer, for whoever is signed in to Zulip (S12). It sends nothing to the overlay
-service, except for projects a person shares (S11); what it reads from
+service, except for the projects, which are kept there for the people in
+them (S11) with the artifacts that are in them, files included (S4), and
+what a person lets their agents see (S14); what it reads from
 Zulip and sends to Zulip and to Google is said under S2, S3, S5, S9, S10 and S15 to S17. `development.md`, "SRI workspace", describes each part at length;
 the entries here say what each is, what it keeps and sends, and what it
 meets. None of them has a switch.
@@ -555,7 +567,11 @@ meets. None of them has a switch.
   projects, or to the topics in no project, and to the people who work on
   them. A topic says who is working on it, as names added on its page, and
   the day it was asked; an answer the day it was given. Both days can be
-  changed.
+  changed. A topic added from the box on the Topics page or on a
+  project's page has at most 240 characters, and the command line (S1)
+  and the sprint planner (S10) cut a longer one to that; the dialog that
+  makes a topic of a Zulip message (F8) and the one that changes a topic
+  take up to 500, as the library does.
 - **Where:** Desktop app, SRI side: the page Topics, a page for each topic,
   and a list on a project's page.
 - **Switch:** None. A topic's thread is opened without anything being
@@ -671,29 +687,117 @@ meets. None of them has a switch.
   reference, or asks which, and who added it, by name. Each has a page
   with its name, a description, its project and tags. A PDF, an image or
   plain text opens inside the app; other kinds open in their default app.
-- **Where:** Desktop app, SRI side.
-- **Switch:** None.
+  An artifact that is in a project is shared with the people of that
+  project: each of them has it in their own Artifacts, under that
+  project, and opens it as they open their own. Its file is kept on
+  Iliad's server and comes to a person's computer when they first open
+  it; until then its row says "on the server". What is said of it (its
+  name, description, tags, kind and who added it) is the same for
+  everyone in the project, and anyone in the project but an observer
+  (S5) changes it. An artifact is filed under one project and can be
+  shared in more: its page has "Also shared in", with each further
+  project, a × that takes it out of that one, and "Share in another
+  project…"; its row then says "also in" and their names. Putting an
+  artifact on a meeting to be read (S10) makes it an artifact of that
+  meeting's project. Taken out of a project, or deleted, it is gone for
+  the others in that project; whoever added it keeps it when someone
+  else takes it out, filed under the next project it is shared in or
+  under none. An artifact in no project is on this computer alone. A
+  file larger than the service takes (50 MB now) stays on the computer
+  it was added on and its row says "too large to share": the others see
+  it listed and are told, when they open it, that its file is not on the
+  server.
+- **Where:** Desktop app, SRI side: the page Artifacts, a page for each
+  artifact, and the list on a project's page, which holds and counts
+  every artifact shared in the project, not only those filed under it.
+- **Switch:** None. An artifact is shared by being in a project and
+  unshared by being taken out of it; nothing is ticked for each, and
+  nothing asks before a file is sent. Where the overlay service keeps
+  no files (its `/health` says whether it does, as `files`), or a
+  project is not on the service yet, no file is sent and nobody else can
+  open one.
 - **Data:** SRI keeps its own copy of each file in the library on this
-  computer, and with it the name of whoever added it: the person at this
-  computer (an artifact from before this was kept names nobody). The file
-  is sent nowhere by this feature, and filing an artifact under a project
-  does not give it to the others in the project: they have its name once
-  it is put on a meeting to be read, and the file once that meeting is
-  posted, which puts it in Zulip (S10). With the first switch of S14 on,
-  the artifacts, what is said about them and their files are also kept
-  on the service for the person and their agents.
-- **Meets:** A file is shown in a web view that shares nothing with the
-  Zulip side, neither cookies nor sign-in. S3 saves approved notes here.
-  S5, whose projects the page is laid out by, and S10, whose meetings it
-  is laid out by inside a project: an artifact to be read before two
-  meetings stands under both. S17 lists memos and charters at the foot of
-  the page. S7 finds words in an opened file, except in a PDF.
-- **Code:** `app/main/sri-store.ts`, `app/main/sri.ts` (`sri-import`,
-  `sri-open`, `sri-view`); `app/common/sri.ts` (`by` of a paper);
-  `app/renderer/js/pages/sri.ts`, `sri-views.ts` (`papersPanel`).
-- **Checked by:** `tests/sri-store.test.mjs` (the files, and who added
-  one) and `tests/sri-ui.test.mjs` (the page laid out by project, an
-  artifact's page, the reader), run by the pull-request checks.
+  computer, and with it the name of whoever added it (an artifact from
+  before this was kept names nobody). For an artifact in a project that
+  is on the service (S11), two things leave the computer, by themselves
+  and at the next bringing up to date, also for an artifact that was
+  filed under a project before files were shared. What is said of it
+  goes with the project's documents: its name, file name, size, tags,
+  kind, description, who added it, a SHA-256 of its bytes and when it
+  was added. Its file is sent to the overlay service and kept there with
+  the project, under the artifact's id, for everyone in the project; the
+  service's administrators can read it, and the files are in a directory
+  beside the service's database that is not part of its daily copy.
+  Files go from whichever computer has one the service lacks, at most
+  four files or 60 MB at each bringing up to date. The same bytes are
+  not sent twice where the service can help it: a file that is there
+  under that artifact with the same SHA-256 is left alone, and before a
+  file's bytes are sent the service is asked to copy them, by their
+  SHA-256, from another project the person is in. A file someone else
+  shared is fetched from the service when the artifact is first opened
+  on this computer, and kept in the library from then on. Taking an
+  artifact out of a project, or deleting it, deletes what is said of it
+  there for everyone; the others' apps drop it at their next bringing up
+  to date, with their copy of the file, unless it is theirs or they have
+  it in another project. The file on the service is deleted later: by
+  the app of someone in the project, when it next goes through the
+  project's files and the file has been there for an hour or more. An
+  app goes through a project's files when what it has of that project
+  changed, and otherwise every ten minutes. A
+  copy that someone opened or saved in another program is not reached by
+  any of this. With the first switch of S14 on, the artifacts, what is
+  said about them and their files are also kept on the service for the
+  person and their agents.
+- **Meets:** S11, whose bringing up to date it rides: what is said of an
+  artifact is one more document of the project (`paper`), brought
+  together like the others when two change it at once, and the files
+  follow in the same round. A project that leaves the person's computer
+  (S11, S15) takes with it the artifacts that came from it, with their
+  files; the person's own stay on their computer, in no project. What
+  they had shared in that project stays in it for the others all the
+  same, file included, until one of them takes it out: whoever wants an
+  artifact gone from a project takes it out before they leave. F0: the service is asked for
+  files with the token the overlay holds in the Zulip page, from the
+  app's main process, so with no tab of the organization signed in
+  nothing is sent or fetched, and opening an artifact whose file is
+  still on the server says so. S5, whose projects the page is laid out
+  by: deleting a project takes its artifacts out of it, and an observer
+  of a project neither adds an artifact to it, changes one in it, nor
+  takes one out. S10, whose meetings the page is laid out by inside a
+  project: an artifact to be read before two meetings stands under both;
+  one taken out of a project is off the reading of that project's
+  meetings, except where its file is in Zulip already, when its name
+  and that link stay. Posting a meeting still uploads what is to be
+  read to Zulip (S10), which is a second place the file then is. S14
+  keeps files on the service by the same addresses, with the library's
+  own place; an artifact an agent files under a project is shared with
+  that project like any other. A file is shown in a web view that
+  shares nothing with the Zulip side, neither cookies nor sign-in. S3
+  saves approved notes here, in no project. S17 lists memos and charters
+  at the foot of the page. S7 finds words in an opened file, except in a
+  PDF. An answer's file (S2) is not an artifact and is not shared.
+- **Code:** `app/main/sri-files.ts` (`sendProjectFiles`,
+  `fetchPaperFile`, `filesAsk`); `app/main/sri-store.ts` (`paper-share`,
+  `notePaper`, `fileHash`); `app/main/sri.ts` (`sri-import`, `sri-open`,
+  `sri-view`, `sri-project-files`, `sri-paper-fetch`);
+  `app/common/sri.ts` (`by`, `shares`, `sha256`, `here` and `origin` of a
+  paper, `paperProjects`); `app/common/sri-share.ts` (`sharedDocs`,
+  `applyDocs`, `unshare`); `app/renderer/js/pages/sri.ts` (`sendFiles`,
+  `haveFile`), `sri-views.ts` (`papersPanel`, `paperShareTags`,
+  `artifactPanel`).
+- **Checked by:** `tests/sri-store.test.mjs` (the files, who added one,
+  an artifact shared in a further project and taken out again),
+  `tests/sri-share.test.mjs` (what is said of a shared artifact reaching
+  the others and leaving them again), `tests/sri-files.test.mjs` (files
+  sent, copied by their hash and fetched, and the limits, with a
+  stand-in for the service) and `tests/sri-ui.test.mjs` (the page laid
+  out by project, the tags on a row, an artifact's page with "Also
+  shared in", the reader, a file fetched on opening), run by the
+  pull-request checks. File sharing was tried once in the running app
+  with two test accounts against a copy of the service started for it:
+  one upload, the other person's app fetched the file on opening it with
+  the same bytes, a second project got it by its hash without a second
+  upload.
 - **Since:** 0.3.5.
 
 ### S5 · Projects
@@ -712,10 +816,20 @@ meets. None of them has a switch.
   project has people, each its manager, its scientific lead, a member or
   an observer, with the Google account linked to each. Whoever makes it
   is its manager, and the New project dialog takes the others as names
-  separated by commas. Managers put people in and take them out. There is
-  one scientific lead, and a manager is nothing beside that; the lead and
-  an observer have no rights of their own, and what an observer changes
-  is said under Meets. A project may name the Zulip channel it is
+  separated by commas. A project has one manager, always, who puts people
+  in and takes them out. Making another person its manager makes whoever
+  was before a member; the manager is not made anything else until then:
+  the page says that a project always has one manager and how to change
+  who that is, and changes nothing. There is one scientific lead, and a
+  manager is nothing beside that; the lead has no rights of their own. An
+  observer reads a project and changes nothing in it: their app refuses
+  any change of theirs to its name, notes, to-dos, links, topics,
+  answers, meetings and artifacts, and says why, and the project's page
+  says "You are an observer of this project: you read it, and change
+  nothing in it." An observer still takes themselves out, deletes the
+  project from their own library, and links their own Google account. A
+  project that is not on Iliad's server yet (S11) is marked "Not saved
+  yet" in the list. A project may name the Zulip channel it is
   discussed in, as a link, or have a private channel made for it, named
   after it, with its people in it; making one first asks which of the
   organization's channel folders it goes into, and puts it in none unless
@@ -741,15 +855,24 @@ meets. None of them has a switch.
   session, to make a private channel with the project's people who have a
   Zulip account in it, in the folder chosen; Zulip tells them, as it does
   of any channel they are put in. Zulip is also asked, once a minute
-  while SRI is looked at and before the folder is chosen, for the colours
-  of the person's channels, the folder each is in and the organization's
-  channel folders; that is kept only while the app runs. A link to a page
+  while the app runs, whichever side of it is shown, and before the
+  folder is chosen, for the colours of the person's channels, the folder
+  each is in, which of them are private (S17) and the organization's
+  channel folders; that is kept only while the app runs. Changing who
+  manages a project that is on the service asks the service to make the
+  new person its manager and then, for each who managed it before, to
+  make them a member. A link to a page
   that is not Zulip's is handed to the computer's browser when it is
   clicked, and only if it begins with https; nothing is fetched from it
   by the app.
 - **Meets:** S2 and S4, whose things it groups, and S10, whose meetings
   live in it: a project is not deleted while one of its meetings is still
-  in Google Calendar. Its people are those S9 knows, or names typed by
+  in Google Calendar. The page refuses that before the service is asked,
+  so that nobody is out of a project there and still has it here, and
+  says to delete that meeting first, which asks whether its calendar
+  event goes too (S10). S4: an artifact in a project is shared with its
+  people, and a project that is deleted has its artifacts taken out of
+  it. Its people are those S9 knows, or names typed by
   hand; the New project dialog takes only names the library knows. F9
   makes a project of a channel, the other way round, and F8 puts a
   message's thread on its list of links. Its channel is where S10 posts
@@ -758,12 +881,26 @@ meets. None of them has a switch.
   brings up S10's sprint planner once the project is made, after the
   channel if one is made too. An observer is left out of the meetings
   the sprint planner makes (S10) and is not reminded of a weekly memo
-  (S17); nothing else looks at who is lead or observer. A link to a Zulip
+  (S17), and the library on their computer refuses their changes to the
+  project; nothing looks at who is lead. That refusal is this app's
+  alone. The overlay service takes an observer's change as it takes a
+  member's, so a version of the app from before this, or an agent's tool
+  (S13), which does not look at it, still changes the project for an
+  observer. What arrives from the service is not an observer's change,
+  and is taken in as for anyone.
+  Because an observer changes nothing in the project, they cannot make
+  themselves something else either: someone else in it does. A project
+  that had several managers before there was only one keeps them until
+  one person is made its manager, who is then the only one, or until all
+  but one of them are made something else: only the last manager cannot
+  be. A link to a Zulip
   conversation in its notes or among its links, and the link to its
   channel, open on the Zulip side (A1). On the service (S11), who is in
   it and who manages it is the service's to say, and only people with a
   Zulip account can be; deleting it here leaves it rather than deleting
-  it for the others. S15 keeps its people and its channel's the same.
+  it for the others. A project the person is no longer in on the service
+  leaves their computer (S11): nothing is a project on one computer
+  alone but one that is not saved yet. S15 keeps its people and its channel's the same.
   S1 lists its open to-dos. With no Zulip tab of the organization signed
   in the folders are not known, and every project with a channel stands
   under "Other". So it does on an older Zulip without channel folders,
@@ -772,18 +909,24 @@ meets. None of them has a switch.
   `createChannel`, `chooseFolder`, `loadColors`), `sri-views.ts`
   (`projectsPanel`, `projectPanel`, `membersSection`, `stepForm`);
   `app/renderer/js/pages/sri-zulip.ts` (`zulipCreateChannel`,
-  `zulipColors`); `app/common/sri.ts` (`sriMemberSeats`, `memberSeat`);
-  `app/main/sri-store.ts` (`member-as`, `project-meetings`,
-  `project-link`, `project-unlink`); `app/main/sri.ts`, `sri-open-link`.
+  `zulipColors`); `app/common/sri.ts` (`sriMemberSeats`, `memberSeat`,
+  `sriOneManager`);
+  `app/main/sri-store.ts` (`member-role`, `member-as`, `project-meetings`,
+  `project-link`, `project-unlink`, and in `act` and `importFiles` what
+  an observer is refused); `app/main/sri.ts`, `sri-open-link`.
 - **Checked by:** `tests/sri-store.test.mjs` (to-dos, what each person is
-  in a project, the meetings thread and the links as the library keeps
+  in a project, the one manager, what an observer is refused and what
+  not, the meetings thread and the links as the library keeps
   them), `tests/sri-share.test.mjs` (that they reach the others, and two
   changing them at once) and `tests/sri-ui.test.mjs` (the pages, the
-  dialogs, the form for a to-do, the sections by channel folder, a
+  dialogs, the form for a to-do, the one manager as the page and the
+  service see it, the line an observer reads, the mark "Not saved yet",
+  the sections by channel folder, a
   channel made in the folder chosen with a stand-in Zulip, the list of
   links), run by the pull-request checks. The folders offered and the
   sections were looked at once in the running app against the real
-  organization; no channel was made there in a chosen folder.
+  organization; no channel was made there in a chosen folder. The
+  manager rule was looked at in the running app without a service.
 - **Since:** 0.3.5.
 
 ### S6 · Events and the sprint
@@ -897,7 +1040,9 @@ meets. None of them has a switch.
   meeting. A to-do is added there with its words, whose it is, which has
   to be said, and the day it is due by, filled in with the day of the
   next meeting and changed at will. Artifacts are put on a
-  meeting to be read beforehand, chosen from the library or added there.
+  meeting to be read beforehand, chosen from the library or added there;
+  an artifact put on a meeting is from then on an artifact of the
+  meeting's project, shared with its people (S4).
   A meeting has a type, which says how its agenda starts out: a kick-off
   (how the sprint is organised, object of study, hypothesis for the month,
   success criteria, 4-week deliverables, decision criteria, week 1
@@ -915,7 +1060,20 @@ meets. None of them has a switch.
   and record, and it is the same meeting again: it has the first one's
   name and type, and each can be given another type, time, length and
   people. A change to one of them asks whether it is for this meeting,
-  this and the following, or all; so does deleting one. A sprint's
+  this and the following, or all; so does deleting one. Deleting a
+  meeting always asks first: "Delete…" on its page opens a dialog that
+  says that the meeting is deleted for everyone in its project, that
+  this cannot be undone and that its to-dos stay in the project. Where
+  the meeting, or any meeting of its series, is in Google Calendar as an
+  event of the person's own, the dialog asks whether the event goes too.
+  "Delete here only" is chosen at first: Google Calendar is not touched,
+  the event stays there as it is and nobody is told. "Also delete the
+  event from Google Calendar" deletes it there first, and Google emails
+  those invited that it is cancelled, as the dialog says beforehand;
+  where every meeting of a repeating event goes, the whole
+  repeating event is deleted. An event in someone else's calendar that a
+  meeting was linked to stays there in any case. The notice afterwards
+  says which of the two happened. A sprint's
   meetings are laid out with "Plan sprint meetings" on a project's page,
   which also comes up when a project has just been made unless its box
   was unticked (S5). It has two steps. The first asks how many weeks the
@@ -927,7 +1085,14 @@ meets. None of them has a switch.
   checkpoint for each week between and a round-off, a week apart, each
   with its day and time to change, one time zone and one place for all;
   each can be opened to give it another name, type, length and
-  objectives. "Plan N meetings" then makes them as one series, with the
+  objectives. A meeting is taken out with the × at the end of its row,
+  down to the last one, and "+ Add a meeting" adds a checkpoint a week
+  after the last meeting, or, where the last is the round-off, in the
+  round-off's place, the round-off moving a week on; the new one has the
+  last one's time and the name, length and objectives of the first
+  step. The rows are numbered anew each time and the button says how
+  many will be made. "Plan N meetings" then makes the meetings as they
+  stand on the page, as one series, with the
   project's people in them but for its observers, and opens the topics.
   Nothing is made before that; what the meetings are to bring, their
   place and the topics can be left empty and filled in later. A meeting's time is said in a time zone, this computer's
@@ -942,8 +1107,12 @@ meets. None of them has a switch.
   before keeps that thread. Another button puts it in Google Calendar as
   an event
   with a Meet link and invites everyone in it who has a Google account
-  linked; the event is brought up to date and cancelled from the same
-  page. In the calendar the event is named after the project, the topic
+  linked; the event is brought up to date and deleted from the calendar
+  from the same page, the meeting staying planned. The button that
+  deletes it reads "Delete the calendar event", for one meeting of a
+  series "Delete this meeting's calendar event" and for the series
+  "Delete the whole repeating calendar event"; pressed, it asks once
+  more and says that those invited are emailed. In the calendar the event is named after the project, the topic
   it is about (and how many more), its type and place in its series, and
   who leads it (whoever is in it as Lead, failing that as Moderator), and
   what it shows begins with the agenda in a few lines. A series goes into
@@ -956,9 +1125,10 @@ meets. None of them has a switch.
   and on a project's page for that project), and one that repeats a
   series, one meeting for each time it is held in the coming ten weeks:
   nobody is invited again. "New meeting" can be connected to such an
-  event while it is planned: the dialog then says what it is connected
-  to and fills in its name, and the meeting takes the event's day, time,
-  length and people. A meeting that is planned already is linked to one
+  event while it is planned: "Connect…" lists the events and chooses
+  none of them; once the person picks one, the dialog says what it is
+  connected to and fills in its name, and the meeting takes the event's
+  day, time, length and people. A meeting that is planned already is linked to one
   from its page, and keeps everything else it has. Such an event that is
   someone else's stays theirs to change, and is only unlinked from here.
 - **Where:** Desktop app, SRI side: a page of its own for each meeting, and
@@ -969,7 +1139,10 @@ meets. None of them has a switch.
   A project that names its meetings thread, or has no Zulip channel, has
   none opened.
 - **Data:** Kept in the library on this computer, and with its project on
-  the overlay service (S11), its objectives and its place included.
+  the overlay service (S11), its objectives and its place included. What
+  is to be read goes there as its name, where it is in Zulip, and, where
+  the artifact is shared in the meeting's project (S4), which artifact
+  it is, so that it is the same one on everyone's page.
   Opening the meetings thread posts one message in Zulip as the person
   signed in there, in the project's channel, in a conversation named
   "Meetings": one line saying that the meetings of the project, which it
@@ -995,7 +1168,8 @@ meets. None of them has a switch.
   sends to Google, with the person's own sign-in, the meeting's name and
   time, the same text as the event's description, and the Google addresses
   of those invited, with the addresses of the guests invited by email; Google then mails them, and again at every update and
-  at the cancellation. It reads back from Google the event's page, its
+  at the cancellation. Deleting a meeting asks Google nothing unless the
+  person chooses there that the event goes too. It reads back from Google the event's page, its
   Meet link and, before an update, who is invited to it, and the address
   of the signed-in account, which becomes the person's own linked account.
 - **Meets:** S5, in which it lives, and S2: only topics of its own
@@ -1020,9 +1194,17 @@ meets. None of them has a switch.
   would then nest it); a meeting whose name was made up for it takes its
   first topic as that name. A1 shows the thread on the Zulip side. S1
   lists the meetings ahead with their agendas; the bar of S6 does not
-  count down to them. S4: what is to be read is an artifact of the
-  library of whoever put it there, listed there under the meeting; the
-  others have its name and, once posted, its place in Zulip. S5: a to-do
+  count down to them. S4: what is put on a meeting to be read becomes
+  an artifact of the meeting's project and is shared with its people,
+  who have it under the meeting in their own Artifacts and open it from
+  there; once the meeting is posted it is in Zulip as well. Something to
+  read that was put on a meeting before this, and whose artifact is in
+  another project or none, still gives the others only its name and its
+  place in Zulip. An artifact taken out of the project is off the
+  reading of its meetings, unless its file is in Zulip already. S5: a
+  project is not deleted while one of its meetings is in the calendar;
+  the person is told to delete that meeting first, and is asked there
+  what becomes of the event. S5 again: a to-do
   of a meeting is a to-do of its project, and the day it is due by is
   filled in with the next meeting of the series, or failing that the
   project's next meeting after this one. S5 too for the sprint planner:
@@ -1042,29 +1224,38 @@ meets. None of them has a switch.
 - **Code:** `app/common/sri.ts` (`SriPlan`, `planPeople`, `planInvited`,
   `planMarkdown`, `planName`, `planAgenda`, `planTopic`, `planLead`,
   `planSteps`, `planTemplate`, `seriesOf`, `seriesScope`); `app/main/sri-store.ts`
-  (`plan-meeting`, `save-plan`, `plan-repeat`, `plan-sprint`); `app/main/sri-plan-events.ts`
+  (`plan-meeting`, `save-plan`, `plan-repeat`, `plan-sprint`,
+  `plan-reading`, `delete-plan` and its `events`); `app/main/sri-plan-events.ts`
   (`sendPlanEvent`, `sendSeriesEvent`, `cancelSeriesEvent`);
   `app/main/sri-meetings-google.ts` (`saveEvent`, `instances`,
   `cancelEvent`);
   `app/renderer/js/pages/sri-zulip.ts` (`zulipPost`, `zulipUpload`);
   `app/renderer/js/pages/sri.ts` (`planDialog`, `sprintDialog`,
-  `sprintProposal`, `meetingsThread`, `postPlan`), `sri-views.ts`
-  (`planPanel`, `stepForm`).
+  `sprintProposal`, `meetingsThread`, `postPlan`, `deletePlanDialog`,
+  `deletePlan`), `sri-views.ts`
+  (`planPanel`, `planCalendar`, `stepForm`).
 - **Checked by:** `tests/sri-store.test.mjs` (meetings, a series as the
   same meeting again, a sprint's meetings made in one go, objectives and
-  place), `tests/sri-share.test.mjs` (that they reach the others),
-  `tests/sri-ui.test.mjs` (the pages, posting) and
+  place, a meeting in the calendar deleted with its event left there,
+  what is to be read becoming the project's), `tests/sri-share.test.mjs`
+  (that they reach the others, and that something to read names the
+  shared artifact),
+  `tests/sri-ui.test.mjs` (the pages, posting, the dialog that deletes a
+  meeting with and without an event in the calendar, the renamed
+  buttons, "Connect…" choosing nothing) and
   `tests/sri-meetings.test.mjs` (the calendar, a sprint's meetings as one
   event that repeats), run by the pull-request checks, with a
   stand-in Zulip and a stand-in Google; the sprint planner's two
-  dialogs and the meetings thread, opened and posted in, are among what
+  dialogs, with meetings added and taken out in the second, and the
+  meetings thread, opened and posted in, are among what
   the third checks. The meetings thread was opened and a meeting posted
   in it once by hand against the real organization, with a test account
   in a test channel; creating, changing and cancelling an
   event was tried once against Google itself, with a test account and
   nobody notified; so was a series: one repeating event, one occurrence
   moved and shortened, one brought up to date alone, and the whole
-  cancelled.
+  cancelled. The sprint planner's add and remove and the delete dialog
+  were looked at in the running app without a service.
 - **Since:** Not released.
 
 ### S11 · Shared projects
@@ -1076,9 +1267,11 @@ meets. None of them has a switch.
   Iliad's server", or why it is not there yet. Everyone in it has the
   project in their own SRI, with its topics and their answers, its to-dos
   and notes, its planned meetings, its meetings thread and its links,
+  the artifacts that are in it (S4),
   what each person is in it and the Google account linked to each
   person, and what one of them changes the others see within a quarter of
-  a minute, or at once with "Bring up to date". A project someone was put
+  a minute while their app runs, whichever side of it is shown, or at
+  once with "Bring up to date". A project someone was put
   in arrives by itself. Changes made at the same time are brought
   together: two people's to-dos are both kept, two fields of the same
   meeting too; the same link added by two is one link, and where two each
@@ -1089,14 +1282,30 @@ meets. None of them has a switch.
   the other; where both changed the same name or other single line, the
   one that reached the service first stands. Notes that are being typed
   into take in what someone else added meanwhile, around what is typed.
-  Only a manager (an owner, to the service) puts people in or takes them
+  Only the manager (an owner, to the service) puts people in or takes them
   out;
   anyone takes themselves out, and deleting a shared project here does
-  that, leaving it to the others. A project the person was taken out of,
-  or that is gone from the service, stays on their computer and is not put
-  back unasked: its page offers "Save it there again".
-- **Where:** Desktop app, SRI side: a line under a project's name, and in
-  the list of projects a mark on one that is only on this computer. The
+  that, leaving it to the others. Nothing is a project on one computer
+  alone, but for one that is not on the service yet. A project the
+  person is no longer in on the service (they were taken out of it, took
+  themselves out, or it was deleted there) leaves their computer at the
+  next bringing up to date, with its meetings, its topics and their
+  answers, and a notice says that it is no longer theirs on Iliad's
+  server and so is gone from here too. Their own artifacts stay, in no
+  project or under another they are shared in, while the project keeps
+  what they had shared in it for those still in it; artifacts that came from
+  the project and are in no other go, with their files. A copy of what
+  the project held is first written into a folder `removed` beside the
+  library, where the newest twenty are kept. A project that an earlier
+  version of the app left on the computer in that case stays there; its
+  page says so and offers "Save it there again".
+- **Where:** Desktop app, SRI side: a line under a project's name; in
+  the list of projects the mark "Not saved yet" on one that is not on
+  the service yet; and under the column of panels one line that says
+  where projects are kept: "Projects are kept on Iliad's server", in a
+  test build (A4) "Projects are kept on the test copy of Iliad's
+  server", and for any other service that service's host in their
+  place. The
   service is asked through the Zulip page of the overlay's organization.
 - **Switch:** None: every project goes to the service. Where the overlay
   service does not keep projects (its `/health` says whether it does)
@@ -1112,14 +1321,23 @@ meets. None of them has a switch.
   text, verdict and key points; each planned meeting with its objectives,
   place, goals,
   owners, criteria, outcomes, people and roles, the names of what is to be
-  read before it and where that is in Zulip, the link to its thread and
-  to its calendar event with the addresses invited; and the name and
-  linked Google account of each person in it. Files are not sent:
-  artifacts and an answer's file stay on the computer they were added on.
+  read before it, where that is in Zulip and which shared artifact it
+  is, the link to its thread and
+  to its calendar event with the addresses invited; what is said of each
+  artifact in it (its name, file name, size, tags, kind, description, who
+  added it, a SHA-256 of its bytes and when it was added); and the name and
+  linked Google account of each person in it. The files of those
+  artifacts are kept with the project too (S4 says how they get there
+  and how they go again). An answer's file is not sent and stays on the
+  computer it was added on.
   The service gives a project to the people in it and to nobody else; its
-  administrators can read its database. On this computer `share.json`
-  keeps what was last seen of each shared project. While the SRI side is
-  open, the app asks the service every quarter of a minute for what
+  administrators can read its database and its files. On this computer `share.json`
+  keeps what was last seen of each shared project, and the folder
+  `removed` beside it a file for each of the last twenty projects that
+  left this computer: the project's documents as they were then (not its
+  files), readable by this user only and never sent anywhere or read
+  again by the app. While the app runs, whichever side of it is shown,
+  it asks the service every quarter of a minute for what
   changed.
 - **Meets:** S5, whose projects it shares, and with them S2 and S10; S9 for
   the people, who in a shared project must have a Zulip account, and whose
@@ -1134,27 +1352,52 @@ meets. None of them has a switch.
   is not drawn afresh either, but what the others changed in the notes is
   put into it at once (`reconcileNotes`), since it would otherwise save
   its own older text over theirs. A form that is open (a topic being
-  edited) still saves what it shows over what arrived meanwhile. Who is
+  edited) still saves what it shows over what arrived meanwhile; the
+  boxes of a memo and a charter save only the one that was typed into
+  (S17). Who is
   scientific lead and who an observer is part of the project's document
   (`seats`), not of the service's list of who is in it, so anyone in the
   project can change it, as they can the links and the meetings thread;
   an app from before these were kept writes the project without them and
-  takes none of them away. S13 is
+  takes none of them away. A document of a kind this version does not
+  write, which a later version's would be, is left on the service as it
+  is and changes nothing here. A version from before this did not leave
+  such documents alone: it took off the service what it did not write
+  itself. So an app from before artifacts were shared, at work in the
+  same project, takes the artifacts' documents away again, and with
+  them the artifacts out of the project for everyone, until it is
+  updated. The step that makes a project leave this computer rests on
+  the service's list of the person's projects: a service that answers
+  with a list that lacks a project, for whatever reason, makes it leave,
+  which is what the copies in `removed` are for; nothing in the app puts
+  one back. The library's own place for agents (S14) never leaves this
+  way: it is only let go. S13 is
   another way the same projects are changed. S10's calendar event stays in the
   calendar of whoever put it there, and only their app changes or cancels
-  it. S4: an artifact filed under a shared project is still only on its
-  computer. S3: meetings with transcripts are not shared by this.
+  it. S4: an artifact that is in a shared project is shared with it,
+  file and all. S15: someone taken out of the project's Zulip channel is
+  taken out of the project, which then leaves their computer as said
+  above. S3: meetings with transcripts are not shared by this.
 - **Code:** `app/common/sri-share.ts` (what is shared, `sharedDocs`,
-  `merge3`, `mergeText`, `applyDocs`); `app/main/sri-share.ts` (what was last seen,
-  bringing together); `app/main/sri.ts`, `sri-share`;
-  `app/renderer/js/pages/sri.ts` (`syncShared`, `putOnServer`,
-  `shareProject`, `shareMember`, `reconcileNotes`);
+  `merge3`, `mergeText`, `applyDocs`, `shareKinds`, `forgetProject`,
+  `unshare`); `app/main/sri-share.ts` (what was last seen,
+  bringing together, `SriShare.gone` and the copies in `removed`); `app/main/sri.ts`, `sri-share`;
+  `app/renderer/js/pages/sri.ts` (`syncShared`, `syncOnce`, `putOnServer`,
+  `shareProject`, `shareMember`, `reconcileNotes`, `keptWhere`);
   `app/renderer/js/pages/sri-zulip.ts` (`zulipService`). The service's side
   is in the service's own repository.
-- **Checked by:** `tests/sri-share.test.mjs` and `tests/sri-ui.test.mjs`,
+- **Checked by:** `tests/sri-share.test.mjs` (what is shared and brought
+  together, the artifacts' documents, a kind of document this version
+  does not write, a project that leaves with its copy in `removed`) and
+  `tests/sri-ui.test.mjs` (the page's side of it: projects put on the
+  service, the line that says where they are kept, a project that is
+  gone there leaving here),
   run by the pull-request checks, with a stand-in for the service
   (`tests/share-service.mjs`). Tried by hand with two accounts in two
-  copies of the app against a copy of the service with project storage.
+  copies of the app against a copy of the service with project storage,
+  before artifacts were shared; what was tried of those since is said
+  under S4. That an app from before this takes the artifacts' documents
+  away follows from its code and was not tried.
 - **Since:** Not released. Needs a version of the overlay service that
   keeps projects.
 
@@ -1168,7 +1411,12 @@ meets. None of them has a switch.
   done, and what Zulip refused. Nobody is taken out of either the first
   time the two are compared. More than forty people of a channel who are
   not in the project are not put in it unasked; the notice says so.
-- **Where:** Desktop app, SRI side, while it is looked at: once a minute.
+  Someone taken out of the channel is so taken out of the project, and
+  the project then leaves their computer at their own app's next
+  bringing up to date (S11). The artifacts they added to it stay on
+  their computer, in no project; the project keeps them for the others.
+- **Where:** Desktop app, while it runs, whichever side of it is shown:
+  once a minute.
 - **Switch:** None. It applies to projects kept on the service (S11) that
   have a channel and of which the person is a manager; a project without
   a channel is left alone.
@@ -1188,6 +1436,12 @@ meets. None of them has a switch.
   suggests the channel's people for a meeting; they are the project's.
   Someone put in the project from the channel is a member; a scientific
   lead or an observer is in the channel like anyone else of the project.
+  A project has one manager (S5), so it is one person's app that does
+  this, and while that app is closed nothing is compared. S4: what
+  someone who is taken out had shared in the project stays in it for the
+  others, what is said of it and its file, until one of them takes it
+  out; their own app no longer writes to a project they are not in. S17
+  reminds of a memo only in a project whose channel is private.
 - **Code:** `app/renderer/js/pages/sri.ts` (`syncChannelPeople`,
   `syncChannelOf`); `app/renderer/js/pages/sri-zulip.ts`
   (`zulipChannelMembers`, `zulipChannelPeople`); `app/main/sri-store.ts`
@@ -1208,8 +1462,19 @@ meets. None of them has a switch.
   checkpoint has no memo a day before it starts, the app of whoever the
   meeting is sends each other person of the project, but for its
   observers, a direct message in
-  Zulip, once, as soon as that app is open, and not after the meeting has
-  begun; with a memo nobody is reminded. Where the project has nobody else
+  Zulip, once, as soon as that app is running, whichever side of it is
+  shown, and not after the meeting has
+  begun; while that app is closed nothing is sent, and with a memo nobody
+  is reminded. Reminders go only to the people of a project whose Zulip
+  channel is private: in a project without a channel, or with a channel
+  that is not private, nobody is reminded, and the memo's section says
+  so. A memo and a charter are written in by several people, so only the
+  box that was typed into is saved, over the memo or charter as the
+  library has it at that moment: what someone else wrote in another box
+  meanwhile is kept, also where this page does not show it yet. Two who
+  write in the same box at once: the later one stands. Clicking into a
+  box of a memo or a charter, or into the notes of a part of the agenda,
+  fetches what the others wrote at once. Where the project has nobody else
   to remind, that is said once and the meeting is not noted as one whose
   people were reminded, so whoever joins before it starts still is. A kick-off has the sprint's
   charter (object of study, hypothesis for the month, success criteria,
@@ -1224,29 +1489,47 @@ meets. None of them has a switch.
   the Artifacts page.
 - **Switch:** None. The reminder is sent by itself, by the app of the
   meeting's owner alone; a meeting that is nobody's, has no day and time,
-  or is not a checkpoint, reminds nobody.
+  is not a checkpoint, or is of a project whose Zulip channel is not
+  private, reminds nobody.
 - **Data:** Owner, memo, charter, summary and decisions are part of the
   meeting, kept in the library and with its project on the overlay
   service (S11). The reminder is a direct message in Zulip from the
   owner's own account to each other person of the project who has a
   Zulip account and is not an observer of it (S5); it names the project,
-  the meeting and its time. That it
-  was sent is kept on the meeting.
+  the meeting and its time. It is sent while the owner's app runs,
+  whichever side of it is shown, and never while it is closed. That it
+  was sent is kept on the meeting. Which of the person's channels are
+  private is read from Zulip with their colours (S5), once a minute, and
+  kept only while the app runs; until Zulip has said, nobody is
+  reminded.
 - **Meets:** S10, whose meetings these are; a memo and a charter are not
   files and so are not artifacts of S4 in the library, only listed there.
   S9 for the people. The Zulip page of the organization for the message,
   with the page's request token: with no such tab signed in nothing is
-  sent and it is tried again a minute later. S16 proposes a charter and
+  sent and it is tried again a minute later. S5 for whether the
+  project's channel is private; a channel made for a project by the app
+  is. Until Zulip has said which channels are, the memo's section still
+  says that the people will be reminded. S11: clicking into a box
+  starts a bringing up to date where a project is on the service, and
+  the one-box saving is what keeps a page that is behind from putting
+  old text back over someone else's; with no memo or charter yet, all
+  the boxes are saved as the page shows them. S16 proposes a charter and
   decisions. S13's tool reads and writes memo and charter.
 - **Code:** `app/common/sri.ts` (`memoDue`, `sprintCharter`);
   `app/main/sri-store.ts` (`plan-owner`, `plan-memo`, `plan-reminded`,
   `plan-charter`, `plan-charter-approve`, `plan-summary`, `plan-decided`);
-  `app/renderer/js/pages/sri.ts` (`remindMemos`, `changePlanRecord`),
-  `sri-views.ts` (`memoSection`, `charterSection`, `recordSection`);
-  `app/renderer/js/pages/sri-zulip.ts` (`zulipDirect`).
+  `app/renderer/js/pages/sri.ts` (`remindMemos`, `remindMemo`,
+  `changePlanRecord`, `closedChannels`),
+  `sri-views.ts` (`memoSection`, `remindable`, `charterSection`,
+  `recordSection`);
+  `app/renderer/js/pages/sri-zulip.ts` (`zulipDirect`, and `closed` of
+  `zulipColors`).
 - **Checked by:** `tests/sri-store.test.mjs`, `tests/sri-share.test.mjs`
-  and `tests/sri-ui.test.mjs`, run by the pull-request checks, with a
-  stand-in Zulip. Tried by hand in the running app. The reminder was not
+  and `tests/sri-ui.test.mjs` (among it the reminder only where the
+  channel is private and while the Zulip side is shown, and a memo's and
+  a charter's boxes saved one at a time), run by the pull-request
+  checks, with a
+  stand-in Zulip. Tried by hand in the running app, before these last. The reminder was not
   sent to anyone for real. That observers are left out of it is not
   checked yet.
 - **Since:** Not released.
@@ -1346,9 +1629,11 @@ meets. None of them has a switch.
 - **Switch:** None.
 - **Data:** Asks the Zulip page of the overlay's organization who is
   signed in, with that page's own session: when the SRI side is opened
-  and every quarter of a minute while it is looked at. Each account's
+  and every quarter of a minute while the app runs, whichever side of it
+  is shown. Each account's
   library is kept in a folder of its own on this computer
-  (`sri/accounts/<Zulip user id>` under the app's data folder), and who
+  (`sri/accounts/<Zulip user id>` under the app's data folder, with
+  `share.json` and the folder `removed` of S11 beside it), and who
   was signed in last is kept beside them, so that the app opens on their
   library before Zulip has answered. Nothing is sent.
 - **Meets:** A1 and the Zulip page (the same passage as S9): with no tab
@@ -1439,7 +1724,15 @@ meets. None of them has a switch.
   until someone presses the button in the app, and one that is there is
   not removed by the tool. S9: people are named by Zulip number and name,
   as the app does. S14: without its switches, meetings with a transcript,
-  artifacts and their files, events and the sprint are out of its reach. It needs a version of the overlay service with agents (its
+  artifacts and their files, events and the sprint are out of its reach,
+  with one exception. S4: what is said of the artifacts that are in a
+  shared project is among that project's documents, which the tool reads
+  like the others, so `sri changes` names such an artifact when it
+  changes. The tool has no command for a project's artifacts or their
+  files; `sri artifact` looks in the library's own place alone. S5: the
+  tool does not look at who is an observer of a project, and neither
+  does the service, so the agent of an observer still changes the
+  project. It needs a version of the overlay service with agents (its
   `/health` says `"agents": true`); against one without, it says so.
 - **Code:** `sri-cli/sri.mjs`, one file without dependencies;
   `sri-cli/README.md`. The service's side (the sign-in, the mark, what an
@@ -1481,7 +1774,7 @@ meets. None of them has a switch.
 - **Data:** With the first box ticked, the overlay service keeps, for the
   person alone, in the library's own place: the events, the sprint, the
   questions outside projects and their answers, each artifact's name,
-  file name, size, tags, kind, description and project and the name of who added it, the file of each artifact and of each answer (up to 50 MB each; larger ones stay on the computer), and each meeting kept on this computer with its title, time, who was there, notes, brief and transcript (and the shared version of the transcript where there is one, with the passages marked in it). That is text of meetings, which is other people's words too, on
+  file name, size, tags, kind, description and project and the name of who added it, with the further projects it is shared in, the SHA-256 of its file, whether its file is on this computer and whether it came from a project (S4), the file of each artifact and of each answer (up to 50 MB each; larger ones stay on the computer, and the file of an artifact someone else shared that was not opened on this computer yet is not put there either), and each meeting kept on this computer with its title, time, who was there, notes, brief and transcript (and the shared version of the transcript where there is one, with the passages marked in it). That is text of meetings, which is other people's words too, on
   Iliad's server, readable by its administrators. The files are kept in a directory beside the service's database and are not part of its daily copy. Projects are on the service whatever this box says (S11), so an agent signed in as the person reads and changes every project the person is in.
   Requests from agents and the app's answers are kept in the same place
   for two weeks. The library file keeps the two switches and the id of the
@@ -1508,6 +1801,13 @@ meets. None of them has a switch.
   accounts on one computer each one's agents are given the same meetings
   the app shows that account. S12: the switches and the place belong to
   the account's library. S9: a project is "only theirs" by its members.
+  S4: an artifact that is in a project has its file with that project on
+  the service whatever the first box says, and with the box ticked in
+  the library's own place as well. An artifact an agent files under a
+  project is shared with that project's people at the next bringing up
+  to date, file included, without anyone at the app being asked. S5: a
+  change an agent asks the app to make in a project the person only
+  observes is refused, as it is for the person.
 - **Code:** `app/common/sri.ts` (`agents`, the action of that name);
   `app/common/sri-share.ts` (`spaceDocs`, `applySpaceDocs`,
   `agentRequestSchema`); `app/main/sri-share.ts` (`docs`, `requests`,

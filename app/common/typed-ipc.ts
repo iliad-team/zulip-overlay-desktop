@@ -131,6 +131,14 @@ export type MainCall = {
     token: string,
     limit: number,
   ) => {sent: number; left: number; tooLarge: number; problem: string};
+  // The files of the artifacts shared in projects go to the service, for
+  // the people of each project; said the same way.
+  "sri-project-files": (
+    token: string,
+    limit: number,
+  ) => {sent: number; left: number; tooLarge: number; problem: string};
+  // Fetches the file of an artifact someone else shared, from the service.
+  "sri-paper-fetch": (token: string, id: string) => SriLibrary;
   // Takes a file an agent put in that place into the library, as an
   // artifact or as an answer's file. `paper` is the id it has there.
   "sri-file-add": (

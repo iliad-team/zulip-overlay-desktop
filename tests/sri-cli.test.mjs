@@ -3634,3 +3634,99 @@ test("a checkpoint's memo and the sprint's charter are written for the person", 
     /"meeting charter" writes the charter of the sprint/v,
   );
 });
+
+test("the artifacts the app shares in a project stay as they are through what the tool changes there", async (t) => {
+  const {service, ok, json} = await agent(t);
+  const {store, id, sync, plan} = await personsApp(t, service, "Probe study");
+  // The person's app: an artifact in the project, which a meeting of it is
+  // to read. The tool writes no artifact's document in a project.
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "sri-cli-file-"));
+  t.after(async () => fs.rm(folder, {recursive: true, force: true}));
+  const file = path.join(folder, "Sweep_report.md");
+  await fs.writeFile(file, "# The sweep\n");
+  await store.importFiles([file], id);
+  const [paper] = store.read().papers;
+  const meeting = plan("Basis sync", "2027-01-05", "15:00");
+  store.act({type: "plan-reading", id: meeting, paperId: paper.id});
+  const [reading] = store.read().plans[0].reading;
+  sync();
+  const asWritten = onService(service, id, "paper", paper.id);
+  assert.deepEqual(asWritten, {
+    title: "Sweep report",
+    fileName: `${paper.id}.md`,
+    size: 12,
+    tags: [],
+    kind: null,
+    description: "",
+    by: "Ada Park",
+    sha256: paper.sha256,
+    createdAt: paper.createdAt,
+  });
+  assert.match(paper.sha256, /^[\da-f]{64}$/v);
+  const version = () =>
+    service.projects.get(id).docs.get(`paper/${paper.id}`).version;
+  assert.equal(version(), 1);
+
+  // The agent reads the project and changes the project, the meeting that
+  // is to read the artifact, a to-do and a topic.
+  assert.match(await ok("show", "probe", "--all"), /# Probe study/v);
+  await ok("notes", "append", "probe", "--text", "From the agent.");
+  await ok("step", "add", "probe", "Read the sweep report");
+  await ok("question", "add", "probe", "Does it scale?");
+  await ok("meeting", "set", "basis sync", "--time", "16:00");
+  await ok("meeting", "person", "basis sync", "Noor Haddad", "--role", "Lead");
+  const mine = await json("meeting", "add", "probe", "Follow-up");
+  await ok("member", "add", "probe", "Noor", "--role", "member");
+  await ok("changes", "probe");
+
+  // The artifact's document is as the app wrote it, untouched, and what
+  // the meeting is to read still says which artifact it is.
+  assert.deepEqual(onService(service, id, "paper", paper.id), asWritten);
+  assert.equal(version(), 1);
+  assert.deepEqual(onService(service, id, "plan", meeting).reading, [
+    {id: reading.id, title: "Sweep report", url: "", paper: paper.id},
+  ]);
+  assert.deepEqual(onService(service, id, "plan", mine.id).reading, []);
+
+  // The person's app takes what the agent changed, and its artifact is
+  // what it was: its own, its file here, on the meeting to be read.
+  sync();
+  const library = store.read();
+  assert.deepEqual(library.papers, [paper]);
+  assert.deepEqual(
+    [paper.projectId, paper.shares, paper.here, paper.origin],
+    [id, [], true, "own"],
+  );
+  const changed = library.plans.find((one) => one.id === meeting);
+  assert.deepEqual(
+    [changed.time, changed.reading],
+    ["16:00", [{...reading, paperId: paper.id}]],
+  );
+  assert.equal(library.projects[0].notes, "From the agent.");
+  // Nothing is left for it to send, and the artifact's document is the
+  // same one still.
+  sync();
+  assert.equal(version(), 1);
+
+  // Someone else's app reads the project for the first time: the artifact
+  // is listed there as one that came from the project, and what the app
+  // would send back of everything is what is there, to the letter.
+  const {library: hers, read} = asTheAppReadsIt(service, 12, id);
+  assert.deepEqual(hers.papers, [{...paper, here: false, origin: "shared"}]);
+  assert.deepEqual(hers.plans.find((one) => one.id === meeting).reading, [
+    {...reading, paperId: paper.id},
+  ]);
+  assert.deepEqual(read.docs.map((doc) => doc.kind).toSorted(), [
+    "paper",
+    "person",
+    "person",
+    "plan",
+    "plan",
+    "project",
+    "question",
+  ]);
+  const back = sharedDocs(hers, id);
+  for (const doc of read.docs) {
+    assert.deepEqual(back.get(`${doc.kind}/${doc.id}`), doc.body, doc.kind);
+  }
+});

@@ -23,6 +23,7 @@ import {
   linksIn,
   memberSeat,
   memoDue,
+  paperProjects,
   sprintCharter,
   parseThreads,
   clockIn,
@@ -42,6 +43,7 @@ import {
   sriDecisions,
   sriMemberRoles,
   sriMemberSeats,
+  sriOneManager,
   sriMemoParts,
   sriPlanTypes,
   sriStepStatuses,
@@ -62,6 +64,7 @@ import {
   zulipTopicLink,
   sriFollowKinds,
 } from "../app/common/sri.ts";
+import {sharedDocs} from "../app/common/sri-share.ts";
 import {SriAccounts} from "../app/main/sri-accounts.ts";
 import {SriShare} from "../app/main/sri-share.ts";
 import {SriStore} from "../app/main/sri-store.ts";
@@ -1151,8 +1154,9 @@ test("people are Zulip accounts or names, linked to Google accounts and put in p
     personId: noor.id,
     role: "owner",
   });
+  // A project has one manager: Noor is it now, and Ada, who was, a member.
   t.assert.deepStrictEqual(store.read().projects[1].members, [
-    {personId: ada.id, role: "owner", as: ""},
+    {personId: ada.id, role: "member", as: ""},
     {personId: noor.id, role: "owner", as: ""},
   ]);
   t.assert.throws(
@@ -7993,8 +7997,9 @@ test("someone in a project is its manager, its scientific lead, a member or an o
   // A manager has no such seat: an observer's is not given to one.
   seat(ada, "observer");
   t.assert.deepStrictEqual(members()[0], ["Ada Park", "owner", ""]);
-  // Made a manager, the lead is that and nothing beside it; a member again,
-  // they are a plain one.
+  // Made the manager, the lead is that and nothing beside it, and Ada, who
+  // managed the project until then, is a member. The manager is not made a
+  // member; once Ada is appointed again, Sam is one, and a plain one.
   seat(sam, "lead");
   const role = (person, to) =>
     store.act({
@@ -8005,13 +8010,20 @@ test("someone in a project is its manager, its scientific lead, a member or an o
     });
   role(sam, "owner");
   t.assert.deepStrictEqual(members(), [
-    ["Ada Park", "owner", ""],
+    ["Ada Park", "member", ""],
     ["Noor Haddad", "member", ""],
     ["Sam Okafor", "owner", ""],
     ["Lin Wei", "member", ""],
   ]);
-  role(sam, "member");
-  t.assert.deepStrictEqual(members()[2], ["Sam Okafor", "member", ""]);
+  t.assert.throws(() => role(sam, "member"), {message: sriOneManager});
+  t.assert.deepStrictEqual(members()[2], ["Sam Okafor", "owner", ""]);
+  role(ada, "owner");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", ""],
+    ["Sam Okafor", "member", ""],
+    ["Lin Wei", "member", ""],
+  ]);
   // Made a member, which they are, an observer stays an observer.
   seat(lin, "observer");
   role(lin, "member");
@@ -8823,4 +8835,1348 @@ test("the meetings a meeting is repeated as are held where it is and are to brin
     planMarkdown(store.read(), store.read().plans[0]),
     "**Planned:** 2027-01-05 15:30 Amsterdam time, 45 minutes",
   );
+});
+
+test("a project has one manager: appointing someone makes whoever managed it a member, and the manager is not made anything else", async (t) => {
+  const {store, library: where} = await fixture(t);
+  const {project, ada, noor, sam, lin, members} = staffed(store);
+  const file = path.join(where, "library.json");
+  const role = (person, to, id = project.id) =>
+    store.act({type: "member-role", id, personId: person.id, role: to});
+  const seat = (person, as) =>
+    store.act({type: "member-as", id: project.id, personId: person.id, as});
+  // What is said to whoever tries to make the manager something else.
+  t.assert.strictEqual(
+    sriOneManager,
+    "A project always has one manager. To change who that is, appoint another person as its manager: whoever was before is then a member.",
+  );
+
+  // Ada made the project and manages it. She is not made a member: that is
+  // said, and nothing is written.
+  const before = await fs.readFile(file, "utf8");
+  t.assert.throws(() => role(ada, "member"), {
+    name: "Error",
+    message: sriOneManager,
+  });
+  t.assert.strictEqual(await fs.readFile(file, "utf8"), before);
+  // Appointed while she is the manager, she is that still, and nobody
+  // else is anything else.
+  role(ada, "owner");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "owner", ""],
+    ["Noor Haddad", "member", ""],
+    ["Sam Okafor", "member", ""],
+    ["Lin Wei", "member", ""],
+  ]);
+
+  // Noor, the scientific lead, is appointed: she is the manager and nothing
+  // beside it, and Ada is a member. Who observes still does.
+  seat(noor, "lead");
+  seat(lin, "observer");
+  role(noor, "owner");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "member", ""],
+    ["Noor Haddad", "owner", ""],
+    ["Sam Okafor", "member", ""],
+    ["Lin Wei", "member", "observer"],
+  ]);
+  // Neither is the new manager made a member, by herself or by anyone.
+  t.assert.throws(() => role(noor, "member"), {message: sriOneManager});
+  t.assert.deepStrictEqual(members()[1], ["Noor Haddad", "owner", ""]);
+  // A member made a member is what they were.
+  role(sam, "member");
+  t.assert.deepStrictEqual(members()[2], ["Sam Okafor", "member", ""]);
+
+  // A project from when it could have several managers: appointing one
+  // person makes every other of them a member, and an observer who is
+  // appointed observes no longer.
+  const older = JSON.parse(await fs.readFile(file, "utf8"));
+  for (const member of older.projects[0].members.slice(0, 3)) {
+    member.role = "owner";
+  }
+
+  await fs.writeFile(file, JSON.stringify(older));
+  t.assert.deepStrictEqual(
+    members().map(([, what]) => what),
+    ["owner", "owner", "owner", "member"],
+  );
+  role(lin, "owner");
+  t.assert.deepStrictEqual(members(), [
+    ["Ada Park", "member", ""],
+    ["Noor Haddad", "member", ""],
+    ["Sam Okafor", "member", ""],
+    ["Lin Wei", "owner", ""],
+  ]);
+
+  // It is the manager of this project that is appointed: another project
+  // keeps its own, and only someone who is in a project is appointed.
+  const elsewhere = store
+    .act({type: "create-project", title: "Elsewhere", description: ""})
+    .projects.at(-1);
+  store.act({type: "add-member", id: elsewhere.id, name: "Sam Okafor"});
+  role(sam, "owner", elsewhere.id);
+  const seats = (id) =>
+    store
+      .read()
+      .projects.find((one) => one.id === id)
+      .members.map((one) => [one.personId, one.role]);
+  t.assert.deepStrictEqual(seats(elsewhere.id), [
+    [ada.id, "member"],
+    [sam.id, "owner"],
+  ]);
+  t.assert.deepStrictEqual(seats(project.id).at(-1), [lin.id, "owner"]);
+  t.assert.throws(
+    () => role(noor, "owner", elsewhere.id),
+    /Member not found\./v,
+  );
+  t.assert.throws(
+    () => role(noor, "owner", crypto.randomUUID()),
+    /Project not found\./v,
+  );
+  t.assert.deepStrictEqual(seats(elsewhere.id), [
+    [ada.id, "member"],
+    [sam.id, "owner"],
+  ]);
+  // It holds after a restart.
+  t.assert.deepStrictEqual(
+    new SriStore(where).read().projects.map((one) => one.members),
+    store.read().projects.map((one) => one.members),
+  );
+});
+
+// A library whose person, Ada, only observes a project that Noor manages:
+// a project with notes, a to-do, a topic and its answer, a meeting and an
+// artifact, all from before she observed it. Beside it she has a project of
+// her own and an artifact in no project.
+async function observing(t) {
+  const {store, library: where, paper, directory} = await fixture(t);
+  const {project, ada, noor, sam, members} = staffed(store);
+  const {id} = project;
+  store.act({type: "add-task", projectId: id, text: "Rerun the sweep"});
+  const topic = store
+    .act({type: "ask", text: "Every width?", detail: "", projectId: id})
+    .questions.at(-1);
+  const answer = store
+    .act({
+      type: "answer",
+      questionId: topic.id,
+      text: "Not yet.",
+      paperId: null,
+      title: "",
+      from: "self",
+      verdict: null,
+      summary: "",
+    })
+    .answers.at(-1);
+  const plan = store
+    .act({type: "plan-meeting", projectId: id, questionId: topic.id})
+    .plans.at(-1);
+  const inIt = (await store.importFiles([paper], id)).papers.at(-1);
+  const loose = (await store.importFiles([paper], null)).papers.at(-1);
+  const own = store
+    .act({type: "create-project", title: "Her own", description: ""})
+    .projects.at(-1);
+  store.act({type: "member-role", id, personId: noor.id, role: "owner"});
+  store.act({type: "member-as", id, personId: ada.id, as: "observer"});
+  const file = path.join(where, "library.json");
+  const said =
+    "You are an observer of Probe study: an observer reads a project and changes nothing in it.";
+  // The change is refused in those words, and nothing is written.
+  const refused = async (action) => {
+    const before = await fs.readFile(file, "utf8");
+    t.assert.throws(
+      () => store.act(action),
+      {name: "Error", message: said},
+      action.type,
+    );
+    t.assert.strictEqual(await fs.readFile(file, "utf8"), before, action.type);
+  };
+
+  return {
+    store,
+    where,
+    paper,
+    directory,
+    file,
+    id,
+    project: () => store.read().projects.find((one) => one.id === id),
+    ada,
+    noor,
+    sam,
+    members,
+    topic,
+    answer,
+    plan,
+    inIt,
+    loose,
+    own,
+    said,
+    refused,
+  };
+}
+
+test("an observer reads a project and changes nothing in it: not its notes, a to-do, a topic, an answer, a meeting or an artifact", async (t) => {
+  const {
+    store,
+    where,
+    paper,
+    file,
+    id,
+    project,
+    ada,
+    sam,
+    members,
+    topic,
+    answer,
+    plan,
+    inIt,
+    loose,
+    own,
+    said,
+    refused,
+  } = await observing(t);
+  t.assert.deepStrictEqual(members().slice(0, 2), [
+    ["Ada Park", "member", "observer"],
+    ["Noor Haddad", "owner", ""],
+  ]);
+  t.assert.strictEqual(store.read().me, ada.id);
+  const [task] = project().tasks;
+
+  // What the project says of itself: its name, its notes, its links, the
+  // thread of its meetings, and who is its lead.
+  await refused({
+    type: "save-project",
+    id,
+    title: "Probe study",
+    description: "",
+    notes: "Typed by an observer.",
+    tasks: project().tasks,
+  });
+  await refused({
+    type: "project-link",
+    id,
+    url: "https://wiki.example.org/probe-study",
+    title: "",
+  });
+  await refused({
+    type: "project-meetings",
+    id,
+    thread: "https://chat.invalid/#narrow/channel/77-probe/topic/Meetings",
+  });
+  await refused({type: "member-as", id, personId: sam.id, as: "lead"});
+  // Nor does she say that she observes no longer: whoever manages it does.
+  await refused({type: "member-as", id, personId: ada.id, as: ""});
+
+  // A to-do: none is added, ticked, given to someone or taken away.
+  await refused({type: "add-task", projectId: id, text: "An observer's"});
+  await refused({type: "set-task", projectId: id, id: task.id, done: true});
+  await refused({
+    type: "set-task",
+    projectId: id,
+    id: task.id,
+    ownerId: ada.id,
+  });
+  await refused({type: "delete-task", projectId: id, id: task.id});
+
+  // A topic: none is added, reworded, taken up, moved into the project
+  // from elsewhere or deleted.
+  await refused({type: "ask", text: "May I ask?", detail: "", projectId: id});
+  const save = {
+    type: "save-question",
+    id: topic.id,
+    text: "Every width, really?",
+    detail: "",
+    projectId: id,
+    askedBy: "",
+    threads: [],
+  };
+  await refused(save);
+  await refused({...save, text: topic.text, projectId: null});
+  await refused({type: "question-people", id: topic.id, people: ["Ada Park"]});
+  await refused({type: "delete-question", id: topic.id});
+  const hers = store
+    .act({type: "ask", text: "Her own?", detail: "", projectId: own.id})
+    .questions.at(-1);
+  await refused({...save, id: hers.id, text: hers.text});
+
+  // An answer to a topic of it.
+  const said2 = {
+    text: "Now it is.",
+    paperId: null,
+    title: "",
+    from: "self",
+    verdict: null,
+    summary: "",
+  };
+  await refused({type: "answer", questionId: topic.id, ...said2});
+  await refused({type: "save-answer", id: answer.id, ...said2});
+  await refused({type: "delete-answer", id: answer.id});
+
+  // A meeting: none is planned, alone or as a sprint's, changed, said to
+  // have been held, or deleted.
+  await refused({type: "plan-meeting", projectId: id, questionId: null});
+  await refused({
+    type: "plan-sprint",
+    projectId: id,
+    title: "Sprint 4",
+    zone: "Europe/Amsterdam",
+    meetings: [
+      {date: "2027-01-05", time: "15:00", minutes: 45, planType: "kickoff"},
+      {date: "2027-01-12", time: "15:00", minutes: 45, planType: "roundoff"},
+    ],
+  });
+  await refused({
+    type: "save-plan",
+    id: plan.id,
+    title: "An observer's name for it",
+    date: "2027-01-05",
+    time: "15:00",
+    minutes: 45,
+  });
+  await refused({type: "plan-held", id: plan.id, held: true});
+  await refused({type: "plan-decided", id: plan.id, text: "Ship it.", by: ""});
+  await refused({type: "delete-plan", id: plan.id});
+  await refused({type: "delete-plan", id: plan.id, events: "keep"});
+
+  // An artifact: none of hers is put in the project, by filing it there,
+  // by sharing it there or by putting it on a meeting to be read; and none
+  // that is in it is renamed, taken out of it or deleted.
+  await refused({
+    type: "save-paper",
+    id: loose.id,
+    title: loose.title,
+    tags: [],
+    projectId: id,
+  });
+  await refused({type: "paper-share", id: loose.id, projectId: id, on: true});
+  await refused({type: "plan-reading", id: plan.id, paperId: loose.id});
+  await refused({
+    type: "save-paper",
+    id: inIt.id,
+    title: "An observer's name for it",
+    tags: [],
+    projectId: id,
+  });
+  await refused({
+    type: "save-paper",
+    id: inIt.id,
+    title: inIt.title,
+    tags: [],
+    projectId: null,
+  });
+  await refused({type: "paper-share", id: inIt.id, projectId: id, on: false});
+  await refused({type: "delete-paper", id: inIt.id});
+  // Its file is still there, as the artifact is.
+  await fs.access(store.paperPath(inIt.id));
+
+  // Nor is a file added to the project: none is copied, none is listed.
+  const copies = async () =>
+    (await fs.readdir(path.join(where, "papers"))).toSorted();
+  const [had, before] = [await copies(), await fs.readFile(file, "utf8")];
+  await t.assert.rejects(store.importFiles([paper], id), {
+    name: "Error",
+    message: said,
+  });
+  t.assert.deepStrictEqual(await copies(), had);
+  t.assert.strictEqual(await fs.readFile(file, "utf8"), before);
+
+  // The project is as it was, through all of it.
+  t.assert.deepStrictEqual(
+    [
+      project().notes,
+      project().tasks.map((one) => [one.text, one.done, one.ownerId]),
+      project().links,
+      project().meetings,
+      store
+        .read()
+        .questions.map((one) => [one.text, one.projectId, one.people]),
+      store.read().answers.map((one) => one.text),
+      store.read().plans.map((one) => [one.title, one.held, one.reading]),
+      store.read().papers.map((one) => [one.title, one.projectId, one.shares]),
+    ],
+    [
+      "",
+      [["Rerun the sweep", false, null]],
+      [],
+      "",
+      [
+        ["Every width?", id, []],
+        ["Her own?", own.id, []],
+      ],
+      ["Not yet."],
+      [["Meeting on Every width?", false, []]],
+      [
+        ["A research paper", id, []],
+        ["A research paper", null, []],
+      ],
+    ],
+  );
+});
+
+test("an observer changes what is not the project's: other projects, their own artifacts and Google account; and takes themselves out", async (t) => {
+  const {store, paper, id, project, ada, members, loose, own, refused} =
+    await observing(t);
+  // Her own Google account is hers to link, though the project says it to
+  // its people.
+  t.assert.ok(sharedDocs(store.read(), id).has("person/11"));
+  store.act({
+    type: "link-google",
+    personId: ada.id,
+    google: "ada.park@example.org",
+  });
+  t.assert.strictEqual(
+    store.read().people.find((one) => one.id === ada.id).google,
+    "ada.park@example.org",
+  );
+  t.assert.strictEqual(
+    sharedDocs(store.read(), id).get("person/11").google,
+    "ada.park@example.org",
+  );
+
+  // Another project is changed as ever: its notes, a to-do, a topic, a
+  // meeting, an artifact.
+  store.act({
+    type: "save-project",
+    id: own.id,
+    title: "Her own",
+    description: "",
+    notes: "Hers to write.",
+    tasks: [],
+  });
+  store.act({type: "add-task", projectId: own.id, text: "Hers to do"});
+  const topic = store
+    .act({type: "ask", text: "Her own?", detail: "", projectId: own.id})
+    .questions.at(-1);
+  store.act({type: "plan-meeting", projectId: own.id, questionId: topic.id});
+  await store.importFiles([paper], own.id);
+  store.act({type: "paper-share", id: loose.id, projectId: own.id, on: true});
+  store.act({
+    type: "save-paper",
+    id: loose.id,
+    title: "Renamed by her",
+    tags: ["hers"],
+    projectId: own.id,
+  });
+  const mine = store.read();
+  t.assert.deepStrictEqual(
+    [
+      mine.projects.find((one) => one.id === own.id).notes,
+      mine.projects.find((one) => one.id === own.id).tasks.map((x) => x.text),
+      mine.questions.filter((one) => one.projectId === own.id).length,
+      mine.plans.filter((one) => one.projectId === own.id).length,
+      mine.papers
+        .filter((one) => one.projectId === own.id)
+        .map((one) => one.title),
+    ],
+    [
+      "Hers to write.",
+      ["Hers to do"],
+      1,
+      1,
+      ["Renamed by her", "A research paper"],
+    ],
+  );
+  // What is in no project is hers too, and that she looked at the project
+  // is noted on her computer.
+  store.act({type: "ask", text: "In no project?", detail: "", projectId: null});
+  await store.importFiles([paper], null);
+  t.assert.strictEqual(project().openedAt, null);
+  store.act({type: "visit-project", id});
+  t.assert.notStrictEqual(project().openedAt, null);
+
+  // Still nothing of the observed project is hers to change...
+  await refused({type: "add-task", projectId: id, text: "An observer's"});
+  // ...but she takes herself out of it, and is in it no longer.
+  store.act({type: "drop-member", id, personId: ada.id});
+  t.assert.deepStrictEqual(
+    members().map(([name]) => name),
+    ["Noor Haddad", "Sam Okafor", "Lin Wei"],
+  );
+});
+
+test("an observer deletes the project from their library, and what they added to it before stays theirs", async (t) => {
+  const {store, id, inIt, own} = await observing(t);
+  store.act({type: "delete-project", id});
+  const after = store.read();
+  t.assert.deepStrictEqual(
+    after.projects.map((one) => one.id),
+    [own.id],
+  );
+  t.assert.deepStrictEqual(after.plans, []);
+  t.assert.deepStrictEqual(
+    after.papers.map((one) => [one.projectId, one.origin]),
+    [
+      [null, "own"],
+      [null, "own"],
+    ],
+  );
+  await fs.access(store.paperPath(inIt.id));
+});
+
+// What the app does by itself, as opposed to what the person does: it takes
+// from Zulip what people are called. The project names whoever has a seat
+// in it, a to-do or a part in a meeting, so a new name of any of them (the
+// observer's own, to begin with) changes what the project holds. Refused,
+// an observer's library is left without that name, and without any account
+// that is new in the same answer.
+test("what people are called in Zulip is not an observer's change: their own new name is taken, and a new account with it", async (t) => {
+  const {store, id, ada} = await observing(t);
+  t.assert.deepStrictEqual(
+    sharedDocs(store.read(), id).get(`project/${id}`).seats,
+    [{who: {z: 11, n: "Ada Park"}, as: "observer"}],
+  );
+  // Ada is renamed in Zulip, and another account is new to this computer
+  // in the same answer.
+  store.act({
+    type: "sync-people",
+    me: 11,
+    people: [
+      {zulipId: 11, name: "Ada Park-Lee", email: "ada@iliad.ac"},
+      {zulipId: 15, name: "Kai Brandt", email: "kai@iliad.ac"},
+    ],
+  });
+  t.assert.deepStrictEqual(
+    store
+      .read()
+      .people.filter((one) => [11, 15].includes(one.zulipId))
+      .map((one) => one.name),
+    ["Ada Park-Lee", "Kai Brandt"],
+  );
+  // She observes the project still, under her new name.
+  t.assert.strictEqual(store.read().me, ada.id);
+  t.assert.deepStrictEqual(
+    sharedDocs(store.read(), id).get(`project/${id}`).seats,
+    [{who: {z: 11, n: "Ada Park-Lee"}, as: "observer"}],
+  );
+});
+
+// The app of whoever a meeting is sends the reminder of its memo, and then
+// notes that it did. Refused, the meeting stays unreminded, and the page
+// sends the reminder again a quarter of a minute later, and again.
+test("that a memo's reminder was sent is not an observer's change: it is noted on a meeting that is theirs", async (t) => {
+  const {store, plan, ada} = await observing(t);
+  // The meeting is hers: she planned it before she observed the project.
+  t.assert.strictEqual(store.read().plans[0].ownerId, ada.id);
+  t.assert.strictEqual(store.read().plans[0].reminded, "");
+  store.act({type: "plan-reminded", id: plan.id});
+  t.assert.notStrictEqual(store.read().plans[0].reminded, "");
+});
+
+// The same of a draft of what follows from a meeting: the app of whoever the
+// meeting is says in its thread that the draft is there, and then notes
+// that it did. Refused, the draft stays unsaid, and the page posts the same
+// message in the thread again a quarter of a minute later, and again.
+test("that a draft was said in the meeting's thread is not an observer's change: it is noted on a meeting that is theirs", async (t) => {
+  const {store, plan, ada} = await observing(t);
+  // A draft for her meeting, as it reaches her computer from the service
+  // when someone else's app, or her agent, proposed it.
+  store.change((draft) => {
+    draft.plans[0].follow = {
+      draftedAt: new Date().toISOString(),
+      by: "Noor Haddad",
+      from: "notes typed in by hand",
+      cards: [
+        {
+          ...blankCard,
+          id: crypto.randomUUID(),
+          kind: "todo",
+          text: "Rerun the sweep",
+        },
+      ],
+      announced: false,
+    };
+  });
+  t.assert.strictEqual(store.read().plans[0].ownerId, ada.id);
+  t.assert.strictEqual(store.read().plans[0].follow.announced, false);
+  store.act({type: "follow-announced", id: plan.id});
+  t.assert.strictEqual(store.read().plans[0].follow.announced, true);
+});
+
+test("a meeting that is in Google Calendar is deleted all the same where its event is to stay there: one meeting, or those of a series", async (t) => {
+  const {store} = await fixture(t);
+  const {id, plan, project} = sprint(store);
+  store.act({type: "plan-repeat", id, weeks: 1, count: 5});
+  const ids = seriesOf(store.read(), plan()).map((one) => one.id);
+  const left = () => store.read().plans.map((one) => ids.indexOf(one.id));
+  const event = {
+    id: "event1",
+    url: "",
+    meet: "",
+    invited: [],
+    sentAt: new Date().toISOString(),
+    by: null,
+    master: "",
+  };
+  store.setPlanEvent(ids[1], event);
+  store.setPlanEvent(ids[3], {...event, id: "event3"});
+  store.act({
+    type: "add-task",
+    projectId: project.id,
+    text: "Rerun the sweep",
+    planId: ids[1],
+  });
+
+  // Unless it is said that the event stays, a meeting that is in the
+  // calendar is not deleted: not where nothing is said, and not where it
+  // is said that the event was cancelled.
+  const gone = {type: "delete-plan", id: ids[1]};
+  t.assert.throws(
+    () => store.act(gone),
+    /Cancel the meeting's calendar event first\./v,
+  );
+  t.assert.throws(
+    () => store.act({...gone, events: "cancelled"}),
+    /Cancel the meeting's calendar event first\./v,
+  );
+  t.assert.throws(
+    () => store.act({...gone, scope: "following"}),
+    /Cancel the calendar events of these meetings first\./v,
+  );
+  t.assert.throws(() => store.act({...gone, events: "delete"}), Error);
+  t.assert.deepStrictEqual(left(), [0, 1, 2, 3, 4]);
+
+  // Said to stay, the event does not stand in the way: the one meeting
+  // goes, the others stay with theirs, and its to-do stays the project's.
+  store.act({...gone, events: "keep"});
+  t.assert.deepStrictEqual(left(), [0, 2, 3, 4]);
+  t.assert.deepStrictEqual(
+    store.read().plans.map((one) => one.event?.id ?? null),
+    [null, null, "event3", null],
+  );
+  t.assert.deepStrictEqual(
+    store.read().projects[0].tasks.map((step) => step.text),
+    ["Rerun the sweep"],
+  );
+
+  // From one on, one of which is in the calendar: refused, and then all
+  // of them go.
+  const following = {type: "delete-plan", id: ids[2], scope: "following"};
+  t.assert.throws(
+    () => store.act(following),
+    /Cancel the calendar events of these meetings first\./v,
+  );
+  t.assert.deepStrictEqual(left(), [0, 2, 3, 4]);
+  store.act({...following, events: "keep"});
+  t.assert.deepStrictEqual(left(), [0]);
+
+  // All that were not held, two of which are in the calendar: the one that
+  // was held stays, as the record, with its event.
+  const again = sprint(store);
+  store.act({type: "plan-repeat", id: again.id, weeks: 1, count: 4});
+  const more = seriesOf(store.read(), again.plan()).map((one) => one.id);
+  for (const [at, one] of more.entries()) {
+    if (at > 0) {
+      store.setPlanEvent(one, {...event, id: `again${at}`, master: "again"});
+    }
+  }
+
+  store.act({type: "plan-held", id: more[1], held: true});
+  const all = {type: "delete-plan", id: more[2], scope: "all"};
+  t.assert.throws(
+    () => store.act(all),
+    /Cancel the calendar events of these meetings first\./v,
+  );
+  store.act({...all, events: "keep"});
+  t.assert.deepStrictEqual(
+    store.read().plans.map((one) => [one.id, one.event?.id ?? null]),
+    [
+      [ids[0], null],
+      [more[1], "again1"],
+    ],
+  );
+  // A meeting with no event is deleted the same way, whatever is said.
+  store.act({type: "delete-plan", id: ids[0], events: "keep"});
+  t.assert.deepStrictEqual(
+    store.read().plans.map((one) => one.id),
+    [more[1]],
+  );
+  // A meeting of no series that is in the calendar.
+  const loose = sprint(store);
+  store.setPlanEvent(loose.id, {...event, id: "loose"});
+  t.assert.throws(
+    () => store.act({type: "delete-plan", id: loose.id, scope: "all"}),
+    /Cancel the meeting's calendar event first\./v,
+  );
+  store.act({type: "delete-plan", id: loose.id, scope: "all", events: "keep"});
+  t.assert.deepStrictEqual(
+    store.read().plans.map((one) => one.id),
+    [more[1]],
+  );
+});
+
+// An artifact that came from a project on the service, as the library has
+// it once its file was fetched: what is said of it, and its file.
+async function arrived(store, projectId, title, shares = []) {
+  const id = crypto.randomUUID();
+  const body = `# ${title}\n`;
+  store.change((draft) => {
+    draft.papers.push({
+      id,
+      title,
+      fileName: `${id}.md`,
+      size: body.length,
+      tags: [],
+      projectId,
+      createdAt: new Date().toISOString(),
+      openedAt: null,
+      kind: null,
+      description: "",
+      ofAnswer: false,
+      by: "Noor Haddad",
+      shares,
+      sha256: crypto.createHash("sha256").update(body).digest("hex"),
+      here: true,
+      origin: "shared",
+    });
+  });
+  const file = store.paperPath(id);
+  await fs.mkdir(path.dirname(file), {recursive: true});
+  await fs.writeFile(file, body);
+  return {id, file};
+}
+
+const projectsNamed = (store, ...titles) =>
+  titles.map((title) =>
+    store.act({type: "create-project", title, description: ""}).projects.at(-1),
+  );
+
+test("an artifact is shared in a further project or taken out of one: out of the project it is filed under, it is filed under the next, or under none", async (t) => {
+  const {store, paper} = await fixture(t);
+  const [a, b, c] = projectsNamed(store, "Probe study", "Sweeps", "Writing");
+  const report = (await store.importFiles([paper], null)).papers.at(-1);
+  const share = (projectId, on = true, id = report.id) =>
+    store.act({type: "paper-share", id, projectId, on});
+  const now = (id = report.id) => {
+    const one = store.read().papers.find((each) => each.id === id);
+    return one && [one.projectId, one.shares];
+  };
+
+  const sharedIn = (id = report.id) =>
+    [a, b, c]
+      .filter((one) => sharedDocs(store.read(), one.id).has(`paper/${id}`))
+      .map((one) => one.title);
+
+  // Just added, it is in no project and shared with nobody.
+  t.assert.deepStrictEqual(
+    [now(), paperProjects(report), sharedIn()],
+    [[null, []], [], []],
+  );
+  // Shared in a project while it is filed under none, it is filed there.
+  share(a.id);
+  t.assert.deepStrictEqual([now(), sharedIn()], [[a.id, []], ["Probe study"]]);
+  // In a further project it is shared as well, once however often that is
+  // said; where it is filed it is shared already.
+  share(b.id);
+  share(b.id);
+  share(a.id);
+  t.assert.deepStrictEqual(now(), [a.id, [b.id]]);
+  share(c.id);
+  t.assert.deepStrictEqual(now(), [a.id, [b.id, c.id]]);
+  t.assert.deepStrictEqual(paperProjects(store.read().papers[0]), [
+    a.id,
+    b.id,
+    c.id,
+  ]);
+  t.assert.deepStrictEqual(sharedIn(), ["Probe study", "Sweeps", "Writing"]);
+
+  // Taken out of a further project, it stays where it is filed; taken out
+  // of one it is not in, or of none there is, nothing changes.
+  share(b.id, false);
+  t.assert.deepStrictEqual(now(), [a.id, [c.id]]);
+  share(b.id, false);
+  share(crypto.randomUUID(), false);
+  t.assert.deepStrictEqual(now(), [a.id, [c.id]]);
+  t.assert.deepStrictEqual(sharedIn(), ["Probe study", "Writing"]);
+  // Taken out of the project it is filed under, it is filed under the next
+  // it is shared in; out of the last one, under none. It is the person's
+  // own, and stays in the library with its file.
+  share(b.id);
+  t.assert.deepStrictEqual(now(), [a.id, [c.id, b.id]]);
+  share(a.id, false);
+  t.assert.deepStrictEqual(now(), [c.id, [b.id]]);
+  share(c.id, false);
+  t.assert.deepStrictEqual(now(), [b.id, []]);
+  share(b.id, false);
+  t.assert.deepStrictEqual([now(), sharedIn()], [[null, []], []]);
+  t.assert.strictEqual(store.read().papers[0].origin, "own");
+  await fs.access(store.paperPath(report.id));
+
+  // It is an artifact that is shared, in a project there is.
+  t.assert.throws(() => share(crypto.randomUUID()), /Project not found\./v);
+  t.assert.throws(
+    () => share(a.id, true, crypto.randomUUID()),
+    /Paper not found\./v,
+  );
+  const ofAnswer = (await store.importFiles([paper], null, true)).papers.at(-1);
+  t.assert.throws(() => share(a.id, true, ofAnswer.id), {
+    message: "An answer's file is the answer's, and no artifact.",
+  });
+  t.assert.throws(
+    () => store.act({type: "paper-share", id: report.id, projectId: a.id}),
+    Error,
+  );
+  t.assert.deepStrictEqual(now(), [null, []]);
+
+  // Out of a project, it is off what that project's meetings are to read,
+  // unless its file is in Zulip for the others: then its name and that
+  // place stay. What another project's meeting is to read is left alone.
+  const planIn = (project) =>
+    store
+      .act({type: "plan-meeting", projectId: project.id, questionId: null})
+      .plans.at(-1).id;
+  const [first, second, other] = [planIn(a), planIn(a), planIn(b)];
+  for (const id of [first, second, other]) {
+    store.act({type: "plan-reading", id, paperId: report.id});
+  }
+
+  t.assert.deepStrictEqual(now(), [a.id, [b.id]]);
+  const reading = (id) =>
+    store.read().plans.find((one) => one.id === id).reading;
+  const where = "https://chat.invalid/user_uploads/2/ab/A_research-paper.md";
+  store.act({
+    type: "plan-reading-url",
+    id: second,
+    readingId: reading(second)[0].id,
+    url: where,
+  });
+  share(a.id, false);
+  t.assert.deepStrictEqual(now(), [b.id, []]);
+  t.assert.deepStrictEqual(
+    [first, second, other].map((id) =>
+      reading(id).map((one) => [one.title, one.paperId, one.url]),
+    ),
+    [
+      [],
+      [["A research paper", null, where]],
+      [["A research paper", report.id, ""]],
+    ],
+  );
+
+  // An artifact that came from a project is not the person's own: still
+  // in another project, it stays, filed under that one; in none any more,
+  // it leaves the library, and its file the computer.
+  const theirs = await arrived(store, a.id, "Noor's notes", [b.id]);
+  t.assert.deepStrictEqual(now(theirs.id), [a.id, [b.id]]);
+  share(a.id, false, theirs.id);
+  t.assert.deepStrictEqual(now(theirs.id), [b.id, []]);
+  await fs.access(theirs.file);
+  share(b.id, false, theirs.id);
+  t.assert.strictEqual(now(theirs.id), undefined);
+  await t.assert.rejects(fs.access(theirs.file), /ENOENT/v);
+  // The person's own are all still there.
+  t.assert.deepStrictEqual(
+    store.read().papers.map((one) => one.id),
+    [report.id, ofAnswer.id],
+  );
+});
+
+test("what a meeting's people are to read is an artifact of the meeting's project from then on", async (t) => {
+  const {store, paper} = await fixture(t);
+  const [a, b] = projectsNamed(store, "Probe study", "Sweeps");
+  const plan = store
+    .act({type: "plan-meeting", projectId: a.id, questionId: null})
+    .plans.at(-1);
+  await store.importFiles([paper], null);
+  await store.importFiles([paper], b.id);
+  await store.importFiles([paper], a.id);
+  const [loose, elsewhere, there] = store.read().papers;
+  const read = (paperId) =>
+    store.act({type: "plan-reading", id: plan.id, paperId});
+  const now = () =>
+    store.read().papers.map((one) => [one.projectId, one.shares]);
+
+  // One that is in no project is filed under the meeting's; one that is
+  // filed under another project is shared in the meeting's as well; one
+  // that is the meeting's project's already stays as it is.
+  read(loose.id);
+  read(elsewhere.id);
+  read(there.id);
+  const filed = [
+    [a.id, []],
+    [b.id, [a.id]],
+    [a.id, []],
+  ];
+  t.assert.deepStrictEqual(now(), filed);
+  // Put on it again, nothing is said twice.
+  read(loose.id);
+  read(elsewhere.id);
+  t.assert.deepStrictEqual(now(), filed);
+  t.assert.strictEqual(store.read().plans[0].reading.length, 3);
+
+  // So the project's people are told of each, and which artifact each
+  // thing to read is; the other project has the one that is filed there.
+  const docs = sharedDocs(store.read(), a.id);
+  t.assert.deepStrictEqual(
+    [...docs.keys()].filter((key) => key.startsWith("paper/")).toSorted(),
+    [loose, elsewhere, there].map((one) => `paper/${one.id}`).toSorted(),
+  );
+  t.assert.deepStrictEqual(
+    docs.get(`plan/${plan.id}`).reading.map((one) => one.paper),
+    [loose.id, elsewhere.id, there.id],
+  );
+  t.assert.deepStrictEqual(
+    [...sharedDocs(store.read(), b.id).keys()].filter((key) =>
+      key.startsWith("paper/"),
+    ),
+    [`paper/${elsewhere.id}`],
+  );
+
+  // Taken off the meeting, it is still the project's artifact.
+  store.act({
+    type: "plan-drop-reading",
+    id: plan.id,
+    readingId: store.read().plans[0].reading[0].id,
+  });
+  t.assert.deepStrictEqual(now(), filed);
+  // An answer's file is put on no meeting, and in no project by it.
+  const ofAnswer = (await store.importFiles([paper], null, true)).papers.at(-1);
+  t.assert.throws(
+    () => read(ofAnswer.id),
+    /An answer's file is no artifact\./v,
+  );
+  t.assert.deepStrictEqual(store.read().papers.at(-1).projectId, null);
+});
+
+test("deleting a project takes its artifacts out of it: the person's own stay, filed under another project or none, and those that came from it go", async (t) => {
+  const {store, paper} = await fixture(t);
+  const [a, b] = projectsNamed(store, "Probe study", "Sweeps");
+  await store.importFiles([paper], a.id);
+  await store.importFiles([paper], a.id);
+  await store.importFiles([paper], b.id);
+  await store.importFiles([paper], null);
+  const [mine, both, other, loose] = store.read().papers;
+  store.act({type: "paper-share", id: both.id, projectId: b.id, on: true});
+  store.act({type: "paper-share", id: other.id, projectId: a.id, on: true});
+  const theirs = await arrived(store, a.id, "Noor's notes");
+  const theirsToo = await arrived(store, a.id, "Noor's sweep", [b.id]);
+  const theirsElsewhere = await arrived(store, b.id, "Sam's notes", [a.id]);
+  // A meeting of the other project is to read one that came from this one.
+  const plan = store
+    .act({type: "plan-meeting", projectId: b.id, questionId: null})
+    .plans.at(-1);
+  store.act({type: "plan-reading", id: plan.id, paperId: theirsToo.id});
+  store.act({type: "ask", text: "Every width?", detail: "", projectId: a.id});
+
+  const after = store.act({type: "delete-project", id: a.id});
+  t.assert.deepStrictEqual(
+    after.projects.map((one) => one.title),
+    ["Sweeps"],
+  );
+  t.assert.deepStrictEqual(
+    after.papers.map((one) => [one.id, one.projectId, one.shares, one.origin]),
+    [
+      [mine.id, null, [], "own"],
+      [both.id, b.id, [], "own"],
+      [other.id, b.id, [], "own"],
+      [loose.id, null, [], "own"],
+      [theirsToo.id, b.id, [], "shared"],
+      [theirsElsewhere.id, b.id, [], "shared"],
+    ],
+  );
+  // The file of the one that went is deleted; every other file is there.
+  await t.assert.rejects(fs.access(theirs.file), /ENOENT/v);
+  for (const one of after.papers) {
+    // eslint-disable-next-line no-await-in-loop
+    await fs.access(store.paperPath(one.id));
+  }
+
+  // What the other project's meeting is to read is still that artifact,
+  // and the topic of the project that went is in no project.
+  t.assert.deepStrictEqual(
+    after.plans[0].reading.map((one) => one.paperId),
+    [theirsToo.id],
+  );
+  t.assert.deepStrictEqual(
+    after.questions.map((one) => [one.text, one.projectId]),
+    [["Every width?", null]],
+  );
+  // Nothing of the project is said of an artifact any more.
+  t.assert.ok(after.papers.every((one) => !paperProjects(one).includes(a.id)));
+});
+
+test("an artifact says the SHA-256 of its file from when it is added, that the file is on this computer and that it is the person's own; one from before says no hash yet", async (t) => {
+  const {store, paper, directory, library: where} = await fixture(t);
+  const hash = (bytes) =>
+    crypto.createHash("sha256").update(bytes).digest("hex");
+  // A file that is imported: the hash of its bytes, whatever they are.
+  const figure = path.join(directory, "Figure_1.png");
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x00, 0xff]);
+  await fs.writeFile(figure, bytes);
+  const copy = path.join(directory, "The_same-again.md");
+  await fs.copyFile(paper, copy);
+  const {papers} = await store.importFiles([paper, figure, copy], null);
+  // The SHA-256 of "# A paper\nLocal research notes.", as any tool says it.
+  const known =
+    "ebec11c6516db0d4bfada2c5e2e9f7086a7462bb96814854b28ac7fc71602892";
+  t.assert.strictEqual(hash(await fs.readFile(paper)), known);
+  t.assert.deepStrictEqual(
+    papers.map((one) => [one.title, one.sha256, one.size]),
+    [
+      ["A research paper", known, 31],
+      ["Figure 1", hash(bytes), 8],
+      ["The same again", known, 31],
+    ],
+  );
+  for (const one of papers) {
+    t.assert.match(one.sha256, /^[\da-f]{64}$/v);
+    t.assert.deepStrictEqual(
+      [one.here, one.origin, one.shares],
+      [true, "own", []],
+    );
+    // It is the hash of the library's own copy.
+    t.assert.strictEqual(
+      // eslint-disable-next-line no-await-in-loop
+      hash(await fs.readFile(store.paperPath(one.id))),
+      one.sha256,
+    );
+  }
+
+  // The file of an answer has one too, and a document written here the
+  // hash of its text as it is written to the file.
+  const ofAnswer = (await store.importFiles([paper], null, true)).papers.at(-1);
+  t.assert.strictEqual(ofAnswer.sha256, papers[0].sha256);
+  const text = "# Sync\n\nNoor: the café sweep, 3 × 4.\n";
+  const written = store.addDocument("Sync, 2027-01-05", text, "meeting");
+  const typed = store.read().papers.find((one) => one.id === written);
+  t.assert.deepStrictEqual(
+    [typed.sha256, typed.size, typed.here, typed.origin, typed.shares],
+    [hash(Buffer.from(text, "utf8")), Buffer.byteLength(text), true, "own", []],
+  );
+  t.assert.strictEqual(
+    hash(await fs.readFile(store.paperPath(written))),
+    typed.sha256,
+  );
+
+  // What is noted of an artifact later: its hash, its size, that its file
+  // is here. Nothing else of it changes, and nothing of one there is not.
+  const [first] = papers;
+  const other = hash("other bytes");
+  const noted = store.notePaper(first.id, {sha256: other, size: 11});
+  t.assert.deepStrictEqual(noted.papers[0], {
+    ...first,
+    sha256: other,
+    size: 11,
+  });
+  t.assert.strictEqual(
+    store.notePaper(first.id, {here: false}).papers[0].here,
+    false,
+  );
+  t.assert.deepStrictEqual(
+    store.notePaper(crypto.randomUUID(), {here: false}),
+    store.read(),
+  );
+  // A hash is sixty-four hexadecimal digits, or not known yet.
+  t.assert.throws(() => store.notePaper(first.id, {sha256: "abc"}), Error);
+  t.assert.throws(
+    () => store.notePaper(first.id, {sha256: other.toUpperCase()}),
+    Error,
+  );
+  t.assert.strictEqual(
+    store.notePaper(first.id, {sha256: ""}).papers[0].sha256,
+    "",
+  );
+
+  // A library written before artifacts were shared says none of it: each
+  // artifact is read as the person's own, its file here, in no further
+  // project, its hash not known yet.
+  const file = path.join(where, "library.json");
+  const older = JSON.parse(await fs.readFile(file, "utf8"));
+  for (const one of older.papers) {
+    for (const key of ["shares", "sha256", "here", "origin"]) {
+      t.assert.ok(key in one, key);
+      delete one[key];
+    }
+  }
+
+  await fs.writeFile(file, JSON.stringify(older));
+  t.assert.deepStrictEqual(
+    new SriStore(where)
+      .read()
+      .papers.map((one) => [one.shares, one.sha256, one.here, one.origin]),
+    older.papers.map(() => [[], "", true, "own"]),
+  );
+});
+
+test("half of a character is taken out of what is written: a meeting named after a topic is cut at 240 characters, not through an emoji", async (t) => {
+  const {store, library: where} = await fixture(t);
+  const [project] = projectsNamed(store, "Probe study");
+  // The emoji is characters 229 and 230 of the topic: named "Meeting on"
+  // it, the meeting's name ends after the first of the two.
+  const text = `${"a".repeat(228)}😀 and what follows`;
+  t.assert.deepStrictEqual(
+    [text.charCodeAt(228), text.charCodeAt(229), text.codePointAt(228)],
+    [0xd8_3d, 0xde_00, 0x1_f6_00],
+  );
+  t.assert.strictEqual(
+    `Meeting on ${text}`.slice(0, 240).isWellFormed(),
+    false,
+  );
+  const topic = store
+    .act({type: "ask", text, detail: "", projectId: project.id})
+    .questions.at(-1);
+  // The topic itself is whole.
+  t.assert.strictEqual(topic.text, text);
+  const made = store.act({
+    type: "plan-meeting",
+    projectId: project.id,
+    questionId: topic.id,
+  });
+  const name = `Meeting on ${"a".repeat(228)}`;
+  t.assert.strictEqual(name.length, 239);
+  // As it is handed back, as it is read, and as a restart reads it.
+  t.assert.strictEqual(made.plans[0].title, name);
+  t.assert.strictEqual(store.read().plans[0].title, name);
+  t.assert.strictEqual(new SriStore(where).read().plans[0].title, name);
+  const file = path.join(where, "library.json");
+  const written = await fs.readFile(file, "utf8");
+  t.assert.doesNotMatch(written, /\\ud[89a-f][\da-f]{2}/iv);
+  t.assert.ok(written.isWellFormed());
+  // The whole emoji of the topic is still in it.
+  t.assert.ok(written.includes(text));
+
+  // So is it in any other text: a project's notes, a to-do, an answer; a
+  // whole character beside the half stays.
+  const half = "\uD83D";
+  store.act({
+    type: "save-project",
+    id: project.id,
+    title: `Probe${half} study`,
+    description: "",
+    notes: `Half ${half}here, whole 😀 there, and the other half \uDE00.`,
+    tasks: [],
+  });
+  store.act({
+    type: "add-task",
+    projectId: project.id,
+    text: `Rerun ${half}the sweep`,
+  });
+  const after = store.act({
+    type: "answer",
+    questionId: topic.id,
+    text: `It ${half}holds.`,
+    paperId: null,
+    title: "",
+    from: "self",
+    verdict: null,
+    summary: "",
+  });
+  t.assert.deepStrictEqual(
+    [
+      after.projects[0].title,
+      after.projects[0].notes,
+      after.projects[0].tasks[0].text,
+      after.answers[0].text,
+    ],
+    [
+      "Probe study",
+      "Half here, whole 😀 there, and the other half .",
+      "Rerun the sweep",
+      "It holds.",
+    ],
+  );
+  t.assert.ok(JSON.stringify(store.read()).isWellFormed());
+  t.assert.doesNotMatch(
+    await fs.readFile(file, "utf8"),
+    /\\ud[89a-f][\da-f]{2}/iv,
+  );
+  // What the project's people are sent of it can be sent.
+  t.assert.ok(
+    JSON.stringify([...sharedDocs(store.read(), project.id)]).isWellFormed(),
+  );
+});
+
+test("the file of an artifact that leaves the library is deleted from the computer, whichever way it leaves; no other file is", async (t) => {
+  const {store, paper, directory, library: where} = await fixture(t);
+  const [a] = projectsNamed(store, "Probe study");
+  const mine = (await store.importFiles([paper], a.id)).papers.at(-1);
+  const copies = async () =>
+    (await fs.readdir(path.join(where, "papers"))).toSorted();
+
+  // Brought together with what the service has (`change`): an artifact
+  // that came from a project which shares it no longer is not in the
+  // library that is written, and its file goes once that is written.
+  const first = await arrived(store, a.id, "Noor's notes");
+  const second = await arrived(store, a.id, "Noor's sweep");
+  t.assert.strictEqual((await copies()).length, 3);
+  // A change that takes no artifact away deletes nothing.
+  store.change((draft) => {
+    draft.projects[0].notes = "Changed.";
+  });
+  t.assert.strictEqual((await copies()).length, 3);
+  store.change((draft) => {
+    draft.papers = draft.papers.filter((one) => one.id !== first.id);
+  });
+  await t.assert.rejects(fs.access(first.file), /ENOENT/v);
+  t.assert.deepStrictEqual(
+    await copies(),
+    [mine.fileName, `${second.id}.md`].toSorted(),
+  );
+  // A change that cannot be written deletes nothing either.
+  t.assert.throws(
+    () =>
+      store.change((draft) => {
+        draft.papers = draft.papers.filter((one) => one.id !== second.id);
+        draft.projects[0].title = "";
+      }),
+    Error,
+  );
+  await fs.access(second.file);
+
+  // Done by the person (`act`): taken out of its last project, the one
+  // that came from it goes with its file; the person's own stays.
+  store.act({type: "paper-share", id: second.id, projectId: a.id, on: false});
+  store.act({type: "paper-share", id: mine.id, projectId: a.id, on: false});
+  await t.assert.rejects(fs.access(second.file), /ENOENT/v);
+  t.assert.deepStrictEqual(await copies(), [mine.fileName]);
+  t.assert.deepStrictEqual(
+    store.read().papers.map((one) => [one.id, one.projectId]),
+    [[mine.id, null]],
+  );
+
+  // An artifact whose file is not on this computer yet leaves without one,
+  // and one whose file would not be the library's takes no file with it.
+  const outside = path.join(directory, "outside.md");
+  await fs.writeFile(outside, "Not the library's.");
+  const remote = await arrived(store, a.id, "Sam's notes");
+  await fs.rm(remote.file);
+  const file = path.join(where, "library.json");
+  const library = JSON.parse(await fs.readFile(file, "utf8"));
+  library.papers.push({
+    ...library.papers.at(-1),
+    id: crypto.randomUUID(),
+    fileName: "../../outside.md",
+  });
+  await fs.writeFile(file, JSON.stringify(library));
+  store.change((draft) => {
+    draft.papers = draft.papers.filter((one) => one.id === mine.id);
+  });
+  t.assert.deepStrictEqual(
+    store.read().papers.map((one) => one.id),
+    [mine.id],
+  );
+  t.assert.strictEqual(
+    await fs.readFile(outside, "utf8"),
+    "Not the library's.",
+  );
+  t.assert.deepStrictEqual(await copies(), [mine.fileName]);
+});
+
+// The Project box of an artifact's page files it with `save-paper`. For an
+// artifact that came from a project, "None" there takes it out of its last
+// project just as its × does: left in the library all the same, it is an
+// artifact in no project whose file, if it was not fetched yet, nobody can
+// fetch any more.
+test("an artifact that came from a project and is filed under none leaves the library, as one taken out of its project does", async (t) => {
+  const {store} = await fixture(t);
+  const [a, b] = projectsNamed(store, "Probe study", "Sweeps");
+  const theirs = await arrived(store, a.id, "Noor's notes");
+  const both = await arrived(store, a.id, "Noor's sweep", [b.id]);
+  // Not fetched yet: listed, its file on the service.
+  await fs.rm(theirs.file);
+  store.notePaper(theirs.id, {here: false});
+  const file = (id, projectId) =>
+    store.act({
+      type: "save-paper",
+      id,
+      title: store.read().papers.find((one) => one.id === id).title,
+      tags: [],
+      projectId,
+    });
+  // Still shared in another project, it stays, in that one alone.
+  file(both.id, null);
+  t.assert.deepStrictEqual(
+    paperProjects(store.read().papers.find((one) => one.id === both.id)),
+    [b.id],
+  );
+  // In no project any more, it is gone.
+  file(theirs.id, null);
+  t.assert.deepStrictEqual(
+    store.read().papers.map((one) => [one.title, one.origin, one.here]),
+    [["Noor's sweep", "shared", true]],
+  );
+  // So is the other, once it is in none, and its file with it.
+  await fs.access(both.file);
+  file(both.id, null);
+  t.assert.deepStrictEqual(store.read().papers, []);
+  await t.assert.rejects(fs.access(both.file), /ENOENT/v);
+});
+
+test("an artifact filed under another project by its page is in that project once, and out of the one it was filed under", async (t) => {
+  const {store, paper} = await fixture(t);
+  const [a, b, c] = projectsNamed(store, "Probe study", "Sweeps", "Writing");
+  const mine = (await store.importFiles([paper], a.id)).papers.at(-1);
+  store.act({type: "paper-share", id: mine.id, projectId: b.id, on: true});
+  // A meeting of each of its two projects is to read it.
+  const planIn = (project) =>
+    store
+      .act({type: "plan-meeting", projectId: project.id, questionId: null})
+      .plans.at(-1).id;
+  const [first, second] = [planIn(a), planIn(b)];
+  for (const id of [first, second]) {
+    store.act({type: "plan-reading", id, paperId: mine.id});
+  }
+
+  const now = () => {
+    const [one] = store.read().papers;
+    return [one.projectId, one.shares];
+  };
+
+  const read = () =>
+    store.read().plans.map((one) => one.reading.map((each) => each.paperId));
+  const file = (projectId, title = "A research paper") =>
+    store.act({type: "save-paper", id: mine.id, title, tags: [], projectId});
+  t.assert.deepStrictEqual(
+    [now(), read()],
+    [
+      [a.id, [b.id]],
+      [[mine.id], [mine.id]],
+    ],
+  );
+  // Saved where it is filed, under another name: it is where it was.
+  file(a.id, "Renamed");
+  t.assert.deepStrictEqual(
+    [now(), read()],
+    [
+      [a.id, [b.id]],
+      [[mine.id], [mine.id]],
+    ],
+  );
+
+  // Filed under the project it is shared in as well: it is in that one
+  // once (its page would else say "also shared in" the project it is filed
+  // under), and out of the first, whose meeting reads it no more.
+  file(b.id);
+  t.assert.deepStrictEqual(
+    [now(), read()],
+    [
+      [b.id, []],
+      [[], [mine.id]],
+    ],
+  );
+  // Filed under a third while it is shared in the first: out of the
+  // second, in the third and the first.
+  store.act({type: "paper-share", id: mine.id, projectId: a.id, on: true});
+  file(c.id);
+  t.assert.deepStrictEqual(
+    [now(), read()],
+    [
+      [c.id, [a.id]],
+      [[], []],
+    ],
+  );
+  t.assert.deepStrictEqual(paperProjects(store.read().papers[0]), [c.id, a.id]);
+  // Filed under none while it is shared somewhere, it is filed there; under
+  // none again, it is in no project, and the person's own still.
+  file(null);
+  t.assert.deepStrictEqual(now(), [a.id, []]);
+  file(null);
+  t.assert.deepStrictEqual(now(), [null, []]);
+  t.assert.deepStrictEqual(
+    store.read().papers.map((one) => [one.id, one.title, one.origin]),
+    [[mine.id, "A research paper", "own"]],
+  );
+  await fs.access(store.paperPath(mine.id));
+  // It is filed under a project there is.
+  t.assert.throws(() => file(crypto.randomUUID()), /Project not found\./v);
+  t.assert.deepStrictEqual(now(), [null, []]);
 });

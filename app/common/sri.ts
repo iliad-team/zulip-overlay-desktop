@@ -84,7 +84,39 @@ export const sriPaperSchema = z.object({
   ofAnswer: z.boolean().default(false),
   // Who added it, by name; "" for one from before that was kept.
   by: z.string().max(120).default(""),
+  // An artifact in a project is shared with the people in it: its file is
+  // kept on the service for them (app/main/sri-files.ts). `projectId` is
+  // the project it is filed under; `shares` are further projects it is
+  // shared in as well.
+  shares: z.array(z.uuid()).max(50).default([]),
+  // The SHA-256 of its file, once worked out: what tells the service, and
+  // this app, that the same bytes are there already. "" until then.
+  sha256: z
+    .union([z.literal(""), z.string().regex(/^[\da-f]{64}$/v)])
+    .default(""),
+  // Whether its file is on this computer. One that someone else shared
+  // is listed from when its project says so, and fetched when it is
+  // first opened.
+  here: z.boolean().default(true),
+  // Whose it is: added on this computer, or come from a project on the
+  // service. The second goes again when no project shares it any more;
+  // the first stays, in no project.
+  origin: z.enum(["own", "shared"]).default("own"),
 });
+
+// The projects an artifact is shared in: the one it is filed under and
+// any others.
+export function paperProjects(paper: {
+  projectId: string | null;
+  shares: string[];
+}): string[] {
+  return [
+    ...new Set([
+      ...(paper.projectId === null ? [] : [paper.projectId]),
+      ...paper.shares,
+    ]),
+  ];
+}
 
 // The domain of the organization's Google accounts: a Zulip account whose
 // address is in it is taken to have that Google account, until said
@@ -116,6 +148,10 @@ export const sriPersonSchema = z.object({
 // whom there is one, or an observer; "" for a manager or a plain member.
 export const sriMemberRoles = {owner: "Manager", member: "Member"} as const;
 // What someone is in a project, as the page says and offers it.
+// Said where someone tries to make a project's manager something else.
+export const sriOneManager =
+  "A project always has one manager. To change who that is, appoint another person as its manager: whoever was before is then a member.";
+
 export const sriMemberSeats = {
   manager: "Manager",
   lead: "Scientific lead",
@@ -904,6 +940,10 @@ export const sriActionSchema = z.discriminatedUnion("type", [
     type: z.literal("delete-plan"),
     id: z.uuid(),
     scope: z.enum(["one", "following", "all"]).default("one"),
+    // "keep": a meeting that is in Google Calendar is deleted all the
+    // same, and its event stays there untouched. Otherwise such a meeting
+    // is refused until its event is cancelled.
+    events: z.enum(["cancelled", "keep"]).default("cancelled"),
   }),
   // An artifact is put on a meeting as something to read before it, or
   // taken off; `plan-reading-url` notes where its file is in Zulip.
@@ -1120,6 +1160,15 @@ export const sriActionSchema = z.discriminatedUnion("type", [
   // Says only which kind an artifact is, from the list itself.
   z.object({type: z.literal("mark-paper"), id: z.uuid(), kind: paperKind}),
   z.object({type: z.literal("delete-paper"), id: z.uuid()}),
+  // An artifact is shared in a project as well as where it is filed, or
+  // taken out of one again: out of the one it is filed under, it is filed
+  // under another it is shared in, or under none.
+  z.object({
+    type: z.literal("paper-share"),
+    id: z.uuid(),
+    projectId: z.uuid(),
+    on: z.boolean(),
+  }),
   z.object({
     type: z.literal("ask"),
     text: questionText,

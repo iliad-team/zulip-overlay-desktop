@@ -78,19 +78,6 @@ body {
   color: var(--bar-strong);
 }
 
-/* A test build says that it is one, on both sides of the window. */
-.app-test {
-  flex: none;
-  margin-left: 12px;
-  padding: 1px 10px;
-  border-radius: 99px;
-  background: hsl(40deg 100% 50%);
-  color: hsl(0deg 0% 8%);
-  font-size: 12px;
-  font-weight: 650;
-  white-space: nowrap;
-}
-
 .app-status {
   flex: 1;
   display: flex;
@@ -3615,7 +3602,7 @@ summary.sri-brief-heading:hover {
 
 .sri-sprint-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px 110px;
+  grid-template-columns: minmax(0, 1fr) 150px 110px 18px;
   align-items: center;
   gap: 8px;
 }
@@ -3652,4 +3639,24 @@ summary.sri-brief-heading:hover {
 .sri-plan-objectives {
   max-width: 760px;
   margin-bottom: 18px;
+}
+
+.sri-sprint-add {
+  justify-self: start;
+  margin-top: 2px;
+}
+
+.sri-sprint-drop[hidden] {
+  display: none;
+}
+
+/* Deleting a meeting that is in Google Calendar: the two choices stand one
+   under the other, each a sentence, the box at its first line. */
+.sri-delete-calendar .sri-check {
+  align-items: flex-start;
+  line-height: 1.4;
+}
+
+.sri-delete-calendar .sri-check input {
+  margin-top: 3px;
 }

@@ -52,6 +52,7 @@ import {
   memberSeat,
   sriFollowKinds,
   sriMemberSeats,
+  paperProjects,
   sriPaperKinds,
   sriPlanRoles,
   sriVerdicts,
@@ -71,6 +72,8 @@ export type Filter = "open" | "sent" | "answered" | "all";
 
 export type View = {
   library: SriLibrary;
+  // The largest file the service keeps; undefined where it keeps none.
+  fileLimit: number | undefined;
   projectId: string | undefined; // The project whose page is open
   filter: Filter; // Which questions the list shows
   // The projects whose questions the list shows, "none" standing for the
@@ -101,6 +104,8 @@ export type View = {
   // The name of the channel folder Zulip has each channel in, by the
   // channel's number; a channel in none is not in it.
   channelFolders: ReadonlyMap<number, string>;
+  // The channels only those invited can read; undefined until Zulip said.
+  closedChannels: ReadonlySet<number> | undefined;
   // Other libraries on this computer that hold something, while this
   // account's own holds nothing.
   otherLibraries: SriOtherLibrary[];
@@ -1478,11 +1483,13 @@ function papersPanel(view: View): Html {
       paper,
       paper.kind === null ? "" : sriPaperKinds[paper.kind],
       paper.kind === null,
-      paper.by === ""
-        ? none
-        : html`<span class="sri-tag sri-tag-by" title="Who added it"
-            >by ${paper.by}</span
-          >`,
+      html`${
+        paper.by === ""
+          ? none
+          : html`<span class="sri-tag sri-tag-by" title="Who added it"
+              >by ${paper.by}</span
+            >`
+      }${paperShareTags(view, paper)}`,
     );
   // By project, and in a project by the meeting it is to be read before.
   const group = (projectId: string | null, at: number): Html => {
@@ -1566,9 +1573,10 @@ function papersPanel(view: View): Html {
       <div class="sri-head-text">
         <h1 class="sri-title">Artifacts</h1>
         <p class="sri-lede">
-          Drop files anywhere on this page to add them. ${workspaceName} keeps
-          its own copy, on this computer: the others in a project do not have
-          the file unless it is put on a meeting and the meeting is posted.
+          Drop files anywhere on this page to add them. An artifact in a project
+          is shared with the people of that project: its file is kept on Iliad's
+          server, and each of them can open it. One in no project is on this
+          computer alone.
         </p>
       </div>
       <div class="sri-head-actions">
@@ -1634,6 +1642,55 @@ function papersPanel(view: View): Html {
   `;
 }
 
+// Whether the people of a meeting's project are reminded of its memo:
+// only those of a private Zulip channel are. Taken to be so until Zulip
+// has said which channels are private.
+function remindable(view: View, plan: SriPlan): boolean {
+  const channel = zulipChannel(
+    view.library.projects.find((one) => one.id === plan.projectId)?.channel ??
+      "",
+  );
+  return (
+    channel !== undefined &&
+    (view.closedChannels === undefined || view.closedChannels.has(channel.id))
+  );
+}
+
+// What a row says of how an artifact is shared: the other projects it is
+// in, that its file is still on the server, or too large to be kept there.
+function paperShareTags(view: View, paper: SriPaper): Html {
+  const others = paper.shares.flatMap((id) => {
+    const name = projectName(view, id);
+    return name === undefined ? [] : [name];
+  });
+  return html`${
+    others.length === 0
+      ? none
+      : html`<span class="sri-tag" title="Shared in these projects as well"
+          >also in ${others.join(", ")}</span
+        >`
+  }${
+    paper.here
+      ? none
+      : html`<span
+          class="sri-tag sri-tag-remote"
+          title="Its file is on Iliad's server, and is fetched when you open it"
+          >on the server</span
+        >`
+  }${
+    paper.here &&
+    paperProjects(paper).length > 0 &&
+    view.fileLimit !== undefined &&
+    paper.size > view.fileLimit
+      ? html`<span
+          class="sri-tag sri-tag-large"
+          title="The server keeps files up to ${fileSize(view.fileLimit)}: this one stays on this computer"
+          >too large to share</span
+        >`
+      : none
+  }`;
+}
+
 function projectsPanel(view: View): Html {
   const {projects, questions} = view.library;
   const papers = artifactsOf(view.library);
@@ -1654,7 +1711,8 @@ function projectsPanel(view: View): Html {
   const row = (project: SriProject): Html => {
     const meta = [
       plural(
-        papers.filter((item) => item.projectId === project.id).length,
+        papers.filter((item) => paperProjects(item).includes(project.id))
+          .length,
         "artifact",
       ),
       `${plural(project.tasks.filter((task) => !task.done).length, "to-do")} open`,
@@ -1674,7 +1732,7 @@ function projectsPanel(view: View): Html {
             project.shared
               ? none
               : html` <span class="sri-share-mark sri-share-not"
-                  >Only on this computer</span
+                  >Not saved yet</span
                 >`
           }</span
         >
@@ -1825,8 +1883,8 @@ function membersSection(view: View, project: SriProject): Html {
       }
       ${
         project.shared
-          ? `Everyone here has this project in their own ${workspaceName} and sees what the others change. Only a manager puts people in or takes them out; anyone can take themselves out. A project has one scientific lead; an observer follows it without working in it.`
-          : "This list is on this computer only until the project is saved on Iliad's server; then everyone in it has the project."
+          ? `Everyone here has this project in their own ${workspaceName} and sees what the others change. A project has one manager, who puts people in and takes them out; to change who that is, appoint another person as manager, and whoever was before is a member. Anyone else can take themselves out. A project has one scientific lead; an observer reads it and changes nothing.`
+          : "The project is not on Iliad's server yet; once it is, everyone in it has it."
       }
       ${
         project.channel === ""
@@ -1851,8 +1909,8 @@ function shareLine(view: View, project: SriProject): Html {
 
   if (project.left) {
     return html`<p class="sri-lede sri-share-line">
-      Only on this computer: you were taken out of it on Iliad's server, or it
-      is gone there.
+      Not on Iliad's server: you were taken out of it there, or it was deleted
+      there, under an earlier version of the app.
       ${
         view.shareable === false
           ? none
@@ -1870,7 +1928,7 @@ function shareLine(view: View, project: SriProject): Html {
   return html`<p class="sri-lede sri-share-line">
     ${
       view.shareable === false
-        ? "Only on this computer: the overlay service does not keep projects yet. It is saved there by itself once it does."
+        ? "Not on Iliad's server yet: the service the app talks to does not keep projects. It is saved there by itself once it does."
         : html`Not on Iliad's server yet. ${view.shareState}
             <button class="sri-link" data-act="sync-shared">Try now</button>`
     }
@@ -1881,8 +1939,8 @@ function projectPanel(view: View): Html {
   const project = view.library.projects.find(
     (item) => item.id === view.projectId,
   )!;
-  const papers = artifactsOf(view.library).filter(
-    (item) => item.projectId === project.id,
+  const papers = artifactsOf(view.library).filter((item) =>
+    paperProjects(item).includes(project.id),
   );
   const questions = view.library.questions.filter(
     (item) => item.projectId === project.id,
@@ -1929,6 +1987,17 @@ function projectPanel(view: View): Html {
             : none
         }
         ${shareLine(view, project)}
+        ${
+          project.members.some(
+            (member) =>
+              member.personId === view.library.me && member.as === "observer",
+          )
+            ? html`<p class="sri-lede sri-observer-line">
+                You are an observer of this project: you read it, and change
+                nothing in it.
+              </p>`
+            : none
+        }
       </div>
       <div class="sri-head-actions">
         <button
@@ -2149,7 +2218,7 @@ function askForm(placeholder: string, draft: string): Html {
     <input
       class="sri-input sri-ask-input"
       name="text"
-      maxlength="500"
+      maxlength="240"
       placeholder="${placeholder}"
       aria-label="New topic"
       data-draft="${draft}"
@@ -2949,7 +3018,9 @@ function memoSection(view: View, plan: SriPlan): Html {
             ? due === undefined
               ? "Give the meeting a day and a time, and its people are reminded a day before it if there is no memo."
               : owner
-                ? `If there is none by then, the app of ${owner.name}, whose meeting this is, sends each other person of the project a direct message in Zulip, as soon as it is open.`
+                ? remindable(view, plan)
+                  ? `If there is none by then, the app of ${owner.name}, whose meeting this is, sends each other person of the project a direct message in Zulip, as soon as it is running.`
+                  : "Nobody is reminded of it: reminders go only to the people of a project whose Zulip channel is private."
                 : "This meeting has nobody whose it is, so nobody is reminded: choose someone under Add members."
             : `The project's people were reminded ${ago(plan.reminded)}.`
       }
@@ -3719,10 +3790,11 @@ function planCalendar(view: View, plan: SriPlan): Html {
                 class="sri-button sri-danger"
                 data-act="plan-event-cancel"
                 data-id="${plan.id}"
-                data-confirm="Really cancel?"
+                data-confirm="Delete it there and email those invited?"
+                title="Deletes the event from your Google Calendar. Google emails everyone invited that it is cancelled. The meeting stays here."
                 ${view.planBusy ? html`disabled` : none}
               >
-                ${event.master === "" ? "Cancel the event" : "Cancel this meeting's event"}
+                ${event.master === "" ? "Delete the calendar event" : "Delete this meeting's calendar event"}
               </button>
             </div>
             ${
@@ -3744,10 +3816,11 @@ function planCalendar(view: View, plan: SriPlan): Html {
                         class="sri-button sri-danger"
                         data-act="plan-event-cancel-series"
                         data-id="${plan.id}"
-                        data-confirm="Really cancel all?"
+                        data-confirm="Delete every occurrence and email those invited?"
+                        title="Deletes the whole repeating event from your Google Calendar, with every time it is held, also those that are no meeting here. Google emails everyone invited that it is cancelled. The meetings stay here."
                         ${view.planBusy ? html`disabled` : none}
                       >
-                        Cancel the whole series' event
+                        Delete the whole repeating calendar event
                       </button>
                     </div>`
             }`
@@ -4119,24 +4192,13 @@ function planPanel(view: View): Html {
         <button class="sri-button" data-act="edit-plan" data-id="${plan.id}">
           ${plan.date === null ? "Set the time, or make it repeat" : "Edit"}
         </button>
-        ${
-          plan.series === null
-            ? html`<button
-                class="sri-button sri-danger"
-                data-act="delete-plan"
-                data-id="${plan.id}"
-                data-confirm="Really delete?"
-              >
-                Delete
-              </button>`
-            : html`<button
-                class="sri-button sri-danger"
-                data-act="delete-plan"
-                data-id="${plan.id}"
-              >
-                Delete…
-              </button>`
-        }
+        <button
+          class="sri-button sri-danger"
+          data-act="delete-plan"
+          data-id="${plan.id}"
+        >
+          Delete…
+        </button>
       </div>
     </div>
     ${peopleBar} ${view.planPeopleOpen ? peoplePanel : none}
@@ -4535,11 +4597,11 @@ function planPanel(view: View): Html {
                 <option value="">Add one of your artifacts…</option>
                 ${join(
                   [
-                    ...papers.filter(
-                      (paper) => paper.projectId === plan.projectId,
+                    ...papers.filter((paper) =>
+                      paperProjects(paper).includes(plan.projectId),
                     ),
                     ...papers.filter(
-                      (paper) => paper.projectId !== plan.projectId,
+                      (paper) => !paperProjects(paper).includes(plan.projectId),
                     ),
                   ].map(
                     (paper) =>
@@ -4757,6 +4819,53 @@ function artifactPanel(view: View): Html {
             ),
           )}
         </select>
+        <span class="sri-fact-name">Also shared in</span>
+        <div class="sri-paper-shares">
+          ${join(
+            paper.shares.map(
+              (id) =>
+                html`<span class="sri-tag"
+                  >${projectName(view, id) ?? "A project"}
+                  <button
+                    class="sri-link sri-danger"
+                    data-act="paper-unshare"
+                    data-id="${id}"
+                    title="Take it out of this project"
+                    aria-label="Take it out of ${projectName(view, id) ?? "this project"}"
+                  >
+                    ×
+                  </button></span
+                >`,
+            ),
+          )}
+          <select
+            class="sri-select"
+            data-change="paper-share"
+            data-id="${paper.id}"
+            aria-label="Share it in another project as well"
+          >
+            <option value="">Share in another project…</option>
+            ${join(
+              view.library.projects
+                .filter((project) => !paperProjects(paper).includes(project.id))
+                .map(
+                  (project) =>
+                    html`<option value="${project.id}">
+                      ${project.title}
+                    </option>`,
+                ),
+            )}
+          </select>
+          <p class="sri-row-meta">
+            ${
+              paperProjects(paper).length === 0
+                ? "In no project, it is on this computer alone."
+                : paper.here
+                  ? "Everyone in a project it is in can open it: its file is kept on Iliad's server for them, once, however many projects share it."
+                  : "Shared with you through its project. Its file is on Iliad's server, and is fetched to this computer when you open it."
+            }
+          </p>
+        </div>
         <label class="sri-fact-name" for="sri-paper-tags">Tags</label>
         <input
           class="sri-input"

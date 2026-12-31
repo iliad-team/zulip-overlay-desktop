@@ -145,9 +145,14 @@ Test"), application id and version (`<version>-test.<run number>`), takes the
 update address out of the packaging settings, and writes
 `build/test-build.json`, which is packed among the app's resources. The app
 knows itself by that file (`overlayTestBuild` in
-`app/common/overlay-config.ts`): it then talks to the test copy, shows a
-yellow label in the bar across the top of the window, and its updater does
-nothing (unless it was made to follow the test builds, below). Its own name gives it its own folder for settings, sign-in and the
+`app/common/overlay-config.ts`): it then talks to the test copy, and its
+updater does nothing (unless it was made to follow the test builds, below).
+It has no label in the bar across the top of the window any more. What a
+person can tell it by is the line under SRI's column of panels (`keptWhere`
+in `sri.ts`), which reads "Projects are kept on the test copy of Iliad's
+server" where a release reads "Projects are kept on Iliad's server"; a copy
+pointed at another service with `ZULIP_OVERLAY_SERVICE` names that
+service's host there. Its own name gives it its own folder for settings, sign-in and the
 SRI library, and its own place among the installed programs, so a released
 copy on the same computer is left alone. The Google sign-in and the meetings
 are kept under `~/.config/sri` and `~/.local/share/sri`, which both copies
@@ -188,21 +193,36 @@ To see a test build's behaviour from source, name a mark file in
 
 The bar across the top of the window switches between **Zulip** and **SRI**.
 SRI is a research workspace kept on this computer, for whoever is signed in
-to Zulip (see "Whose library" below). It sends nothing to the overlay
-service but the projects a person shares. Its code is in
+to Zulip (see "Whose library" below). Every project is also kept on the
+overlay service for the people in it, with the artifacts that are in it and
+their files; nothing else goes there unless the person lets their agents see
+it. Its code is in
 `app/renderer/js/pages/sri.ts` (what the page does), `sri-views.ts` (what it
-looks like), `app/renderer/css/sri.css`, and `app/main/sri-store.ts` (where
-it is kept).
+looks like), `app/renderer/css/sri.css`, `app/main/sri-store.ts` (where
+it is kept), `app/common/sri-share.ts` and `app/main/sri-share.ts` (what of
+a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
+(the files of shared artifacts).
+
+- **The timer.** One timer in `SriWorkspace` (the end of its constructor)
+  ticks every quarter of a minute for as long as the app runs. It no longer
+  stops while the SRI side is hidden (`root.hidden`): who is signed in is
+  asked and shared projects are brought up to date at every tick, and once a
+  minute the channels' colours, folders and people are read
+  (`loadColors`, `syncChannelPeople`), memo reminders are sent
+  (`remindMemos`) and drafts announced (`announceDrafts`), whichever side
+  of the window is shown. Anything hung on it runs while the person is
+  reading Zulip, so it must not draw over what they do there or take the
+  focus.
 
 - **Whose library.** SRI shows the library of whoever is signed in to
   Zulip. When the SRI side is opened, and every quarter of a minute while
-  it is looked at, the window asks the Zulip page who is signed in
+  the app runs, the window asks the Zulip page who is signed in
   (`whoIsSignedIn` in `sri.ts`, `zulipMe`); when that is someone else than
   before, or nobody, it tells the main process (`sri-account`), which
   points the store at that account's folder (`SriAccounts` in
   `app/main/sri-accounts.ts`: `sri/accounts/<Zulip user id>` under the
-  app's data folder, each with its own `library.json`, `share.json` and
-  `papers`). Signed out, there is no library: the store reads as empty
+  app's data folder, each with its own `library.json`, `share.json`,
+  `papers` and, once a project has left it, `removed`). Signed out, there is no library: the store reads as empty
   and refuses every change, and the page says that nobody is signed in.
   With no Zulip page to ask, things stay as they were; who was signed in
   last is kept in `sri/account.json`, so the app opens on their library.
@@ -261,7 +281,13 @@ it is kept).
   where the statement, the threads and each answer are set out in labelled
   blocks. A topic is open until it goes out in a bundle, to Anthropic or
   to our swarm, and sent until an answer is posted. **Bundle open
-  topics** copies the chosen topics as text and marks them sent.
+  topics** copies the chosen topics as text and marks them sent. A new
+  topic is at most 240 characters where it is typed in one line or made
+  in bulk: the box that adds one (`askForm`) takes no more, and the
+  command line's "Ask" and the sprint planner's topics are cut to that.
+  The action `ask` itself still takes 500 (`questionText`), as do the
+  dialog that changes a topic and the one that makes a topic of a Zulip
+  message.
 - **A topic is a conversation in Zulip.** When a topic is added in a
   project whose channel is known and it names no thread, the window opens
   one for it (`topicThread` in `sri.ts`, called from `apply` after an
@@ -530,6 +556,12 @@ it is kept).
   each subscription's `folder_id` and the organization's folders
   (`/json/channel_folders`), and `loadColors` keeps them for the page
   (`channelFolders`, `folderNames`), once a minute and nowhere on disk.
+  The same answer says which channels are private: `closed` in what
+  `zulipColors` returns is the ids of the subscriptions with
+  `invite_only`, kept as `closedChannels` (undefined until Zulip has
+  said, and left as it was when an answer has no `closed`). The memo
+  reminder goes by it (below). A project that is not on the service yet
+  is marked "Not saved yet" in the list.
   With no Zulip tab signed in, or on a Zulip without folders, every
   project with a channel stands under "Other".
 - **People.** The library knows people (`people` in the library,
@@ -578,9 +610,47 @@ it is kept).
   again: the role goes to the service for a shared project
   (`shareMember`) or to `member-role`, and what else someone is to the
   action `member-as`, which keeps one lead a project and leaves a manager
-  nothing beside. Lead and observer carry no rights. An observer is left
-  out of the meetings `plan-sprint` makes and of the memo reminder
-  (`remindMemos`); nothing else reads `as`. Whoever makes a project is
+  nothing beside. **A project has one manager, always.** `member-role`
+  with `owner` makes every other owner a member and clears the new
+  manager's `as`; changing the only owner to `member` throws
+  `sriOneManager` (`app/common/sri.ts`), the sentence the page shows too
+  (one of several owners, which a project from before may have, can be
+  made a member). `setSeat` refuses the same before anything is asked:
+  choosing anything but Manager for the only manager draws the page
+  afresh, shows `sriOneManager` and asks nothing of the service. Choosing Manager for someone else in
+  a project on the service is two kinds of request, in this order: `PUT
+/projects/<id>/members/<Zulip id> {role: "owner"}` for the new one,
+  then `{role: "member"}` for each manager before, because the service
+  lets go of a project's manager only once it has another. The lead
+  carries no rights. **An observer reads a project and changes nothing
+  in it**, and that is checked in one place, `SriStore.act`: before the
+  action it keeps, for every project the person at this computer
+  (`library.me`) is in with `as: "observer"`, the project's shared
+  documents as one text (`observedProjects`, `projectHolds`: `sharedDocs`
+  without the `person/...` documents, since one's own Google account is
+  one's own to link); after the action it compares, and if any of them
+  differs it throws "You are an observer of <title>: an observer reads a
+  project and changes nothing in it." and writes nothing. So no action
+  has to know about observers, and a new action that changes what a
+  project shares is covered without being named. A few actions are let
+  through whatever they change: `drop-member` of oneself and
+  `delete-project`, which are the person's own to do, and what the app
+  notes by itself and would otherwise try again every quarter minute:
+  `sync-people` (what people are called in Zulip), `plan-reminded` and
+  `follow-announced`. Posting a meeting is refused on the page before
+  anything goes to Zulip (`postPlan`). `importFiles` into an observed project throws the
+  same, before a file is copied. Changes that do not come through `act`
+  are not checked: what arrives from the service (`SriStore.change`),
+  and `setPlanEvent` and `notePaper`. Any other action the app sends by
+  itself goes through `act` like the person's own, so one that changes
+  what an observed project shares is refused as well: one that the app
+  repeats until it is noted has to be on the list above. **The service does not
+  enforce any of this**: it takes an observer's change like a member's,
+  so an older app, `sri-cli` and anything else that writes the documents
+  can still change a project for an observer. The project's page tells
+  an observer what they are (`.sri-observer-line`). An observer is also
+  left out of the meetings `plan-sprint` makes and of the memo reminder
+  (`remindMemos`). Whoever makes a project is
   its manager; someone is added by name,
   the accounts not yet in it being offered. A project may name its **Zulip
   channel**, a link shown under its title that opens on the Zulip side.
@@ -596,8 +666,9 @@ it is kept).
   (`nextMeetingDay`), or on a meeting's page with the meeting after it;
   the action itself still takes a to-do that is nobody's, as the tool and
   older libraries have them.
-  For a project with a channel, a manager's app keeps the project's
-  people and the channel's the same (`syncChannelPeople`, once a minute):
+  For a project with a channel, the manager's app keeps the project's
+  people and the channel's the same (`syncChannelPeople`, once a minute,
+  whichever side of the window is shown):
   `channelPeople` of the project, this computer's own, holds who was in
   both when they were last compared, which is what tells an addition on
   one side from a removal on the other.
@@ -665,9 +736,16 @@ it is kept).
   - Its page shows the people as names across the top (**Add members**
     opens the full list with roles) and keeps the middle for the agenda and
     the **to-dos**: to-dos of the project with this meeting as their
-    `planId`. **To read beforehand** (`reading`) names artifacts of this
-    library; `paperId` is this computer's own and is not shared, the name
-    and, once the file is in Zulip, its `url` are.
+    `planId`. **To read beforehand** (`reading`) names artifacts.
+    `plan-reading` makes the artifact one of the meeting's project
+    (filed under it if it was filed nowhere, otherwise added to its
+    `shares`), so that the meeting's people have it. `paperId` is this
+    library's own; the shared document carries the entry's name, its
+    `url` once the file is in Zulip, and `paper`, the artifact's id,
+    where the artifact is shared in the meeting's project, since that id
+    is then the same on every computer. `applyDocs` takes `paperId` from
+    the entry this library already has, failing that from `paper` where
+    the library has that artifact.
   - A meeting has a **type** (`type`: plain, kickoff, checkpoint,
     roundoff). `planTemplate` gives the **parts** its agenda starts with
     (`parts`: name, minutes, notes, and a `kind` that says what the part
@@ -702,6 +780,19 @@ it is kept).
     a checkpoint for each week between and a round-off a week apart, each
     with its day and time, and its name, type, length and objectives
     behind "More of this meeting", with one time zone and place for all.
+    Meetings are taken out and added while this second dialog is open.
+    Each row (`.sri-sprint-meeting`) has a key of its own in `data-at`,
+    which names its boxes (`date-<key>`, `time-<key>`, `title-<key>`,
+    `type-<key>`, `minutes-<key>`, `objectives-<key>`) and is never used
+    again, so a key says nothing of a row's place. `[data-drop]` removes
+    a row and is hidden on the last one left; `[data-add]` adds a
+    checkpoint a week after the last row's day, or, where the last row
+    is a round-off, in its place with the round-off moved a week on,
+    with the last row's time and the name, length and objectives of the
+    first dialog. `renumber` writes each row's label from its place and
+    its type select and the button's "Plan N meetings". What is made is
+    the rows as they stand, read from the page in its order, at least
+    one.
     Nothing is made before its button: then a linked channel is saved,
     each topic is an `ask`, and one action `plan-sprint` makes the
     meetings as one series (`series.weeks` is the distance between its
@@ -756,10 +847,30 @@ it is kept).
     who is invited; those still invited keep what they answered) and Google
     tells everyone, so a change of a word does not send mail each time.
     The page says when who is invited has changed since it was sent.
-    **Cancel the event** takes it out of everyone's calendar; the meeting
-    stays planned. A meeting that is in the calendar is taken out of it
-    before it is deleted, and a project cannot be deleted while one of its
-    meetings is still there, so that no event is left behind. What is
+    **Delete the calendar event** (for one meeting of a series "Delete
+    this meeting's calendar event", for the series "Delete the whole
+    repeating calendar event"; the acts are still `plan-event-cancel` and
+    `plan-event-cancel-series`) takes it out of everyone's calendar; the
+    meeting stays planned. The second click, which confirms, says that
+    those invited are emailed.
+    **Deleting a meeting** always asks first (`deletePlanDialog`, opened
+    by "Delete…"): which meetings of a series go (`scope`), and, where
+    any meeting of the whole series has an event that is the person's own
+    (`event !== null && !event.foreign`), whether the event goes too
+    (the radios `calendar` in `.sri-delete-calendar`: `keep`, which is
+    chosen at first, or `delete`). `deletePlan` then, for `delete`,
+    cancels the events as before (the whole repeating event where every
+    meeting of it goes, otherwise each meeting's own) and stops if Google
+    cannot be asked; for `keep` it does not ask Google at all. Either way
+    it sends `delete-plan` with `events: "keep"`. That field of the
+    action is `"cancelled"` unless said, and then the store refuses a
+    meeting that still has an event, as it always did ("Cancel the
+    meeting's calendar event first."); with `"keep"` the meeting goes and
+    the event is left in Google as it is. A project still cannot be
+    deleted while one of its meetings has an event: the store refuses
+    `delete-project`, and `deleteProject` in `sri.ts` says so before it
+    asks the service to take the person out, since otherwise they would
+    be out of the project there and still have it here. What is
     changed in Google Calendar itself is not read back.
     A sign-in from before the app asked for the calendar cannot do any of
     this and says so. `Google.calendarGranted()` reads from the stored
@@ -847,9 +958,30 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     before it starts; `remindMemos` in the owner's app sends the direct
     messages once, `reminded`), and for a kick-off the sprint's
     **charter** (`charter`; `sprintCharter` finds it for any meeting of
-    the series). `plan-link` makes meetings of events that are in Google
+    the series). The reminder is sent from the timer, so while the app
+    runs whichever side is shown and never while it is closed, and only
+    in a project whose Zulip channel is private: `remindMemo` returns
+    before sending when the project has no channel, when its channel is
+    not in `closedChannels`, or when Zulip has not said yet (`remindable`
+    in `sri-views.ts` is what the memo's section says of it; it takes a
+    channel to be private until Zulip has said, so the page can promise
+    a reminder for a moment that is then not sent). **A memo and a
+    charter are saved a box at a time.** `changePlanRecord(what, value,
+box)` gets the box that changed (its `data-field`) and builds the
+    action from the typed value for that box and, for every other box,
+    from what the library holds now, not from what the page's other
+    boxes show: a page that has not been drawn afresh since someone
+    else's text arrived would otherwise put its old text back over
+    theirs. For `plan-charter-day` the words all come from the library
+    and the day from the page; for `plan-charter` the day comes from the
+    library. With no memo or charter yet, every box comes from the page.
+    Clicking into a box with `data-change` `plan-memo`, `plan-charter`
+    or `part-notes` starts a bringing up to date (`focusin` in `listen`)
+    when some project is on the service. `plan-link` makes meetings of events that are in Google
     Calendar already (`Google.upcoming`), from the Meetings page, a
-    project's page or the New meeting dialog (`linkEvents`), and
+    project's page or the New meeting dialog (`linkEvents`; there
+    "Connect…" lists the events and chooses none, the select standing at
+    "Not connected to an event" until the person picks one), and
     `plan-attach` links a meeting that is there to one occurrence; one that is someone else's is
     `event.foreign` and is never changed from here.
   - `tools/muse-follow-up-stand-in.mjs` answers as Muse's service is
@@ -859,20 +991,36 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
 - **Shared projects.** Every project is kept on the overlay service for
   the people in it, from when it is made: a project that is neither
   `shared` nor `left` is put there at the next bringing up to date
-  (`putOnServer`). `left` says that it was there and is not any more for
-  this person (taken out, or gone there); such a project is put back only
-  when asked ("Save it there again"). It needs a service that keeps
+  (`putOnServer`). Nothing is a project on one computer alone but one
+  that is not there yet: a project the service no longer lists for the
+  person leaves the library (below, "A project that is gone"). `left` is
+  what an earlier version set instead, keeping the project here; a
+  library that still has such a project shows it, says so, and puts it
+  back only when asked ("Save it there again"). It needs a service that keeps
   projects (its `/health` says `"projects": true`); against one that does
   not, projects stay on the computer and their pages say so.
   - **What is shared** (`sharedDocs` in `app/common/sri-share.ts`): the
     project (name, description, notes, to-dos, channel, meetings thread,
     links, and as `seats` who is its scientific lead and who an
     observer), each of its
-    topics, their answers, each planned meeting, and for each person in
+    topics, their answers, each planned meeting, each artifact that is
+    in it, and for each person in
     it their name and linked Google account. Each is a document with a
     kind and an id; the service does not look inside one, so what a kind
-    holds can change here without the service changing. Files are not
-    shared. A person is named by Zulip number and name, since a library's
+    holds can change here without the service changing. An artifact's
+    document is `paper/<id>` with exactly `title`, `fileName`, `size`,
+    `tags`, `kind`, `description`, `by`, `sha256` and `createdAt`; its
+    file is kept with the project on the service under the same id
+    ("Artifacts' files", below). An answer's file is not shared.
+    `shareKinds` lists the kinds this version writes, in a project and
+    in the library's own place. `SriShare.changes` goes by it: a
+    document on the service of a kind that is not in it is a later
+    version's and is left alone, where every version before this one
+    deleted there whatever it did not write itself. So a new kind has to
+    be added to `shareKinds`, or it is never taken off the service
+    again; and an app from before `paper` deletes the artifacts'
+    documents of a project it is at work in, which takes the artifacts
+    out of the project for everyone. A person is named by Zulip number and name, since a library's
     own ids differ from computer to computer; each library finds or makes
     its own person for it (`personOf`).
   - **Bringing up to date** (`syncShared` in `sri.ts`, `SriShare` in
@@ -888,8 +1036,10 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     differs here is sent, each document from the version it was changed
     from; one the service refuses because someone was first comes back, is
     brought together the same way and is sent again. This runs when SRI is
-    opened, a moment after any change, every quarter of a minute while SRI
-    is looked at, and from "Bring up to date". The page is not drawn
+    opened, a moment after any change, every quarter of a minute while the
+    app runs, whichever side of it is shown, when a box of a memo, a
+    charter or a part's notes is clicked into, and from "Bring up to
+    date". The page is not drawn
     afresh under a box that is being typed into (`redrawWhenIdle`). The
     notes box holds the notes as they were when it was opened plus what
     was typed, so what someone else changed in the notes meanwhile is put
@@ -913,8 +1063,106 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     of `seats`, `meetings` and `links`, or of a meeting's `objectives`
     and `place`, and `applyDocs` then leaves them as they are here. Only people with a Zulip account can be in a shared
     project. Deleting a shared project here takes the person out of it and
-    leaves it to the others; someone taken out keeps what they have, as a
-    project of their own.
+    leaves it to the others; someone taken out no longer has it here
+    either (next).
+  - **A project that is gone.** When the service's list of the person's
+    projects (`GET /projects`, in `syncOnce`) lacks a project that
+    `share.json` knows, the window sends the step `gone` (`sri-share`
+    `{step: "gone", id}`; for the library's own place, `agents.space`,
+    still `end`, which only lets go). `SriShare.gone` forgets what was
+    seen of it, writes what the project held to
+    `<library folder>/removed/<time>-<project id>.json` (its shared
+    documents as `sharedDocs` gives them, mode 600; the newest twenty
+    files are kept), and then takes the project out of the library with
+    `forgetProject` (`app/common/sri-share.ts`): the project, its
+    meetings, its topics and their answers with the answers' files.
+    Each artifact is taken out of it with `unshare`: one of the person's
+    own stays, filed under the next project it is shared in or under
+    none; one that came from the project (`origin: "shared"`) and is in
+    no other project goes, and `SriStore.change` deletes its file
+    (`dropFiles`). Nothing is sent: the person's app no longer writes to
+    a project they are not in, so what they had shared there stays in
+    the project for the others. The copy in `removed` is a precaution
+    against a service that answers with a list that is wrong or empty;
+    nothing in the app reads it or puts a project back from it. The page
+    says "<title> is no longer yours on Iliad's server (you were taken
+    out of it, or it was deleted), so it is gone from here too.", and
+    leaves the project's page if it was open.
+  - **Artifacts' files** (`app/main/sri-files.ts`). An artifact (a
+    paper, in the code) has four fields for this: `shares`, further
+    projects it is shared in besides the one it is filed under
+    (`projectId`); `sha256` of its file, "" until worked out (set when a
+    file is imported or a document added); `here`, whether its file is
+    on this computer (true unless said); `origin`, `own` or `shared`.
+    `paperProjects(paper)` (`app/common/sri.ts`) is the projects it is
+    in: what is shared, a project's page and a meeting's list of what
+    can be read ask that, where they used to compare `projectId`.
+    The action `paper-share {id, projectId, on}` shares it in one more
+    project (it is filed under that project if it was in none) or takes
+    it out of one, with `unshare`: out of the project it is filed under,
+    it is filed under the next it is shared in, or none; it comes off
+    the reading of that project's meetings, except an entry whose file
+    is in Zulip, which keeps its name and `url`; and one with `origin:
+"shared"` that is left in no project is removed, file and all.
+    `delete-project` takes a project's artifacts out of it the same way.
+    `applyDocs` makes an artifact of a `paper` document it does not know
+    (`here: false`, `origin: "shared"`, filed under that project) and
+    updates one it knows, which keeps its own `here`, `origin`,
+    `openedAt` and `projectId` and gets the project added to `shares` if
+    it is filed elsewhere; a document that is gone takes the artifact
+    out of that project. A document whose `fileName` does not begin
+    with the artifact's id is left out.
+    The two functions of `sri-files.ts` take the store and an `ask`:
+    `ask(method, pathname, body?)` resolves to `{status, json?, bytes?}`
+    and is all they know of the service, so the tests hand them a
+    stand-in; `filesAsk(base, token)` makes the real one over `fetch`.
+    `sendProjectFiles(store, ask, most)` goes through the projects that
+    are on the service and, for each artifact of a project whose file is
+    here: does nothing if the service's list (`GET
+/projects/<id>/files`) has that id with the same `sha256`, or the
+    same size where the list gives no hash; counts it as `tooLarge` if
+    it is larger than `most`; otherwise asks `POST
+/projects/<id>/files/<file id>/copy {sha256}` and, unless that
+    answers 200, sends the bytes with `PUT /projects/<id>/files/<file
+id>`. A round sends at most four files or 60 MB and counts the rest
+    as `left`. A hash that is not known yet is worked out and noted
+    (`notePaper`). A file on the service that belongs to no artifact of
+    the project is deleted once it is older than an hour (`updated`):
+    not sooner, because someone may have sent a file before this
+    computer heard of its artifact. The window asks for this at every
+    bringing up to date where a project is on the service; `settled`
+    (kept in the main process) remembers for each project what was here
+    when everything of it was found there, so the service's list is
+    asked for only when that changed, and otherwise every ten minutes.
+    Filing an artifact elsewhere (`save-paper`, and an agent's change in
+    `applySpaceDocs`) keeps to one rule: it is in the project it is
+    filed under once, filed under another it is shared in where it is
+    filed under none, and one that came from a project and is in none
+    any more leaves the library. `fetchPaperFile(store, ask, id)`
+    fetches an artifact's file from whichever of its projects has it,
+    writes it as `papers/<fileName>` and notes `here: true` with its
+    size and hash; on 404 it says that the file is not on the server
+    yet.
+    The IPC calls are `sri-project-files (token, limit)` and
+    `sri-paper-fetch (token, id)`; like `sri-files-mirror` they take the
+    sign-in the window reads from the Zulip page (`zulipToken`), because
+    files go from the main process and not through that page. The window
+    calls the first in `sendFiles`, at each bringing up to date, when
+    the service keeps files (`fileLimit`, from `files` in its `/health`)
+    and some artifact is in a project; `haveFile(id)` calls the second
+    before an artifact whose `here` is false is read (`read-paper`) or
+    opened outside (`open-outside`), and says why not if it cannot.
+    Because `sendFiles` skips the round when the library has no artifact
+    in any project, a stray file on the service is taken away only by an
+    app that still has one.
+    **The copy route.** `POST .../copy` asks the service to give the
+    project a file it already has for another project the person is in,
+    by its hash, so that the same bytes are not uploaded once for each
+    project. It is asked first every time; a service without the route
+    answers 404 or 405 and the app falls back to `PUT`, so the app works
+    against both. The route is in the service's own pull request and is
+    not on the real service until that is merged and deployed: until
+    then every file goes by `PUT`.
   - To try it without the deployed service, run a copy of the service
     with `OVERLAY_DEV_AUTH=1` and start two copies of the app with
     `ZULIP_OVERLAY_SERVICE` set to it, each with its own
@@ -930,7 +1178,9 @@ commitment's id>, "status": "done" | "risk" | "renegotiated" |
     own copy of the limits (`text`, `dayOf`, `zoneOf` and so on), and
     checks before it sends, because `applyDocs` leaves out what it cannot
     read and the agent would never learn of it. A change to a form in the
-    app has to be made there too. `tests/sri-cli.test.mjs` runs the tool,
+    app has to be made there too. A project's `paper` documents are the
+    app's alone so far: the tool reads them with the rest (`sri changes`
+    names an artifact that changed) and has no command that writes one. `tests/sri-cli.test.mjs` runs the tool,
     reads the result with `applyDocs` and the library's schema, and
     checks that `sharedDocs` would send back exactly what the tool wrote
     (so the app does not rewrite the tool's documents, which would also
@@ -998,7 +1248,14 @@ restore`), which the app then receives like any project the person
     date the window hands the main process the sign-in it reads from the
     Zulip page (`zulipToken`), and `sri-files-mirror` puts the library's
     files with the library's place, each under its artifact's id, four at
-    a time, and takes away those whose artifact is gone. They go from the
+    a time, and takes away those whose artifact is gone. Only a file that
+    is on this computer is sent (`here`): an artifact someone else shared
+    and that was not opened here yet has its file with its project. The
+    `paper` documents of the library's place carry every field of a
+    paper, the four new ones included. This is apart from the files of
+    shared artifacts ("Artifacts' files", above), which go to each
+    project whatever the Agents page says; with the box ticked a file is
+    kept in both places. They go from the
     main process and not through the Zulip page because of their size. A
     `paper` document says which answer a file is the file of (`answerId`).
     An agent adds a file by putting it there under an id that begins
@@ -1023,6 +1280,15 @@ restore`), which the app then receives like any project the person
   stands in it is remembered before the page is drawn and put back after,
   with the caret where it was (`keepDrafts`, `putDrafts` in `sri.ts`), and
   is let go once it has been added.
+- **Half characters.** `SriStore.write` takes lone surrogates out of
+  every text of the library before it is written (`sound`): half of a
+  character that is written as two, such as an emoji cut through where a
+  name was shortened to 240 characters. The service cannot take such a
+  half and would refuse the whole project, for everyone in it. The guard
+  looks at the JSON about to be written, where a half shows as an escape
+  (`\ud800` to `\udfff`), and only then walks the library; a text that
+  holds such an escape written out as six plain characters makes it walk
+  for nothing and is not changed.
 - **Artifacts** holds papers, notes, data and figures (PDF, Markdown,
   text, TeX, notebooks, CSV, JSON, PNG, JPEG), uploaded or dropped on the
   page. SRI keeps its own copy, so the original can be moved or deleted.
@@ -1035,13 +1301,25 @@ restore`), which the app then receives like any project the person
   reference), or asks which, and who added it (`by` of a paper: the name
   of the person at this computer when `importFiles` or `addDocument` made
   it; empty for older ones). Notes the app wrote itself, such as a
-  meeting's, are self-made from the start. Files are not shared by any of
-  this: the others in a project have a file only once it is put on a
-  meeting and the meeting is posted, which uploads it to Zulip.
+  meeting's, are self-made from the start. **An artifact in a project is
+  shared with the people of that project**, what is said of it and its
+  file ("Artifacts' files" under Shared projects says how); one in no
+  project is on this computer alone. A row carries tags for it
+  (`paperShareTags`): "also in" and the further projects, "on the
+  server" (`.sri-tag-remote`) while its file has not been fetched, and
+  "too large to share" (`.sri-tag-large`) for a file of this computer
+  that is larger than the service takes. A project's page lists and
+  counts the artifacts shared in it (`paperProjects`), not only those
+  filed under it; the Artifacts page still lists each under the project
+  it is filed under. Posting a meeting uploads what is to be read to
+  Zulip as before.
   Each artifact has a page of its own, which says what it is before the
   file is opened: its name, a description in the person's words (typed into
   where it is read, saved when the box is left), and under Details whether
-  it is self-made or context, its project and its tags. Artifacts and
+  it is self-made or context, its project, under "Also shared in" each
+  further project as a tag with a × (`paper-unshare`, whose `data-id` is
+  the project) and a select that shares it in another
+  (`data-change="paper-share"`), and its tags. Artifacts and
   answers know nothing of each other.
   Nothing about an artifact is changed anywhere else; Remove is there
   too. A change to the name,
@@ -1049,7 +1327,8 @@ restore`), which the app then receives like any project the person
   `sri.ts`), so the box clicked into next keeps the caret.
   **Open** on that page shows a PDF, an image or plain text on a page of
   its own, in a web view that shares nothing with the Zulip side; other
-  kinds have only **Open in its default app**. Back leads from the file to
+  kinds have only **Open in its default app**. Either first fetches the
+  file where it is not on this computer (`haveFile`). Back leads from the file to
   the artifact's page, and from there to where it was opened from.
 - A link to a Zulip conversation, anywhere in a project's notes or
   description or in a question or answer, is shown by its channel and topic
@@ -1088,8 +1367,11 @@ To do:
   both PDF and LaTeX.
 
 Paper copies and `library.json` live in the `sri` directory under Electron's
-user-data directory, in `accounts/<Zulip user id>` for each account. Keep
-this directory when backing up or migrating the library. There is no cloud synchronization.
+user-data directory, in `accounts/<Zulip user id>` for each account, with
+`share.json` and `removed` beside them. Keep
+this directory when backing up or migrating the library. Projects, and the
+artifacts that are in them, are also on the overlay service; what is in no
+project is on this computer alone.
 
 Run the SRI storage and page tests with `node --run test-sri`. They use
 temporary libraries and a stand-in page, independently of your signed-in

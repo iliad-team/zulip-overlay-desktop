@@ -202,6 +202,7 @@ export async function zulipColors(): Promise<unknown> {
       stream_id?: number;
       color?: string;
       folder_id?: number | null;
+      invite_only?: boolean;
     }>;
   } = await response.json();
   // The organization's channel folders, by number; none on an older Zulip.
@@ -239,6 +240,12 @@ export async function zulipColors(): Promise<unknown> {
         : [],
     ),
     folders: names,
+    // The channels only those invited can read.
+    closed: (said.subscriptions ?? []).flatMap((one) =>
+      typeof one.stream_id === "number" && one.invite_only === true
+        ? [one.stream_id]
+        : [],
+    ),
   };
 }
 

@@ -25,10 +25,13 @@ import {
   sriActionSchema,
   toDay,
   sriGoogleDomain,
+  paperProjects,
   sriLibrarySchema,
+  sriOneManager,
   sriPlanSchema,
   sriViewable,
 } from "../common/sri.ts";
+import {offReading, sharedDocs, unshare} from "../common/sri-share.ts";
 
 import {sampleRound, sriSamples} from "./sri-samples.ts";
 
@@ -225,13 +228,78 @@ function tidyPlans(library: SriLibrary): void {
 
 // A project's papers and questions stay, no longer filed under a project.
 // The meetings planned in it go with it.
+// The SHA-256 of a file's bytes, read a piece at a time.
+export async function fileHash(file: string): Promise<string> {
+  const hash = crypto.createHash("sha256");
+  for await (const piece of fs.createReadStream(file)) {
+    hash.update(piece as Buffer);
+  }
+
+  return hash.digest("hex");
+}
+
+// The same thing with every half character taken out of its texts.
+function sound<Thing>(thing: Thing): Thing {
+  if (typeof thing === "string") {
+    return thing.replaceAll(/\p{Cs}/gv, "") as Thing;
+  }
+
+  if (Array.isArray(thing)) {
+    return thing.map((one: unknown) => sound(one)) as Thing;
+  }
+
+  if (typeof thing === "object" && thing !== null) {
+    return Object.fromEntries(
+      Object.entries(thing).map(([key, value]) => [key, sound(value)]),
+    ) as Thing;
+  }
+
+  return thing;
+}
+
+// What a project holds for the people in it, as one text to compare: the
+// documents that are shared of it, without what is said of each person
+// (whose own Google account is theirs to link).
+function projectHolds(library: SriLibrary, id: string): string {
+  return JSON.stringify(
+    [...sharedDocs(library, id)].filter(([key]) => !key.startsWith("person/")),
+  );
+}
+
+// The projects the person at this computer is an observer of, each with
+// what it holds now.
+function observedProjects(
+  library: SriLibrary,
+): Map<string, {title: string; holds: string}> {
+  return new Map(
+    library.projects
+      .filter((project) =>
+        project.members.some(
+          (member) =>
+            member.personId === library.me && member.as === "observer",
+        ),
+      )
+      .map((project) => [
+        project.id,
+        {title: project.title, holds: projectHolds(library, project.id)},
+      ]),
+  );
+}
+
 function removeProject(library: SriLibrary, id: string): void {
   remove(library.projects, id, "Project");
   library.plans = library.plans.filter((plan) => plan.projectId !== id);
-  for (const item of [...library.papers, ...library.questions]) {
+  for (const item of library.questions) {
     if (item.projectId === id) {
       item.projectId = null;
     }
+  }
+
+  // Its artifacts are shared in it no more. One of the person's own stays,
+  // in no project or in another it is shared in; one that came from the
+  // project and is in no other goes with it.
+  for (const paper of [...library.papers]) {
+    unshare(library, paper.id, id);
   }
 }
 
@@ -299,10 +367,20 @@ export class SriStore {
 
   private write(library: SriLibrary): SriLibrary {
     this.open();
-    const validated = sriLibrarySchema.parse(library);
+    let validated = sriLibrarySchema.parse(library);
+    let text = JSON.stringify(validated, null, 2);
+    // Half of a character that is written as two (an emoji cut through
+    // where a name was shortened) cannot be sent to the service, which
+    // would then refuse the whole project for everyone. JSON writes such a
+    // half as an escape, which is how it is seen; it is taken out.
+    if (/\\ud[89a-f][\da-f]{2}/v.test(text)) {
+      validated = sriLibrarySchema.parse(sound(validated));
+      text = JSON.stringify(validated, null, 2);
+    }
+
     fs.mkdirSync(this.directory, {recursive: true});
     const temporary = path.join(this.directory, "library.json.tmp");
-    fs.writeFileSync(temporary, JSON.stringify(validated, null, 2), {
+    fs.writeFileSync(temporary, text, {
       mode: 0o600,
     });
     fs.renameSync(temporary, path.join(this.directory, "library.json"));
@@ -458,6 +536,21 @@ export class SriStore {
       throw new Error("This project no longer exists.");
     }
 
+    // An observer adds nothing to the project they observe.
+    const observing = initial.projects.find(
+      (project) =>
+        project.id === projectId &&
+        project.members.some(
+          (member) =>
+            member.personId === initial.me && member.as === "observer",
+        ),
+    );
+    if (observing) {
+      throw new Error(
+        `You are an observer of ${observing.title}: an observer reads a project and changes nothing in it.`,
+      );
+    }
+
     // Validate the entire selection before copying any file.
     await Promise.all(
       files.map(async (file) => {
@@ -511,6 +604,10 @@ export class SriStore {
             description: "",
             ofAnswer,
             by: me,
+            shares: [],
+            sha256: await fileHash(destination),
+            here: true,
+            origin: "own" as const,
           };
         }),
       );
@@ -565,6 +662,10 @@ export class SriStore {
         description: "",
         ofAnswer: false,
         by: library.people.find((one) => one.id === library.me)?.name ?? "",
+        shares: [],
+        sha256: crypto.createHash("sha256").update(markdown).digest("hex"),
+        here: true,
+        origin: "own",
       });
       this.write(library);
       return id;
@@ -601,8 +702,48 @@ export class SriStore {
   // shared projects together with it (sri-share.ts).
   change(mutate: (draft: SriLibrary) => void): SriLibrary {
     const library = this.read();
+    const had = [...library.papers];
     mutate(library);
+    const written = this.write(library);
+    this.dropFiles(had, written);
+    return written;
+  }
+
+  // The copies of artifacts that are in the library no more (one that came
+  // from a project which shares it no longer) are deleted, once the
+  // library that no longer names them is written.
+  private dropFiles(had: SriPaper[], now: SriLibrary): void {
+    const kept = new Set(now.papers.map((paper) => paper.id));
+    for (const paper of had) {
+      if (!kept.has(paper.id)) {
+        try {
+          fs.rmSync(this.fileOf(paper), {force: true});
+        } catch {
+          // Not a file of the library's: nothing to delete.
+        }
+      }
+    }
+  }
+
+  // Notes that an artifact's file is on this computer now, or what its
+  // hash is, without anything else of it changing.
+  notePaper(
+    id: string,
+    noted: {here?: boolean; sha256?: string; size?: number},
+  ): SriLibrary {
+    const library = this.read();
+    const paper = library.papers.find((one) => one.id === id);
+    if (!paper) {
+      return library;
+    }
+
+    Object.assign(paper, noted);
     return this.write(library);
+  }
+
+  // Where an artifact's copy is or would be, whether or not it is there.
+  paperFile(paper: SriPaper): string {
+    return this.fileOf(paper);
   }
 
   // Notes the event a planned meeting is in Google Calendar, or with null
@@ -629,6 +770,9 @@ export class SriStore {
     const action = sriActionSchema.parse(input);
     const library = this.read();
     const now = new Date().toISOString();
+    // What the projects the person only observes hold, before the change.
+    const observed = observedProjects(library);
+    const hadPapers = [...library.papers];
     const checkProject = (projectId: string | null): void => {
       if (projectId !== null) {
         find(library.projects, projectId, "Project");
@@ -1042,6 +1186,17 @@ export class SriStore {
           });
         }
 
+        // What a meeting's people are to read is shared with them: it is
+        // an artifact of the meeting's project from now on, filed there if
+        // it was filed nowhere.
+        if (!paperProjects(paper).includes(plan.projectId)) {
+          if (paper.projectId === null) {
+            paper.projectId = plan.projectId;
+          } else {
+            paper.shares.push(plan.projectId);
+          }
+        }
+
         break;
       }
 
@@ -1123,21 +1278,38 @@ export class SriStore {
       }
 
       case "member-role": {
-        const member = find(
-          library.projects,
-          action.id,
-          "Project",
-        ).members.find((one) => one.personId === action.personId);
+        const project = find(library.projects, action.id, "Project");
+        const member = project.members.find(
+          (one) => one.personId === action.personId,
+        );
         if (!member) {
           throw new Error("Member not found.");
         }
 
-        member.role = action.role;
-        // A manager is that, and nothing beside it.
+        // A project has one manager, always: whoever is that stays that
+        // until someone else is appointed, and is then a member.
+        // (A project from before this held, with several managers, is
+        // brought to one by making all but one of them something else.)
+        if (
+          member.role === "owner" &&
+          action.role !== "owner" &&
+          project.members.every((one) => one === member || one.role !== "owner")
+        ) {
+          throw new Error(sriOneManager);
+        }
+
         if (action.role === "owner") {
+          for (const one of project.members) {
+            if (one.role === "owner") {
+              one.role = "member";
+            }
+          }
+
+          // A manager is that, and nothing beside it.
           member.as = "";
         }
 
+        member.role = action.role;
         break;
       }
 
@@ -1898,7 +2070,10 @@ export class SriStore {
           find(library.plans, action.id, "Meeting"),
           action.scope,
         );
-        if (gone.some((one) => one.event !== null)) {
+        if (
+          action.events !== "keep" &&
+          gone.some((one) => one.event !== null)
+        ) {
           throw new Error(
             gone.length === 1
               ? "Cancel the meeting's calendar event first."
@@ -1960,20 +2135,62 @@ export class SriStore {
 
       case "save-paper": {
         checkProject(action.projectId);
-        Object.assign(find(library.papers, action.id, "Paper"), {
+        const paper = find(library.papers, action.id, "Paper");
+        const before = paper.projectId;
+        Object.assign(paper, {
           title: action.title,
           tags: action.tags,
-          projectId: action.projectId,
           ...(action.kind !== undefined && {kind: action.kind}),
           ...(action.description !== undefined && {
             description: action.description,
           }),
         });
+        if (action.projectId !== before) {
+          // Filed under another project, or under none: it is in the one
+          // it is filed under once, and out of the one it was filed under
+          // unless it is shared there as well. Filed under none while it
+          // is shared somewhere, it is filed there; one that came from a
+          // project and is in none any more leaves the library.
+          paper.projectId = action.projectId;
+          paper.shares = paper.shares.filter((one) => one !== action.projectId);
+          if (before !== null && !paper.shares.includes(before)) {
+            offReading(library, paper.id, before);
+          }
+
+          if (paper.projectId === null) {
+            paper.projectId = paper.shares.shift() ?? null;
+          }
+
+          if (paper.origin === "shared" && paper.projectId === null) {
+            removePaper(library, paper.id);
+          }
+        }
+
         break;
       }
 
       case "mark-paper": {
         find(library.papers, action.id, "Paper").kind = action.kind;
+        break;
+      }
+
+      case "paper-share": {
+        const paper = find(library.papers, action.id, "Paper");
+        if (paper.ofAnswer) {
+          throw new Error("An answer's file is the answer's, and no artifact.");
+        }
+
+        if (action.on) {
+          find(library.projects, action.projectId, "Project");
+          if (paper.projectId === null) {
+            paper.projectId = action.projectId;
+          } else if (!paperProjects(paper).includes(action.projectId)) {
+            paper.shares.push(action.projectId);
+          }
+        } else {
+          unshare(library, paper.id, action.projectId);
+        }
+
         break;
       }
 
@@ -2145,11 +2362,34 @@ export class SriStore {
       remove(library.papers, paper.id, "Paper");
     }
 
+    // An observer reads a project and changes nothing in it: not what it
+    // says, its to-dos, topics or meetings. Taking oneself out is theirs.
+    // Nor is it a change of theirs what the app notes by itself: what
+    // people are called in Zulip, that a reminder was sent.
+    if (
+      !(action.type === "drop-member" && action.personId === library.me) &&
+      action.type !== "delete-project" &&
+      action.type !== "sync-people" &&
+      action.type !== "plan-reminded" &&
+      action.type !== "follow-announced"
+    ) {
+      for (const [id, was] of observed) {
+        const project = library.projects.find((one) => one.id === id);
+        if (project && projectHolds(library, id) !== was.holds) {
+          // By the name it has, not one the refused change would give it.
+          throw new Error(
+            `You are an observer of ${was.title}: an observer reads a project and changes nothing in it.`,
+          );
+        }
+      }
+    }
+
     const written = this.write(library);
     for (const orphan of orphans) {
       fs.rmSync(orphan, {force: true});
     }
 
+    this.dropFiles(hadPapers, written);
     return written;
   }
 }
