@@ -355,7 +355,11 @@ code. Everything it adds to the page carries the attribute `data-zo`.
   switches to the SRI side and shows a dialog with a project to look over:
   the channel's name and description, and a link to the channel. Nothing
   is made until "Create"; the project is then linked to the channel and
-  the people in the channel who are known to SRI are put in it. Like the
+  the people in the channel who are known to SRI are put in it. The
+  dialog says how many people that is, and that each of them is given the
+  project and gets the direct messages it sends by itself; with more than
+  40 of them it makes nothing until a box saying that all of them are
+  meant is ticked. Like the
   dialog of any new project (S5), it also takes more people by name and
   has a box, ticked at first, that goes on to plan the project's sprint
   meetings (S10). A channel that a project is linked to already leads to
@@ -833,7 +837,11 @@ meets. None of them has a switch.
   discussed in, as a link, or have a private channel made for it, named
   after it, with its people in it; making one first asks which of the
   organization's channel folders it goes into, and puts it in none unless
-  one is chosen, which Zulip lists under "Other". A project also names
+  one is chosen, which Zulip lists under "Other". Where Zulip has a
+  channel of that name already, none is made, nobody is put in that
+  channel and the project is not linked to it: the app says which channel
+  it is and whether it is public, and the project is given another name
+  first. A project also names
   the one conversation of its channel that its meetings are posted in
   (S10), set in the Edit project dialog or opened by the app. "Relevant
   threads and pages" on its page is a list of links that bear on it,

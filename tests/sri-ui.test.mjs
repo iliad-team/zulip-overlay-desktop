@@ -6894,12 +6894,26 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
         options?.method ?? "GET",
         [...(options?.body ?? [])],
       ]);
+      // Zulip knows no channel named Fresh channel until one is made, and
+      // has a public one named Reading group and a private one named
+      // Staff room.
       const answers = {
         "/json/streams/77/members": {subscribers: [11, 12, 13]},
         "/json/users/me/subscriptions": {subscribed: {11: ["Fresh"]}},
-        "/json/get_stream_id?stream=Fresh%20channel": {stream_id: 88},
+        "/json/get_stream_id?stream=Fresh%20channel": asked.some(
+          ([to, method]) =>
+            method === "POST" && to === "/json/users/me/subscriptions",
+        )
+          ? {stream_id: 88}
+          : null,
+        "/json/get_stream_id?stream=reading%20group": {stream_id: 91},
+        "/json/streams/91": {
+          stream: {name: "Reading group", invite_only: false},
+        },
+        "/json/get_stream_id?stream=Staff%20room": {stream_id: 92},
+        "/json/streams/92": {stream: {name: "Staff room", invite_only: true}},
       };
-      const answer = answers[address];
+      const answer = answers[address] ?? null;
       return answer === null
         ? {ok: false, status: 400, json: async () => ({msg: "Refused"})}
         : {ok: true, status: 200, json: async () => answer};
@@ -6949,9 +6963,11 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
   // With no folder said, the channel is made in none. Which folders there
   // are is not asked here, and none is made: the person chose among those
   // there are before this was run.
+  // Whether a channel of that name is there is asked before anything.
   t.assert.deepStrictEqual(await requests(null), [
     channelMade(false),
     [
+      "GET /json/get_stream_id?stream=Fresh%20channel",
       "POST /json/users/me/subscriptions",
       "GET /json/get_stream_id?stream=Fresh%20channel",
     ],
@@ -6961,11 +6977,39 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
   t.assert.deepStrictEqual(await requests(7), [
     channelMade(true),
     [
+      "GET /json/get_stream_id?stream=Fresh%20channel",
       "POST /json/users/me/subscriptions",
       "GET /json/get_stream_id?stream=Fresh%20channel",
     ],
   ]);
   t.assert.deepStrictEqual(asked.at(-2), subscribed(["folder_id", "7"]));
+  // A channel of that name is there already (Zulip takes names without
+  // regard to capitals): asked to make it, Zulip would put the people in
+  // that channel, public or not. So Zulip is not asked to: nobody is put
+  // in anything, and which channel it is and whether everyone can read it
+  // is said.
+  const taken = async (name) => {
+    asked.length = 0;
+    const answer = await zulipCreateChannel({...fresh, name, folder: null});
+    return [answer, asked.map(([address, method]) => `${method} ${address}`)];
+  };
+
+  t.assert.deepStrictEqual(await taken("reading group"), [
+    {
+      ok: false,
+      error: "A channel of that name is there already.",
+      taken: {name: "Reading group", open: true},
+    },
+    ["GET /json/get_stream_id?stream=reading%20group", "GET /json/streams/91"],
+  ]);
+  t.assert.deepStrictEqual(await taken("Staff room"), [
+    {
+      ok: false,
+      error: "A channel of that name is there already.",
+      taken: {name: "Staff room", open: false},
+    },
+    ["GET /json/get_stream_id?stream=Staff%20room", "GET /json/streams/92"],
+  ]);
   /* eslint-enable camelcase */
   fetched.mock.mockImplementation(async () => ({
     ok: false,
@@ -7096,6 +7140,30 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
     text(".sri-project-channel"),
     /No Zulip channel yet\. Create one for it/v,
   );
+  // Zulip has a public channel of the project's name: none is made, the
+  // project is linked to nothing, and the page says which channel is in
+  // the way and that everyone can read it.
+  const zulipHas = zulipSays;
+  zulipSays = (script) =>
+    script.startsWith("(async function zulipCreateChannel")
+      ? {
+          ok: false,
+          error: "A channel of that name is there already.",
+          taken: {name: "made for a meeting", open: true},
+        }
+      : zulipHas(script);
+  await click('[data-act="create-channel"]');
+  await flush();
+  await submit("dialog form");
+  await flush();
+  zulipSays = zulipHas;
+  t.assert.strictEqual(zulipRan("zulipCreateChannel").length, channelsMade + 1);
+  t.assert.strictEqual(library().projects.at(-1).channel, "");
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "No channel made: a channel named made for a meeting is there already, and it is public: everyone in the organization can read it. Nobody was put in it and the project is not linked to it. Give the project another name (Edit), then make its channel.",
+  );
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), true);
   // With a folder chosen, the channel is asked for in it, by its number.
   await click('[data-act="create-channel"]');
   await flush();
@@ -7104,7 +7172,7 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
   await submit("dialog form");
   await flush();
   t.assert.strictEqual($("dialog"), null);
-  t.assert.strictEqual(zulipRan("zulipCreateChannel").length, channelsMade + 1);
+  t.assert.strictEqual(zulipRan("zulipCreateChannel").length, channelsMade + 2);
   t.assert.deepStrictEqual(zulipRan("zulipCreateChannel").at(-1)[1], {
     name: "Made for a meeting",
     description: "",
@@ -14676,6 +14744,160 @@ test("the app of whoever a checkpoint is reminds the project's other people of i
     `${memoAbout} The project's people were reminded today.`,
   );
   store.act({type: "add-member", id: memoProject().id, name: "Lena Brandt"});
+});
+
+test("a reminder of the memo that could not reach everyone at once is not sent a second time to those it reached", async (t) => {
+  t.after(() => {
+    zulipSays = () => undefined;
+  });
+  const [ada, noor, lena] = [
+    known("Ada Park"),
+    known("Noor Haddad"),
+    known("Lena Brandt"),
+  ];
+  // A checkpoint of Ada's, who is signed in, three hours from now, with no
+  // memo: Noor and Lena are to be reminded.
+  const made = store
+    .act({
+      type: "plan-meeting",
+      projectId: memoProject().id,
+      questionId: null,
+      title: "Late sync",
+      planType: "checkpoint",
+    })
+    .plans.at(-1);
+  t.after(() => {
+    store.act({type: "delete-plan", id: made.id, scope: "one"});
+  });
+  store.act({
+    type: "save-plan",
+    id: made.id,
+    title: "Late sync",
+    minutes: 45,
+    ...hoursFromNow(3),
+  });
+  const plan = () => store.read().plans.find((one) => one.id === made.id);
+  t.assert.deepStrictEqual(
+    [plan().ownerId, plan().type, plan().reminded],
+    [ada.id, "checkpoint", ""],
+  );
+
+  // Zulip takes the message for Noor; then the Zulip page is gone (it was
+  // loaded again, or the network dropped) before Lena's is sent.
+  let gone = true;
+  zulipSays = (script) => {
+    const {name, argument} = ran(script);
+    if (name !== "zulipDirect") {
+      return undefined;
+    }
+
+    return gone && argument.to === lena.zulipId
+      ? undefined
+      : {ok: true, id: 960};
+  };
+
+  const from = zulipAsked.length;
+  const written = () =>
+    zulipRan("zulipDirect", from).map(([, asked]) => asked.to);
+  await lookAgain();
+  await byItself("remindMemos");
+  t.assert.deepStrictEqual(written(), [noor.zulipId, lena.zulipId]);
+  t.assert.strictEqual(plan().reminded, "");
+
+  // A minute later the page is back: Lena is written to, and Noor, who has
+  // the reminder already, is not written to again.
+  gone = false;
+  await byItself("remindMemos");
+  t.assert.deepStrictEqual(written(), [
+    noor.zulipId,
+    lena.zulipId,
+    lena.zulipId,
+  ]);
+  t.assert.ok(Date.parse(plan().reminded) > 0);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "2 people of Memo study reminded of the memo for Late sync.",
+  );
+  // And nobody after that.
+  await byItself("remindMemos");
+  t.assert.strictEqual(written().length, 3);
+});
+
+test("a project made of a Zulip channel says how many people it takes in, and takes in more than forty only when the person says all of them are meant", async (t) => {
+  const channel =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/93-big-room";
+  // A channel with Ada, who makes the project, Noor, the 41 readers the
+  // library knows since channel and project were kept the same people, and
+  // someone it does not know.
+  const readers = store
+    .read()
+    .people.filter((one) => one.name.startsWith("Reader "))
+    .map((one) => one.zulipId);
+  t.assert.strictEqual(readers.length, 41);
+  const draft = (members) => {
+    heard["sri-draft-project"](
+      {},
+      {title: "big room", description: "", channel, members},
+    );
+  };
+
+  const before = store.read().projects.length;
+  await click('[data-workspace="zulip"]');
+  draft([11, 12, 99, ...readers]);
+  await flush();
+  // How many would be put in the project is said, with what that means
+  // for them, and a box asks whether all of them are meant.
+  t.assert.match(
+    text(".sri-draft-note"),
+    /and the 42 people in the channel are put in the project: each of them is given the project, and is sent the direct messages the project sends by itself in your name or another member's \(the reminder of a weekly memo\)\./v,
+  );
+  t.assert.strictEqual(
+    $('dialog [name="manyPeople"]')
+      .closest("label")
+      .textContent.replaceAll(/\s+/gv, " ")
+      .trim(),
+    "Yes, put all 42 people of the channel in the project",
+  );
+  t.assert.strictEqual($('dialog [name="manyPeople"]').checked, false);
+  $('dialog [name="planSprint"]').checked = false;
+  // Create, with the box left as it is: nothing is made, and why is said.
+  await submit("dialog form");
+  t.assert.strictEqual(store.read().projects.length, before);
+  t.assert.strictEqual(
+    text(".sri-dialog-error"),
+    'The channel has 42 people, and every one of them would be in the project and get its reminders. If that is meant, tick "Yes, put all 42 people of the channel in the project". If not, give this up and make the project from New project, with those who belong in it by name.',
+  );
+  // With the box ticked the project is made, with all of them in it.
+  $('dialog [name="manyPeople"]').checked = true;
+  await submit("dialog form");
+  await flush();
+  const made = store.read().projects.at(-1);
+  t.assert.deepStrictEqual(
+    [store.read().projects.length, made.title, made.members.length],
+    [before + 1, "big room", 43],
+  );
+  await click('[data-act="delete-project"]');
+  await click('[data-act="delete-project"]');
+  t.assert.strictEqual(store.read().projects.length, before);
+
+  // Forty or fewer: the number is said, and nothing more is asked.
+  await click('[data-workspace="zulip"]');
+  draft([11, 12, 99, ...readers.slice(0, 39)]);
+  await flush();
+  t.assert.match(
+    text(".sri-draft-note"),
+    /and the 40 people in the channel are put in the project: /v,
+  );
+  t.assert.strictEqual($('dialog [name="manyPeople"]'), null);
+  await click("dialog [data-cancel]");
+  await click('[data-workspace="zulip"]');
+  draft([11, 12]);
+  await flush();
+  t.assert.match(
+    text(".sri-draft-note"),
+    /and the 1 person in the channel is put in the project: /v,
+  );
+  await click("dialog [data-cancel]");
 });
 
 test("a kick-off has the sprint's charter: started from what was noted at it, changed where it stands, approved, and what the round-off is held against", async (t) => {

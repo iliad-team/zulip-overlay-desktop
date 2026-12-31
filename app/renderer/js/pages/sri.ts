@@ -163,6 +163,12 @@ const followDone = {
 // The largest file that is put in Zulip as something to read before a
 // meeting; Zulip itself takes no more than about this.
 const readingLimit = 20_000_000;
+// More people of a channel than this are not put in a project unasked: a
+// channel with that many more was never the project's own. Keeping channel
+// and project the same people stops there and says so; a project made of
+// a channel takes them in only once the person has said that all of them
+// are meant.
+const channelPeopleUnasked = 40;
 
 // What the page asks of the window around it.
 type Hooks = {
@@ -518,6 +524,10 @@ export class SriWorkspace {
     Promise<string | undefined>
   >();
   private reminding = false; // The memos' reminders are being sent
+  // Whom this window has reminded of a meeting's memo already, by meeting and
+  // Zulip number, while the meeting is not yet noted as reminded: a reminder
+  // that stopped half-way is finished, not sent again to those who have it.
+  private readonly memoTold = new Map<string, Set<number>>();
   // Meetings whose memo nobody else was there to be reminded of, as said once
   private readonly nobodyToRemind = new Set<string>();
   private announcing = false; // Drafts are being said in their threads
@@ -4934,6 +4944,17 @@ export class SriWorkspace {
   // description and link fill the dialog, and its people who are known
   // here are put in the project once it is made.
   private projectDialog(project?: SriProject, from?: SriProjectDraft): void {
+    // Whom a project made of a channel takes in: the channel's people who
+    // are known here, the person making it apart. Each of them is given
+    // the project and is written to by what the project sends by itself.
+    const inChannel = new Set(from?.members);
+    const joining = this.library.people.filter(
+      (person) =>
+        person.zulipId !== null &&
+        person.id !== this.library.me &&
+        inChannel.has(person.zulipId),
+    ).length;
+    const many = joining > channelPeopleUnasked;
     this.showDialog({
       title: project
         ? "Edit project"
@@ -4945,10 +4966,23 @@ export class SriWorkspace {
         ${
           from
             ? html`<p class="sri-draft-note" role="status">
-                From the channel ${threadLabel(from.channel)}. Nothing is made
-                until you choose Create. The project is linked to the channel,
-                and the people in the channel are put in the project.
-              </p>`
+                  From the channel ${threadLabel(from.channel)}. Nothing is made
+                  until you choose Create. The project is linked to the channel,
+                  and the ${plural(joining, "person", "people")} in the channel
+                  ${joining === 1 ? "is" : "are"} put in the project: each of
+                  them is given the project, and is sent the direct messages the
+                  project sends by itself in your name or another member's (the
+                  reminder of a weekly memo).
+                </p>
+                ${
+                  many
+                    ? html`<label class="sri-check">
+                        <input type="checkbox" name="manyPeople" />
+                        Yes, put all ${joining} people of the channel in the
+                        project
+                      </label>`
+                    : none
+                }`
             : none
         }
         <label class="sri-field"
@@ -5062,6 +5096,12 @@ export class SriWorkspace {
           );
         }
 
+        if (many && !data.has("manyPeople")) {
+          throw new Error(
+            `The channel has ${joining} people, and every one of them would be in the project and get its reminders. If that is meant, tick "Yes, put all ${joining} people of the channel in the project". If not, give this up and make the project from New project, with those who belong in it by name.`,
+          );
+        }
+
         if (project) {
           // By now any earlier change to this project has been applied.
           const current =
@@ -5093,7 +5133,6 @@ export class SriWorkspace {
           this.projectId = this.library.projects.at(-1)!.id;
           this.page = "project";
           // Whoever is in the channel and known here is in the project.
-          const inChannel = new Set(from?.members);
           for (const person of this.library.people) {
             if (person.zulipId !== null && inChannel.has(person.zulipId)) {
               // eslint-disable-next-line no-await-in-loop
@@ -5766,7 +5805,16 @@ export class SriWorkspace {
     ].join("\n");
     let sent = 0;
     const refused: string[] = [];
+    // A direct message cannot be sent twice as one: whoever Zulip took it
+    // for is remembered, so that trying again writes only to the others.
+    const told = this.memoTold.get(id) ?? new Set<number>();
+    this.memoTold.set(id, told);
     for (const person of people) {
+      if (told.has(person.zulipId!)) {
+        sent += 1;
+        continue;
+      }
+
       let said: unknown;
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -5779,11 +5827,13 @@ export class SriWorkspace {
       }
 
       if (said === undefined) {
-        // No Zulip tab to send from: tried again in a minute.
+        // No Zulip tab to send from: tried again in a minute, for those
+        // who were not written to yet.
         return;
       }
 
       if (zulipPostedSchema.safeParse(said).data?.ok === true) {
+        told.add(person.zulipId!);
         sent += 1;
       } else {
         refused.push(person.name);
@@ -6567,8 +6617,10 @@ export class SriWorkspace {
 
   // Makes a private Zulip channel for a project, named after it, with the
   // people of the project who have a Zulip account in it, and links the
-  // project to it. A channel of that name that is there already is linked
-  // to instead, and the people joined to it.
+  // project to it. Where a channel of that name is there already, nothing
+  // is made, nobody is put in it and the project is not linked to it: which
+  // channel that is, and whether it is public, is said, and the person
+  // gives the project another name.
   private async createChannel(id: string): Promise<void> {
     const project = this.library.projects.find((one) => one.id === id);
     if (!project || project.channel !== "") {
@@ -6625,9 +6677,31 @@ export class SriWorkspace {
           existed: z.boolean().catch(false),
           filed: z.boolean().catch(false),
         }),
-        z.object({ok: z.literal(false), error: z.string().catch("")}),
+        z.object({
+          ok: z.literal(false),
+          error: z.string().catch(""),
+          taken: z
+            .object({name: z.string(), open: z.boolean().nullable()})
+            .optional()
+            .catch(undefined),
+        }),
       ])
       .safeParse(said);
+    if (made.success && !made.data.ok && made.data.taken) {
+      const {name, open} = made.data.taken;
+      this.notify(
+        `No channel made: a channel named ${name} is there already${
+          open === null
+            ? ""
+            : open
+              ? ", and it is public: everyone in the organization can read it"
+              : ", a private one"
+        }. Nobody was put in it and the project is not linked to it. Give the project another name (Edit), then make its channel.`,
+        true,
+      );
+      return;
+    }
+
     if (!made.success || !made.data.ok) {
       this.notify(
         `No channel made. ${made.success && !made.data.ok ? made.data.error : ""}`.trim(),
@@ -6885,7 +6959,7 @@ export class SriWorkspace {
 
     // More than this many at once is a channel that was never the
     // project's own: they are not all put in the project unasked.
-    if (toProject.length > 40) {
+    if (toProject.length > channelPeopleUnasked) {
       said.push(
         `${place} has ${toProject.length} people who are not in ${project.title}: too many to put in the project by itself. Add those who belong in it by name.`,
       );

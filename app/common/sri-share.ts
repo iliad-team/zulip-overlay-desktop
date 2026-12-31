@@ -784,8 +784,23 @@ export function applyDocs(
         const read = sriPlanSchema.safeParse({
           // As with a project: an app from before these were kept writes
           // the meeting without them, and they stay as they are here.
-          ...(here && {objectives: here.objectives, place: here.place}),
+          ...(here && {
+            objectives: here.objectives,
+            place: here.place,
+          }),
           ...body,
+          // That the meeting's people were reminded of its memo is never
+          // taken back: not by a document that leaves it out (an app from
+          // before reminders), nor by one that says nobody was (a service
+          // put back to an earlier day). Either way they would be written
+          // to again. Of two times, the later stands.
+          reminded:
+            [here?.reminded, body.reminded]
+              .filter(
+                (one): one is string => typeof one === "string" && one !== "",
+              )
+              .toSorted()
+              .at(-1) ?? "",
           id,
           projectId,
           ownerId: personOf(library, body.owner)?.id ?? null,
