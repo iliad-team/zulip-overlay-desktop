@@ -101,6 +101,24 @@ export async function zulipDirect(message: {
     : {ok: false, error: said.msg ?? `Zulip refused it (${response.status}).`};
 }
 
+// The conversations of a channel, by name, the one last written in first:
+// for choosing one without a link being pasted. Null if Zulip did not say.
+export async function zulipTopics(channel: number): Promise<unknown> {
+  const response = await fetch(`/json/users/me/${channel}/topics`);
+  if (!response.ok) {
+    return null;
+  }
+
+  const said: {topics?: Array<{name?: string; max_id?: number}>} =
+    await response.json().catch(() => ({}));
+  return {
+    topics: (said.topics ?? [])
+      .toSorted((one, other) => (other.max_id ?? 0) - (one.max_id ?? 0))
+      .flatMap((one) => (typeof one.name === "string" ? [one.name] : []))
+      .slice(0, 300),
+  };
+}
+
 // Schedules a direct message to one person, from whoever is signed in, for
 // Zulip to send at `at` (seconds since 1970, in the future): it is sent
 // then whether or not an app is open. Says Zulip's number for it.
@@ -305,6 +323,7 @@ export async function zulipColors(): Promise<unknown> {
       color?: string;
       folder_id?: number | null;
       invite_only?: boolean;
+      name?: string;
     }>;
   } = await response.json();
   // The organization's channel folders, by number; none on an older Zulip.
@@ -342,6 +361,14 @@ export async function zulipColors(): Promise<unknown> {
         : [],
     ),
     folders: names,
+    // What each channel is called, and where the organization is: for
+    // choosing a channel, and linking to it, without a link being pasted.
+    names: (said.subscriptions ?? []).flatMap((one) =>
+      typeof one.stream_id === "number" && typeof one.name === "string"
+        ? [[one.stream_id, one.name]]
+        : [],
+    ),
+    origin: location.origin,
     // The channels only those invited can read.
     closed: (said.subscriptions ?? []).flatMap((one) =>
       typeof one.stream_id === "number" && one.invite_only === true

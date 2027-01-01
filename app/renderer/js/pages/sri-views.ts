@@ -101,6 +101,24 @@ export type View = {
   // The colour Zulip gives each channel for whoever is signed in, by the
   // channel's number: a project is shown in its channel's colour.
   channelColors: ReadonlyMap<number, string>;
+  // The person's Zulip channels, for choosing one without pasting a link:
+  // each with its name, the folder Zulip has it in ("" for none), whether
+  // only those invited can read it, and the link to it.
+  zulipChannels: ReadonlyArray<{
+    id: number;
+    name: string;
+    folder: string;
+    closed: boolean;
+    link: string;
+  }>;
+  // On a project's page: whether where it is discussed and kept is shown
+  // (the "!" button), whether what the parts of the page are for is (the
+  // "?" button), the meeting chosen on its timeline, and the month its
+  // calendar shows ("YYYY-MM").
+  projectInfo: boolean;
+  helpOpen: boolean;
+  timelinePlan: string | undefined;
+  calendarMonth: string | undefined;
   // The name of the channel folder Zulip has each channel in, by the
   // channel's number; a channel in none is not in it.
   channelFolders: ReadonlyMap<number, string>;
@@ -630,7 +648,9 @@ function stepForm(
     <label
       class="sri-step-by"
       title="The day it is to be done by: the next meeting of the project unless you say another"
-      >${due === "" ? "by" : "by the next meeting,"}
+      ><span class="sri-step-by-words" data-next="${due}"
+        >${due === "" ? "by" : "by the next meeting,"}</span
+      >
       <input
         class="sri-input sri-step-due"
         type="date"
@@ -1973,7 +1993,7 @@ function membersSection(view: View, project: SriProject): Html {
           .map((one) => html`<option value="${one.name}"></option>`),
       )}
     </datalist>
-    <p class="sri-row-meta sri-members-note">
+    <p class="sri-row-meta sri-members-note sri-help">
       ${
         people.some((one) => one.zulipId !== null)
           ? "Names are the organization's Zulip accounts."
@@ -2033,6 +2053,361 @@ function shareLine(view: View, project: SriProject): Html {
   </p>`;
 }
 
+// A Zulip channel by its name, in the colour Zulip gives it for this
+// person: what a project's channel is called wherever it is said.
+// `words` names it without a link to it: in a dialog, where a link would
+// be a button that sends the dialog's form.
+export function channelName(
+  view: Pick<View, "channelColors">,
+  link: string,
+  words = false,
+): Html {
+  const channel = zulipChannel(link);
+  const given = channel ? view.channelColors.get(channel.id) : undefined;
+  // Only what is a colour goes into the page.
+  const colour =
+    given !== undefined && /^#[\da-f]{3,8}$/iv.test(given) ? given : undefined;
+  return html`<span
+    class="sri-channel-name"
+    style="${colour === undefined ? "" : `color: ${colour}`}"
+    >${words ? threadLabel(link) : reference(link)}</span
+  >`;
+}
+
+// A choice among the person's Zulip channels, the private ones first:
+// `chosen` is the link of the one that is chosen now, offered also where
+// it is none of theirs; `make` adds the choice of a new private channel.
+export function channelSelect(
+  view: Pick<View, "zulipChannels">,
+  name: string,
+  chosen: string,
+  make: boolean,
+): Html {
+  const known = view.zulipChannels.some((one) => one.link === chosen);
+  const group = (label: string, closed: boolean): Html => {
+    const those = view.zulipChannels
+      .filter((one) => one.closed === closed)
+      .toSorted((one, other) => one.name.localeCompare(other.name));
+    return those.length === 0
+      ? none
+      : html`<optgroup label="${label}">
+          ${join(
+            those.map(
+              (one) =>
+                html`<option
+                  value="${one.link}"
+                  ${one.link === chosen ? html`selected` : none}
+                >
+                  ${one.name}
+                </option>`,
+            ),
+          )}
+        </optgroup>`;
+  };
+
+  return html`<select class="sri-select" name="${name}" data-channel-select>
+    <option value="">No Zulip channel</option>
+    ${
+      make
+        ? html`<option value="make">
+            Make a new private channel, named after the project
+          </option>`
+        : none
+    }
+    ${
+      chosen !== "" && chosen !== "make" && !known
+        ? html`<option value="${chosen}" selected>
+            ${threadLabel(chosen)}
+          </option>`
+        : none
+    }
+    ${group("Private channels", true)} ${group("Public channels", false)}
+  </select>`;
+}
+
+// A choice of one conversation in Zulip, found by its channel and then
+// among that channel's conversations, without a link being pasted: the
+// channels are offered by the folder Zulip has each in; the conversations
+// of the one chosen are asked of Zulip then (SriWorkspace.pickChannel). The
+// link of the conversation chosen is the value of the box named `name`.
+export function threadPick(
+  view: Pick<View, "zulipChannels">,
+  name: string,
+  chosen = "",
+): Html {
+  const folders = [
+    ...new Set(view.zulipChannels.map((one) => one.folder)),
+  ].toSorted((one, other) =>
+    one === "" ? 1 : other === "" ? -1 : one.localeCompare(other),
+  );
+  return html`<span class="sri-thread-pick" data-thread-pick>
+    <select
+      class="sri-select"
+      data-pick-channel
+      aria-label="The channel the conversation is in"
+    >
+      <option value="">Choose a channel…</option>
+      ${join(
+        folders.map(
+          (folder) =>
+            html`<optgroup label="${folder === "" ? "Other" : folder}">
+              ${join(
+                view.zulipChannels
+                  .filter((one) => one.folder === folder)
+                  .toSorted((one, other) => one.name.localeCompare(other.name))
+                  .map(
+                    (one) =>
+                      html`<option value="${one.id}" data-link="${one.link}">
+                        ${one.name}
+                      </option>`,
+                  ),
+              )}
+            </optgroup>`,
+        ),
+      )}
+    </select>
+    <select
+      class="sri-select"
+      name="${name}"
+      data-pick-topic
+      data-kept="${chosen}"
+      aria-label="The conversation"
+    >
+      ${
+        chosen === ""
+          ? html`<option value="">Then a conversation…</option>`
+          : html`<option value="">None</option>
+              <option value="${chosen}" selected>
+                ${threadLabel(chosen)}
+              </option>`
+      }
+    </select>
+  </span>`;
+}
+
+// A project's meetings on a line from its first to its last, and beside it
+// a month with the days that have a meeting marked. A meeting chosen on
+// either shows the to-dos that are due by it, the person's own first.
+function projectTimeline(view: View, project: SriProject): Html {
+  const {library} = view;
+  const dated = library.plans
+    .filter((plan) => plan.projectId === project.id && plan.date !== null)
+    .toSorted((one, other) =>
+      `${one.date}${one.time ?? ""}`.localeCompare(
+        `${other.date}${other.time ?? ""}`,
+      ),
+    );
+  const today = toDay(new Date());
+  const colour = projectColor(view, project);
+  if (dated.length === 0) {
+    return html`<section class="sri-section sri-track-section">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Timeline</h2>
+      </div>
+      <p class="sri-row-meta">
+        No meeting of this project has a day yet: once one has, it stands on a
+        line here and in the calendar beside it.
+      </p>
+    </section>`;
+  }
+
+  const chosen =
+    dated.find((plan) => plan.id === view.timelinePlan) ??
+    dated.find((plan) => plan.date! >= today) ??
+    dated.at(-1)!;
+  const at = (day: string): number => Date.parse(`${day}T12:00:00Z`);
+  const first = Math.min(at(dated[0]!.date!), at(today));
+  const last = Math.max(at(dated.at(-1)!.date!), at(today));
+  const span = Math.max(last - first, 86_400_000);
+  const place = (day: string): string =>
+    `${(4 + ((at(day) - first) / span) * 92).toFixed(2)}%`;
+  // The to-dos due by the meeting chosen: those due on its day or since
+  // the meeting before it, and those that came out of it.
+  const before = dated[dated.indexOf(chosen) - 1]?.date ?? "";
+  const due = project.tasks.filter(
+    (task) =>
+      (task.due !== null && task.due <= chosen.date! && task.due > before) ||
+      task.planId === chosen.id,
+  );
+  const mine = due.filter((task) => task.ownerId === library.me);
+  const others = due.filter((task) => task.ownerId !== library.me);
+  const line = (task: Step): Html =>
+    html`<li class="sri-track-todo ${task.done ? "sri-step-done" : ""}">
+      <span class="sri-row-title">${task.text}</span>
+      <span class="sri-row-meta"
+        >${[
+          task.ownerId === null
+            ? "unclaimed"
+            : (library.people.find((one) => one.id === task.ownerId)?.name ??
+              ""),
+          task.due === null ? "" : `due ${shortDay(task.due)}`,
+          sriStepStatuses[task.status].toLowerCase(),
+        ]
+          .filter(Boolean)
+          .join(" · ")}</span
+      >
+    </li>`;
+  // The month shown: the one asked for, or the chosen meeting's.
+  const month = /^\d{4}-\d{2}$/v.test(view.calendarMonth ?? "")
+    ? view.calendarMonth!
+    : chosen.date!.slice(0, 7);
+  const [year, monthNumber] = month.split("-").map(Number) as [number, number];
+  const days = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  // Monday first.
+  const lead =
+    (new Date(Date.UTC(year, monthNumber - 1, 1)).getUTCDay() + 6) % 7;
+  const step = (by: number): string => {
+    const moved = new Date(Date.UTC(year, monthNumber - 1 + by, 1));
+    return `${moved.getUTCFullYear()}-${String(moved.getUTCMonth() + 1).padStart(2, "0")}`;
+  };
+
+  const cells = [
+    ...Array.from({length: lead}, () => html`<span></span>`),
+    ...Array.from({length: days}, (_, index) => {
+      const day = `${month}-${String(index + 1).padStart(2, "0")}`;
+      const held = dated.filter((plan) => plan.date === day);
+      const marks = `${day === today ? "sri-cal-today" : ""} ${
+        held.some((plan) => plan.id === chosen.id) ? "sri-cal-chosen" : ""
+      }`;
+      return held.length === 0
+        ? html`<span class="sri-cal-day ${marks}">${index + 1}</span>`
+        : html`<button
+            class="sri-cal-day sri-cal-meeting ${marks}"
+            style="background: ${colour}"
+            data-act="timeline-pick"
+            data-id="${held[0]!.id}"
+            title="${held.map((plan) => plan.title).join(", ")}"
+          >
+            ${index + 1}
+          </button>`;
+    }),
+  ];
+  return html`<section class="sri-section sri-track-section">
+    <div class="sri-section-head">
+      <h2 class="sri-heading">Timeline</h2>
+      <span class="sri-count">${plural(dated.length, "meeting")}</span>
+    </div>
+    <div class="sri-track-row">
+      <div class="sri-track-side">
+        <div class="sri-track" role="list">
+          <span class="sri-track-line"></span>
+          <span
+            class="sri-track-today"
+            style="left: ${place(today)}"
+            title="Today"
+          ></span>
+          ${join(
+            dated.map(
+              (plan, index) =>
+                html`<button
+                  class="sri-track-dot ${plan.held ? "sri-track-held" : ""} ${plan.id === chosen.id ? "sri-track-chosen" : ""} ${index % 2 === 0 ? "" : "sri-track-low"}"
+                  style="left: ${place(plan.date!)}; --sri-dot: ${colour}"
+                  data-act="timeline-pick"
+                  data-id="${plan.id}"
+                  role="listitem"
+                  title="${plan.title}"
+                >
+                  <span class="sri-track-label"
+                    >${shortDay(plan.date!)}${
+                      plan.type === "plain"
+                        ? ""
+                        : ` · ${sriPlanTypes[plan.type]}`
+                    }</span
+                  >
+                </button>`,
+            ),
+          )}
+        </div>
+        <div class="sri-track-chosen-meeting">
+          <p class="sri-track-title">
+            <button
+              class="sri-link"
+              data-act="show-plan"
+              data-id="${chosen.id}"
+            >
+              ${chosen.title}
+            </button>
+            <span class="sri-row-meta"
+              >${[
+                planDayTime(chosen),
+                chosen.type === "plain" ? "" : sriPlanTypes[chosen.type],
+                chosen.held ? "held" : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}</span
+            >
+          </p>
+          ${
+            due.length === 0
+              ? html`<p class="sri-row-meta">
+                  No to-do is due by this meeting.
+                </p>`
+              : html`${
+                  mine.length === 0
+                    ? none
+                    : html`<p class="sri-track-whose">Your to-dos by then</p>
+                        <ul class="sri-track-todos">
+                          ${join(mine.map((task) => line(task)))}
+                        </ul>`
+                }
+                ${
+                  others.length === 0
+                    ? none
+                    : html`<p class="sri-track-whose">
+                          ${mine.length === 0 ? "To-dos by then" : "The others'"}
+                        </p>
+                        <ul class="sri-track-todos">
+                          ${join(others.map((task) => line(task)))}
+                        </ul>`
+                }`
+          }
+        </div>
+      </div>
+      <div class="sri-calendar">
+        <div class="sri-calendar-head">
+          <button
+            class="sri-link"
+            data-act="calendar-month"
+            data-id="${step(-1)}"
+            aria-label="The month before"
+          >
+            ‹
+          </button>
+          <span class="sri-calendar-month"
+            >${new Date(Date.UTC(year, monthNumber - 1, 1)).toLocaleDateString(
+              undefined,
+              {month: "long", year: "numeric", timeZone: "UTC"},
+            )}</span
+          >
+          <button
+            class="sri-link"
+            data-act="calendar-month"
+            data-id="${step(1)}"
+            aria-label="The month after"
+          >
+            ›
+          </button>
+        </div>
+        <div class="sri-calendar-grid">
+          ${join(
+            ["M", "T", "W", "T", "F", "S", "S"].map(
+              (name) => html`<span class="sri-cal-name">${name}</span>`,
+            ),
+          )}
+          ${join(cells)}
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+// When a meeting is, in a few words.
+function planDayTime(plan: SriPlan): string {
+  return plan.date === null
+    ? ""
+    : `${shortDay(plan.date)}${plan.time === null ? "" : `, ${plan.time}`}`;
+}
+
 function projectPanel(view: View): Html {
   const project = view.library.projects.find(
     (item) => item.id === view.projectId,
@@ -2058,19 +2433,6 @@ function projectPanel(view: View): Html {
         }
         ${
           project.channel === ""
-            ? none
-            : html`<p class="sri-lede sri-project-channel">
-                Discussed in
-                ${reference(project.channel)}${
-                  project.meetings === ""
-                    ? none
-                    : html`; its meetings are posted in
-                      ${reference(project.meetings)}`
-                }
-              </p>`
-        }
-        ${
-          project.channel === ""
             ? html`<p class="sri-lede sri-project-channel">
                 No Zulip channel yet.
                 <button
@@ -2084,7 +2446,6 @@ function projectPanel(view: View): Html {
               </p>`
             : none
         }
-        ${shareLine(view, project)}
         ${
           project.members.some(
             (member) =>
@@ -2098,6 +2459,24 @@ function projectPanel(view: View): Html {
         }
       </div>
       <div class="sri-head-actions">
+        <button
+          class="sri-round ${view.projectInfo ? "sri-round-on" : ""}"
+          data-act="project-info"
+          aria-pressed="${view.projectInfo ? "true" : "false"}"
+          aria-label="Where this project is discussed and kept"
+          title="Where this project is discussed and kept"
+        >
+          !
+        </button>
+        <button
+          class="sri-round ${view.helpOpen ? "sri-round-on" : ""}"
+          data-act="page-help"
+          aria-pressed="${view.helpOpen ? "true" : "false"}"
+          aria-label="What the parts of this page are for"
+          title="What the parts of this page are for"
+        >
+          ?
+        </button>
         <button
           class="sri-button"
           data-act="edit-project"
@@ -2142,21 +2521,106 @@ function projectPanel(view: View): Html {
         }
       </div>
     </div>
+    ${
+      view.projectInfo
+        ? html`<div class="sri-project-info" role="note">
+            ${
+              project.channel === ""
+                ? none
+                : html`<p class="sri-lede sri-project-channel">
+                    ${channelName(view, project.channel)}${
+                      project.meetings === ""
+                        ? none
+                        : html`; its meetings are posted in
+                          ${reference(project.meetings)}`
+                    }
+                  </p>`
+            }
+            ${shareLine(view, project)}
+          </div>`
+        : none
+    }
+    ${membersSection(view, project)}
+    <section class="sri-section">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Topics</h2>
+      </div>
+      ${askForm("Open a topic of this project", `ask-${project.id}`)}
+      ${join(questions.toReversed().map((item) => questionItem(view, item)))}
+    </section>
+    <section class="sri-section">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">To-dos</h2>
+        <span class="sri-count">${open} open</span>
+      </div>
+      <ul class="sri-steps">
+        ${join(
+          project.tasks.map((task) =>
+            stepRow(view, project, task, {plan: true}),
+          ),
+        )}
+      </ul>
+      ${stepForm(view, project, undefined, nextMeetingDay(view, project.id, toDay(new Date())))}
+    </section>
+    ${projectTimeline(view, project)}
+    <section class="sri-section">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Meetings</h2>
+        <span class="sri-head-links">
+          <button class="sri-link" data-act="plan-meeting" data-id="">
+            Plan a (recurring) meeting
+          </button>
+          <button
+            class="sri-link"
+            data-act="plan-sprint"
+            data-id="${project.id}"
+            title="Lays out a sprint's meetings in one go: a kick-off, a checkpoint for each week between, and a round-off"
+          >
+            Plan sprint meetings
+          </button>
+          <button
+            class="sri-link"
+            data-act="link-event"
+            data-id="${project.id}"
+            title="Make a meeting in this project, or a series, of an event that is in your Google Calendar already; nobody is invited again"
+          >
+            From Google Calendar…
+          </button>
+        </span>
+      </div>
+      ${planRows(
+        view,
+        view.library.plans.filter((plan) => plan.projectId === project.id),
+        "No meeting is planned in this project.",
+      )}
+    </section>
+    <section class="sri-section">
+      <div class="sri-section-head">
+        <h2 class="sri-heading">Artifacts</h2>
+        <button class="sri-link" data-act="upload">Add artifacts</button>
+      </div>
+      ${
+        papers.length === 0
+          ? html`<p class="sri-empty">
+              No artifacts in this project. Add files here, or choose this
+              project on an artifact's own page.
+            </p>`
+          : html`${paperHead("Kind")}
+              <ul class="sri-rows">
+                ${join(
+                  papers
+                    .toReversed()
+                    .map((paper) =>
+                      paperRow(
+                        paper,
+                        paper.kind === null ? "" : sriPaperKinds[paper.kind],
+                      ),
+                    ),
+                )}
+              </ul>`
+      }
+    </section>
     <div class="sri-columns">
-      <section class="sri-section">
-        <div class="sri-section-head">
-          <h2 class="sri-heading">To-dos</h2>
-          <span class="sri-count">${open} open</span>
-        </div>
-        <ul class="sri-steps">
-          ${join(
-            project.tasks.map((task) =>
-              stepRow(view, project, task, {plan: true}),
-            ),
-          )}
-        </ul>
-        ${stepForm(view, project, undefined, nextMeetingDay(view, project.id, toDay(new Date())))}
-      </section>
       <section class="sri-section">
         <div class="sri-section-head">
           <h2 class="sri-heading">Notes</h2>
@@ -2195,13 +2659,12 @@ function projectPanel(view: View): Html {
         }
       </section>
     </div>
-    ${membersSection(view, project)}
     <section class="sri-section sri-project-links">
       <div class="sri-section-head">
         <h2 class="sri-heading">Relevant threads and pages</h2>
         <span class="sri-count">${project.links.length}</span>
       </div>
-      <p class="sri-row-meta">
+      <p class="sri-row-meta sri-help">
         ${
           project.channel === ""
             ? "Conversations in Zulip and pages elsewhere (the wiki) that bear on this project."
@@ -2268,70 +2731,11 @@ function projectPanel(view: View): Html {
         />
         <button class="sri-button">Add</button>
       </form>
-    </section>
-    <section class="sri-section">
-      <div class="sri-section-head">
-        <h2 class="sri-heading">Meetings</h2>
-        <span class="sri-head-links">
-          <button class="sri-link" data-act="plan-meeting" data-id="">
-            Plan a (recurring) meeting
-          </button>
-          <button
-            class="sri-link"
-            data-act="plan-sprint"
-            data-id="${project.id}"
-            title="Lays out a sprint's meetings in one go: a kick-off, a checkpoint for each week between, and a round-off"
-          >
-            Plan sprint meetings
-          </button>
-          <button
-            class="sri-link"
-            data-act="link-event"
-            data-id="${project.id}"
-            title="Make a meeting in this project, or a series, of an event that is in your Google Calendar already; nobody is invited again"
-          >
-            From Google Calendar…
-          </button>
-        </span>
-      </div>
-      ${planRows(
-        view,
-        view.library.plans.filter((plan) => plan.projectId === project.id),
-        "No meeting is planned in this project.",
-      )}
-    </section>
-    <section class="sri-section">
-      <div class="sri-section-head">
-        <h2 class="sri-heading">Artifacts</h2>
-        <button class="sri-link" data-act="upload">Add artifacts</button>
-      </div>
-      ${
-        papers.length === 0
-          ? html`<p class="sri-empty">
-              No artifacts in this project. Add files here, or choose this
-              project on an artifact's own page.
-            </p>`
-          : html`${paperHead("Kind")}
-              <ul class="sri-rows">
-                ${join(
-                  papers
-                    .toReversed()
-                    .map((paper) =>
-                      paperRow(
-                        paper,
-                        paper.kind === null ? "" : sriPaperKinds[paper.kind],
-                      ),
-                    ),
-                )}
-              </ul>`
-      }
-    </section>
-    <section class="sri-section">
-      <div class="sri-section-head">
-        <h2 class="sri-heading">Topics</h2>
-      </div>
-      ${askForm("Open a topic of this project", `ask-${project.id}`)}
-      ${join(questions.toReversed().map((item) => questionItem(view, item)))}
+      <form class="sri-inline-form sri-link-pick" data-form="add-link">
+        <span class="sri-row-meta">or find a Zulip thread:</span>
+        ${threadPick(view, "text")}
+        <button class="sri-button">Add</button>
+      </form>
     </section>
   `;
 }
@@ -5241,9 +5645,10 @@ function googleLine(
     ${
       connected && !calendar
         ? html`<p class="sri-problem sri-calendar-missing">
-            This sign-in to Google is from before the app asked for your
-            calendar, so planned meetings cannot be put there or linked to its
-            events yet.
+            This sign-in to Google does not include your calendar (it is from
+            before the app asked for it, or the box for the calendar was left
+            unticked on Google's page), so planned meetings cannot be put there
+            or linked to its events yet.
             <button class="sri-button sri-small" data-act="google-sign-in">
               Allow the calendar too
             </button>

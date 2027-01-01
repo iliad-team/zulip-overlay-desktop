@@ -318,7 +318,7 @@ const tests = {
     assert.equal(app.document.querySelectorAll(".zo-sri-button").length, 2);
     assert.equal(
       app.document.querySelector(".zo-bar .zo-sri-button").textContent,
-      "→ Central Command",
+      "→ Central Command topic",
     );
     assert.equal(app.document.body.classList.contains("zo-off-sri"), false);
     // The browser extension has no SRI to hand a message to: the item is

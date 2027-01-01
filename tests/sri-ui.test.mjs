@@ -75,6 +75,7 @@ const {
   zulipSchedule,
   zulipScheduled,
   zulipScript,
+  zulipTopics,
   zulipUnschedule,
   zulipUpload,
 } = await import("../app/renderer/js/pages/sri-zulip.ts");
@@ -273,6 +274,8 @@ const shareSteps = [];
 // What the main process was asked to do with a meeting's event: the meeting
 // and what ("send", "cancel", "send-series", "cancel-series").
 const planEventAsked = [];
+// Whether a dialog stood open on the page each time that was asked.
+const planEventBehindDialog = [];
 // What the main process was asked to do with the files of shared artifacts:
 // "send" with the sign-in and the largest file the service takes, "fetch"
 // with the sign-in and the artifact. And what it then asked of the service.
@@ -837,6 +840,7 @@ Object.defineProperties(globalThis, {
           const [what] = rest;
           const zone = "Europe/Amsterdam";
           planEventAsked.push([argument, what]);
+          planEventBehindDialog.push(document.querySelector("dialog") !== null);
           switch (what) {
             case "send": {
               return sendPlanEvent(store, calendar, argument, zone);
@@ -974,6 +978,70 @@ const newProject = async (opener = '[data-act="new-project"]') => {
   $('dialog [name="planSprint"]').checked = false;
 };
 
+// In the New project dialog. Who is in the project besides the person, as
+// the pills say it; someone typed into the box for a name, which takes a
+// name that is among those offered as chosen; a topic typed and added with
+// its "+"; and the rows of the topics, each with its words, whether a
+// thread is to be made for it (undefined where it has one already) and the
+// thread it has.
+const peopleChosen = () =>
+  $$("dialog [data-people] [data-name]").map((pill) => pill.dataset.name);
+const namesOffered = () =>
+  $$("#sri-new-project-people option").map((option) => option.value);
+const typePerson = (name) => {
+  fill("dialog [data-person-input]", name);
+};
+
+const addTopic = async (words) => {
+  fill("dialog [data-topic-input]", words);
+  await click("dialog [data-topic-add]");
+};
+
+const topicRows = () => $$("dialog [data-topics] [data-topic]");
+const topicsLaid = () =>
+  topicRows().map((row) => [
+    row.querySelector("[data-topic-text]").value,
+    row.querySelector("[data-topic-create]")?.checked,
+    row.querySelector("[data-pick-topic]")?.value || row.dataset.thread,
+  ]);
+
+// Where the organization of these tests is in Zulip, and what Zulip says of
+// the person's channels there (`zulipColors`): each by its number and its
+// name, which is what a dialog offers a channel to be chosen from.
+const zulipHome = "https://alignment-theory.zulipchat.com";
+const channelsSaid = (names, more = {}) => ({
+  colors: [],
+  names,
+  origin: zulipHome,
+  ...more,
+});
+
+// Where a project is discussed and kept is said on its page once the round
+// "!" in its head is pressed, and until it is pressed again, on whichever
+// project's page is open: pressed here if it is not as asked for.
+const showInfo = async (shown = true) => {
+  const button = $('[data-act="project-info"]');
+  if ((button.getAttribute("aria-pressed") === "true") !== shown) {
+    await click(button);
+  }
+};
+
+// What a box to choose from offers, as it stands: what is offered outside
+// any group by its value and its words, and each group by its label with
+// what is offered in it.
+const offeredBy = (select) =>
+  [...select.children].map((one) =>
+    one.tagName === "OPTGROUP"
+      ? [
+          one.label,
+          [...one.children].map((option) => [
+            option.value,
+            option.textContent.replaceAll(/\s+/gv, " ").trim(),
+          ]),
+        ]
+      : [one.value, one.textContent.replaceAll(/\s+/gv, " ").trim()],
+  );
+
 // A meeting is deleted from its page: "Delete…" asks first, in a dialog,
 // which is said yes to with what is chosen in it. Left as it stands, the
 // meeting alone goes and nothing in Google Calendar is touched.
@@ -1008,6 +1076,7 @@ const zulipRuns = {
   zulipPost,
   zulipSchedule,
   zulipScheduled,
+  zulipTopics,
   zulipUnschedule,
   zulipUpload,
 };
@@ -3557,6 +3626,14 @@ test("a Zulip message arrives as a topic to look over, in Muse's words where it 
   t.assert.strictEqual(value("thread"), thread);
   t.assert.strictEqual($('dialog [name="thread"]').readOnly, true);
   t.assert.strictEqual(value("askedBy"), "Bob");
+  // Which project the topic is to be in is asked in those words.
+  t.assert.match(
+    $('dialog [name="projectId"]')
+      .closest("label")
+      .textContent.replaceAll(/\s+/gv, " ")
+      .trim(),
+    /^In which project No project( |$)/v,
+  );
   t.assert.match(text(".sri-draft-note"), /Muse is phrasing them as a topic/v);
   // Nothing is added until the person says so.
   t.assert.strictEqual(store.read().questions.length, questions);
@@ -4320,10 +4397,14 @@ test("a project has people, who are the organization's Zulip accounts", async (t
 
   // With a Zulip page open, SRI asks it when it is next looked at, in the
   // first organization there is, and knows the accounts from then on.
-  zulipSays = () => ({
-    ...accounts,
-    people: [...accounts.people, {name: "No number"}],
-  });
+  // (Asked for the person's channels, it says one: "probe study".)
+  zulipSays = (script) =>
+    ran(script).name === "zulipColors"
+      ? channelsSaid([[77, "probe study"]])
+      : {
+          ...accounts,
+          people: [...accounts.people, {name: "No number"}],
+        };
   await click('[data-workspace="zulip"]');
   await click('[data-workspace="sri"]');
   await flush();
@@ -4351,25 +4432,41 @@ test("a project has people, who are the organization's Zulip accounts", async (t
   t.assert.strictEqual(zulipRan("zulipColors").length, looks + 1);
   t.assert.deepStrictEqual(zulipRan("zulipColors").at(-1), [undefined, null]);
 
-  // Whoever makes a project is in it, as its manager. Its Zulip channel is a
-  // link that opens on the Zulip side.
+  // Whoever makes a project is in it, as its manager. Its Zulip channel is
+  // chosen among the person's channels, by name: no link is pasted, and
+  // nothing but what is offered can be chosen.
   const channel =
     "https://alignment-theory.zulipchat.com/#narrow/channel/77-probe-study";
   await click('.sri-nav-item[data-go="projects"]');
   await newProject();
   fill('dialog [name="title"]', "Probe study");
-  fill('dialog [name="channel"]', "the probe channel");
-  await submit("dialog form");
-  t.assert.match(text(".sri-dialog-error"), /must be one link/v);
-  fill('dialog [name="channel"]', channel);
+  t.assert.strictEqual($('dialog [name="channel"]').tagName, "SELECT");
+  t.assert.deepStrictEqual(offeredBy($('dialog [name="channel"]')), [
+    ["", "No Zulip channel"],
+    ["make", "Make a new private channel, named after the project"],
+    ["Public channels", [[channel, "probe study"]]],
+  ]);
+  t.assert.strictEqual($('dialog [name="channel"]').value, "");
+  await change('dialog [name="channel"]', "the probe channel");
+  t.assert.strictEqual($('dialog [name="channel"]').value, "");
+  await change('dialog [name="channel"]', channel);
   await submit("dialog form");
   const project = () =>
     library().projects.find((one) => one.title === "Probe study");
   t.assert.strictEqual(project().channel, channel);
-  t.assert.match(text(".sri-project-channel"), /Discussed in probe study/v);
+  // Where it is discussed is said once the round "!" in its head is
+  // pressed: the channel by its name, which opens on the Zulip side.
+  t.assert.strictEqual($(".sri-project-channel"), null);
+  await click('[data-act="project-info"]');
+  t.assert.strictEqual(
+    text(".sri-project-info .sri-project-channel"),
+    " probe study ",
+  );
   await click(".sri-project-channel [data-act='open-thread']");
   t.assert.strictEqual(shownThreads.at(-1), channel);
   await click('[data-workspace="sri"]');
+  await click('[data-act="project-info"]');
+  t.assert.strictEqual($(".sri-project-info"), null);
   const members = () =>
     $$(".sri-member").map((row) => [
       row
@@ -4682,11 +4779,21 @@ test("a project is shown in the colour of its Zulip channel, or in one of its ow
     }),
   }));
   /* eslint-enable camelcase */
-  // It says no folder, where Zulip names none (an older one has none).
+  // (The script is run in the Zulip page, whose address is the
+  // organization's.)
+  globalThis.location = {origin: zulipHome};
+  t.after(() => {
+    delete globalThis.location;
+  });
+  // It says no folder, where Zulip names none (an older one has none); and
+  // what each channel that has a name is called, and where the organization
+  // is, which is what a channel is chosen by and linked to with.
   t.assert.deepStrictEqual(await zulipColors(), {
     colors: [[77, "#a1b2c3"]],
     filed: [],
     folders: [],
+    names: [[77, "probe study"]],
+    origin: "https://alignment-theory.zulipchat.com",
     closed: [],
   });
   t.assert.deepStrictEqual(
@@ -5615,7 +5722,21 @@ test("a meeting has what is to be done after it and what is to be read before it
       ["Widths, again", id],
     ],
   );
-  t.assert.strictEqual(text(".sri-main h2.sri-heading"), "To-dos");
+  // (The page's parts, in their order: who is in the project first, its
+  // topics and to-dos, then its meetings on a line and in a list.)
+  t.assert.deepStrictEqual(
+    $$(".sri-main h2.sri-heading").map((heading) => heading.textContent),
+    [
+      "People",
+      "Topics",
+      "To-dos",
+      "Timeline",
+      "Meetings",
+      "Artifacts",
+      "Notes",
+      "Relevant threads and pages",
+    ],
+  );
   t.assert.deepStrictEqual(
     [
       text('[data-form="add-step"] .sri-step-by').trim(),
@@ -7210,25 +7331,34 @@ test("a meeting has a time zone, guests by email and the channel's people; a pro
   );
   // The colour Zulip gives the new channel is asked for at once.
   t.assert.strictEqual(zulipRan("zulipColors").length, colorsAsked + 1);
-  t.assert.match(
-    text(".sri-project-channel"),
-    /Discussed in Made for a meeting/v,
+  // The head says no more that it has none; what it is discussed in is
+  // said behind the "!".
+  t.assert.strictEqual($(".sri-project-channel"), null);
+  await showInfo();
+  t.assert.strictEqual(
+    text(".sri-project-info .sri-project-channel"),
+    " Made for a meeting ",
   );
+  await showInfo(false);
   await click('[data-act="delete-project"]');
   await click('[data-act="delete-project"]');
-  // A new project can have its channel made along with it, which its
-  // dialog says asks for the folder: that is asked once the project is
-  // made. Left at what is offered, the channel is made in no folder, and
-  // the page says where Zulip lists it.
+  // A new project can have its channel made along with it, which is one
+  // of the choices where its channel is chosen (here Zulip names no channel
+  // of the person's, so it is that or none): the folder is asked once the
+  // project is made. Left at what is offered, the channel is made in no
+  // folder, and the page says where Zulip lists it.
   await newProject();
   t.assert.match(
-    $('dialog [name="makeChannel"]')
-      .closest("label")
-      .textContent.replaceAll(/\s+/gv, " "),
-    /Or make a private Zulip channel for it, named after the project \(you are asked which folder it goes into\)/v,
+    squashed($('dialog [name="channel"]').closest("label")),
+    /^Its Zulip channel, where it is discussed /v,
   );
+  t.assert.deepStrictEqual(offeredBy($('dialog [name="channel"]')), [
+    ["", "No Zulip channel"],
+    ["make", "Make a new private channel, named after the project"],
+  ]);
+  t.assert.strictEqual($('dialog [name="makeChannel"]'), null);
   fill('dialog [name="title"]', "With a channel");
-  $('dialog [name="makeChannel"]').checked = true;
+  await change('dialog [name="channel"]', "make");
   await submit("dialog form");
   await wait(20);
   await flush();
@@ -7436,13 +7566,25 @@ test("a Zulip channel arrives as a project to look over, with the channel's peop
     text(".sri-draft-note"),
     /From the channel reading group\. Nothing is made until you choose Create/v,
   );
+  // (The channel is named in words: a link to it would be a button, which
+  // in a dialog sends the dialog's form.)
+  t.assert.deepStrictEqual(
+    [text(".sri-draft-note .sri-channel-name"), $(".sri-draft-note button")],
+    ["reading group", null],
+  );
   t.assert.deepStrictEqual(
     ["title", "description", "channel"].map(
       (name) => $(`dialog [name="${name}"]`).value,
     ),
     ["reading group", "What we read next", channel],
   );
-  t.assert.strictEqual($('dialog [name="makeChannel"]'), null);
+  // The channel is the one chosen where a project's channel is, by its
+  // name, though Zulip has not said that it is one of the person's; a new
+  // channel is not among the choices.
+  t.assert.deepStrictEqual(offeredBy($('dialog [name="channel"]')), [
+    ["", "No Zulip channel"],
+    [channel, "reading group"],
+  ]);
   // Nothing is made until the person says so.
   t.assert.strictEqual(store.read().projects.length, before);
   fill('dialog [name="title"]', "Reading group");
@@ -7480,10 +7622,12 @@ test("a Zulip channel arrives as a project to look over, with the channel's peop
 test("a project's page says where the project is kept, whichever way that is", (t) => {
   // The page as it is drawn for a project in each state: on the service or
   // not, taken out of it there or not, and whether the service has said
-  // that it keeps projects (undefined: not asked yet).
+  // that it keeps projects (undefined: not asked yet). Where it is kept is
+  // said once the round "!" in the page's head is pressed, which it is here
+  // unless a test says that it is not.
   const library = structuredClone(store.read());
   const project = library.projects.find((one) => one.title === "Probe study");
-  const drawn = (panel, changes, shareable) => {
+  const drawn = (panel, changes, shareable, projectInfo = true) => {
     Object.assign(project, changes);
     const page = document.createElement("div");
     page.innerHTML = panels[panel]({
@@ -7502,6 +7646,11 @@ test("a project's page says where the project is kept, whichever way that is", (
       planPeopleOpen: false,
       channelColors: new Map(),
       channelFolders: new Map(),
+      zulipChannels: [],
+      projectInfo,
+      helpOpen: false,
+      timelinePlan: undefined,
+      calendarMonth: undefined,
       otherLibraries: [],
       shareState: "Up to date at 10:15.",
       shareable,
@@ -7529,10 +7678,10 @@ test("a project's page says where the project is kept, whichever way that is", (
     return page;
   };
 
-  // The line under the project's name, and what its link does.
+  // The line under the project's head, and what its link does.
   const line = (changes, shareable) => {
     const found = drawn("project", changes, shareable).querySelector(
-      ".sri-share-line",
+      ".sri-project-info > .sri-share-line",
     );
     const link = found.querySelector("button");
     return [
@@ -7581,6 +7730,33 @@ test("a project's page says where the project is kept, whichever way that is", (
     "Not on Iliad's server: you were taken out of it there, or it was deleted there, under an earlier version of the app.",
     "",
   ]);
+  // Until the "!" is pressed none of it is said, in any state; the button
+  // says whether it is pressed.
+  for (const state of [there, waiting, out]) {
+    for (const shareable of [true, undefined, false]) {
+      const page = drawn("project", state, shareable, false);
+      t.assert.strictEqual(page.querySelector(".sri-share-line"), null);
+      t.assert.strictEqual(page.querySelector(".sri-project-info"), null);
+      t.assert.doesNotMatch(page.textContent, /Iliad's server, for|Try now/v);
+      t.assert.deepStrictEqual(
+        [
+          page.querySelector('[data-act="project-info"]').textContent.trim(),
+          page
+            .querySelector('[data-act="project-info"]')
+            .getAttribute("aria-pressed"),
+          page.querySelector('[data-act="project-info"]').title,
+        ],
+        ["!", "false", "Where this project is discussed and kept"],
+      );
+    }
+  }
+
+  t.assert.strictEqual(
+    drawn("project", there, true)
+      .querySelector('[data-act="project-info"]')
+      .getAttribute("aria-pressed"),
+    "true",
+  );
   // Nothing is said to be a project of this computer alone, in any state.
   for (const state of [there, waiting, out]) {
     for (const shareable of [true, undefined, false]) {
@@ -7623,13 +7799,13 @@ test("a project's page says where the project is kept, whichever way that is", (
     );
   }
 
-  // To an observer of it the project's page says so, under where it is
-  // kept; to its manager, a member or its scientific lead it says nothing
-  // of the kind.
+  // To an observer of it the project's page says so, in its head under
+  // its name, whether or not the "!" is pressed; to its manager, a member
+  // or its scientific lead it says nothing of the kind.
   const mine = project.members.find((one) => one.personId === library.me);
-  const observerLine = (role, as) => {
+  const observerLine = (role, as, projectInfo = true) => {
     Object.assign(mine, {role, as});
-    const found = drawn("project", there, true).querySelector(
+    const found = drawn("project", there, true, projectInfo).querySelector(
       ".sri-observer-line",
     );
     return found === null
@@ -7637,15 +7813,20 @@ test("a project's page says where the project is kept, whichever way that is", (
       : [
           found.tagName,
           found.textContent.replaceAll(/\s+/gv, " ").trim(),
-          found.previousElementSibling.classList.contains("sri-share-line"),
+          found.parentElement.className,
+          found.previousElementSibling.className,
         ];
   };
 
-  t.assert.deepStrictEqual(observerLine("member", "observer"), [
-    "P",
-    "You are an observer of this project: you read it, and change nothing in it.",
-    true,
-  ]);
+  for (const projectInfo of [true, false]) {
+    t.assert.deepStrictEqual(observerLine("member", "observer", projectInfo), [
+      "P",
+      "You are an observer of this project: you read it, and change nothing in it.",
+      "sri-head-text",
+      "sri-title",
+    ]);
+  }
+
   for (const [role, as] of [
     ["owner", ""],
     ["member", ""],
@@ -7740,6 +7921,15 @@ test("a project is saved on Iliad's server by itself, for the people in it, and 
   // app bar any more.
   t.assert.strictEqual($(".app-test"), null);
   await click(`[data-act="show-project"][data-id="${id}"]`);
+  // (Where a project is kept is said once the round "!" in its head is
+  // pressed, which it is from here on, on every project's page.)
+  t.assert.strictEqual($(".sri-share-line"), null);
+  await showInfo();
+  t.after(async () => {
+    if ($('[data-act="project-info"]')) {
+      await showInfo(false);
+    }
+  });
   t.assert.strictEqual(
     text(".sri-share-line"),
     " Not on Iliad's server yet. Not up to date: open the organization in the Zulip tab and sign in there. Try now ",
@@ -9590,9 +9780,12 @@ test("who is in a project and who is in its Zulip channel are kept the same, bot
   t.assert.deepStrictEqual(project().channelPeople, [11, 12, 13]);
   t.assert.deepStrictEqual(inProject(), [11, 12, 13]);
 
-  // Only an owner's computer does any of this: as a member, nothing.
+  // Only an owner's computer does any of this: as a member, nothing. (The
+  // way to bring the project up to date is where the page says where it is
+  // kept, behind the "!" in its head.)
   service.projects.get(id).members.set(11, "member");
   service.projects.get(id).members.set(12, "owner");
+  await showInfo();
   await click('[data-act="sync-shared"]');
   await flush();
   await flush();
@@ -9619,6 +9812,7 @@ test("who is in a project and who is in its Zulip channel are kept the same, bot
   await click('[data-act="sync-shared"]');
   await flush();
   await flush();
+  await showInfo(false);
   t.assert.deepStrictEqual(
     project().members.map((member) => member.role),
     ["owner", "owner"],
@@ -17462,7 +17656,7 @@ test("a project made of a Zulip channel says how many people it takes in, and ta
   t.assert.strictEqual(store.read().projects.length, before);
   t.assert.strictEqual(
     text(".sri-dialog-error"),
-    'The channel has 42 people, and every one of them would be in the project and get its reminders. If that is meant, tick "Yes, put all 42 people of the channel in the project". If not, give this up and make the project from New project, with those who belong in it by name.',
+    'The channel has 42 people, and every one of them would be in the project and get its reminders. If that is meant, tick "Yes, put all 42 people of the channel in the project".',
   );
   // With the box ticked the project is made, with all of them in it.
   $('dialog [name="manyPeople"]').checked = true;
@@ -20492,7 +20686,11 @@ const dropProject = async (title) => {
 
 // The Zulip page as these tests find it, unless one says otherwise: it
 // takes what is posted, numbering the messages from 901 on; it has two
-// channel folders; and it makes the channel it is asked for, number 97.
+// channel folders, and says two channels to be the person's, by name; and
+// it makes the channel it is asked for, number 97. Asked for the
+// conversations of a channel, it says those a test has put here for the
+// channel's number, and nothing for any other channel.
+const conversationsIn = new Map();
 let postedAs = 900;
 const zulipTakesAll = (script) => {
   switch (ran(script).name) {
@@ -20502,14 +20700,19 @@ const zulipTakesAll = (script) => {
     }
 
     case "zulipColors": {
-      return {
-        colors: [],
-        filed: [],
-        folders: [
-          [5, "Reading"],
-          [7, "Projects"],
+      return channelsSaid(
+        [
+          [95, "planner study"],
+          [96, "coordination study"],
         ],
-      };
+        {
+          filed: [],
+          folders: [
+            [5, "Reading"],
+            [7, "Projects"],
+          ],
+        },
+      );
     }
 
     case "zulipCreateChannel": {
@@ -20520,6 +20723,11 @@ const zulipTakesAll = (script) => {
         existed: false,
         filed: ran(script).argument.folder !== null,
       };
+    }
+
+    case "zulipTopics": {
+      const topics = conversationsIn.get(ran(script).argument);
+      return topics === undefined ? undefined : {topics};
     }
 
     default: {
@@ -20543,11 +20751,17 @@ test("the projects are listed by the channel folder Zulip has each one's channel
   const answers = {
     "/json/users/me/subscriptions": {
       subscriptions: [
-        {stream_id: 77, color: "#a1b2c3", folder_id: null},
-        {stream_id: 301, color: "#112233", folder_id: 7, invite_only: true},
-        {stream_id: 302, folder_id: 5, invite_only: false},
+        {stream_id: 77, color: "#a1b2c3", folder_id: null, name: "probe study"},
+        {
+          stream_id: 301,
+          color: "#112233",
+          folder_id: 7,
+          invite_only: true,
+          name: "tensor networks",
+        },
+        {stream_id: 302, folder_id: 5, invite_only: false, name: "reading"},
         {stream_id: 303, color: "#445566", folder_id: 3},
-        {color: "#ffffff", folder_id: 7, invite_only: true},
+        {color: "#ffffff", folder_id: 7, invite_only: true, name: "numberless"},
       ],
     },
     "/json/channel_folders": {
@@ -20565,6 +20779,12 @@ test("the projects are listed by the channel folder Zulip has each one's channel
     ok: address in answers,
     json: async () => answers[address] ?? {},
   }));
+  // (The script is run in the Zulip page, whose address is the
+  // organization's.)
+  globalThis.location = {origin: zulipHome};
+  t.after(() => {
+    delete globalThis.location;
+  });
   t.assert.deepStrictEqual(await zulipColors(), {
     colors: [
       [77, "#a1b2c3"],
@@ -20580,6 +20800,14 @@ test("the projects are listed by the channel folder Zulip has each one's channel
       [5, "Reading"],
       [7, "Projects"],
     ],
+    // What each channel is called, of those that have a number and a name,
+    // in Zulip's order; and where the organization is.
+    names: [
+      [77, "probe study"],
+      [301, "tensor networks"],
+      [302, "reading"],
+    ],
+    origin: "https://alignment-theory.zulipchat.com",
     // The channels only the people invited can read: of those Zulip says
     // so of, the ones that have a number.
     closed: [301],
@@ -20756,29 +20984,39 @@ test("a new project names its people, and then its sprint's meetings are laid ou
   );
   const value = (name) => $(`dialog [name="${name}"]`).value;
 
-  // The dialog asks who is in the project besides the person, by name, the
-  // people the app knows being offered; and it goes on to the sprint's
-  // meetings unless that is unticked.
+  // The dialog asks who is in the project besides the person: each is
+  // chosen by name among the people the app knows, who are offered, and
+  // stands above the box as a pill; and it goes on to the sprint's meetings
+  // unless that is unticked.
   await click('.sri-nav-item[data-go="projects"]');
   await click('[data-act="new-project"]');
   t.assert.strictEqual(text("dialog .sri-dialog-title"), "New project");
+  t.assert.strictEqual($('dialog [name="people"]'), null);
   t.assert.match(
-    squashed($('dialog [name="people"]').closest("label")),
-    /^Who is in it besides you: names, separated by commas$/v,
+    squashed($("dialog [data-person-input]").closest(".sri-field")),
+    /^Who is in it besides you \+$/v,
   );
-  t.assert.strictEqual(
-    $('dialog [name="people"]').getAttribute("list"),
-    "sri-new-project-people",
+  t.assert.deepStrictEqual(
+    [
+      $("dialog [data-person-input]").getAttribute("list"),
+      $("dialog [data-person-input]").placeholder,
+      $("dialog [data-person-add]").type,
+      $("dialog [data-person-add]").title,
+    ],
+    [
+      "sri-new-project-people",
+      "A name: choose from those offered",
+      "button",
+      "Put this person in the project",
+    ],
   );
-  const namesOffered = $$("#sri-new-project-people option").map(
-    (option) => option.value,
-  );
-  t.assert.deepStrictEqual(namesOffered.slice(0, 3), [
+  t.assert.deepStrictEqual(namesOffered().slice(0, 3), [
     "Noor Haddad",
     "Sam Visitor",
     "Lena Brandt",
   ]);
-  t.assert.ok(!namesOffered.includes("Ada Park"));
+  t.assert.ok(!namesOffered().includes("Ada Park"));
+  t.assert.deepStrictEqual(peopleChosen(), []);
   t.assert.strictEqual($('dialog [name="planSprint"]').checked, true);
   t.assert.strictEqual(
     squashed($('dialog [name="planSprint"]').closest("label")),
@@ -20787,24 +21025,51 @@ test("a new project names its people, and then its sprint's meetings are laid ou
   // A new project has no meetings thread to name yet.
   t.assert.strictEqual($('dialog [name="meetings"]'), null);
 
-  // A name the app does not know is refused, and nothing is made.
+  // A name the app does not know, typed and left in the box, is refused
+  // when the project is to be made, and nothing is made; whoever was chosen
+  // before stays chosen.
   const projects = library().projects.length;
   const people = library().people.length;
   fill('dialog [name="title"]', "Planner study");
-  fill('dialog [name="people"]', "Noor Haddad, Nobody Known, Lena Brandt, Who");
+  typePerson("Noor Haddad");
+  t.assert.deepStrictEqual(peopleChosen(), ["Noor Haddad"]);
+  typePerson("Nobody Known");
   await submit("dialog form");
   t.assert.strictEqual(
     text("dialog .sri-dialog-error"),
-    "Not a name the app knows: Nobody Known, Who. Choose from the names offered, or add them on the project's page.",
+    "Not a name the app knows: Nobody Known. Choose from the names offered, or add them on the project's page.",
   );
   t.assert.deepStrictEqual(
     [library().projects.length, library().people.length],
     [projects, people],
   );
-  // Names are taken however they are written, with or without spaces
-  // around them; whoever makes the project is its manager, the others its
-  // members.
-  fill('dialog [name="people"]', " noor haddad ,Lena Brandt,, ");
+  t.assert.deepStrictEqual(peopleChosen(), ["Noor Haddad"]);
+  // A name is taken however it is written, with or without spaces around
+  // it, and typed but not added it counts as added when the project is
+  // made. The project's channel is chosen among the person's, and its
+  // topics are named, each to get a thread there. Whoever makes the project
+  // is its manager, the others its members.
+  const channel =
+    "https://alignment-theory.zulipchat.com/#narrow/channel/95-planner-study";
+  const topics = library().questions.length;
+  const posts = zulipRan("zulipPost").length;
+  typePerson("  lena brandt ");
+  t.assert.deepStrictEqual(peopleChosen(), ["Noor Haddad"]);
+  await change('dialog [name="channel"]', channel);
+  t.assert.strictEqual(
+    $('dialog [name="channel"]').selectedOptions[0].textContent.trim(),
+    "planner study",
+  );
+  await addTopic("Which layers?");
+  await addTopic("   Which seeds?  ");
+  t.assert.deepStrictEqual(topicsLaid(), [
+    ["Which layers?", true, ""],
+    ["Which seeds?", true, ""],
+  ]);
+  t.assert.deepStrictEqual(
+    [library().projects.length, library().questions.length],
+    [projects, topics],
+  );
   await submit("dialog form");
   t.assert.deepStrictEqual(
     project().members.map((one) => [one.personId, one.role, one.as]),
@@ -20815,11 +21080,51 @@ test("a new project names its people, and then its sprint's meetings are laid ou
     ],
   );
   t.assert.strictEqual(library().people.length, people);
+  t.assert.strictEqual(project().channel, channel);
   t.assert.strictEqual(text(".sri-title"), " Planner study ");
+  // Each topic is opened in the project, and is a conversation in its
+  // channel, named after it, which the app makes at once.
+  t.assert.deepStrictEqual(
+    library()
+      .questions.slice(topics)
+      .map((one) => [one.text, one.detail, one.projectId]),
+    [
+      ["Which layers?", "", project().id],
+      ["Which seeds?", "", project().id],
+    ],
+  );
+  await until(() =>
+    library()
+      .questions.slice(topics)
+      .every((one) => one.threads.length === 1),
+  );
+  t.assert.deepStrictEqual(postsSince(posts), [
+    [
+      95,
+      "Which layers?",
+      "**Which layers?**\nA topic of Planner study, opened in Central Command by Ada Park.",
+    ],
+    [
+      95,
+      "Which seeds?",
+      "**Which seeds?**\nA topic of Planner study, opened in Central Command by Ada Park.",
+    ],
+  ]);
+  t.assert.deepStrictEqual(
+    library()
+      .questions.slice(topics)
+      .map((one) => one.threads.map((link) => link.replace(/\d+$/v, "N"))),
+    [
+      [`${channel}/topic/Which.20layers.3F/near/N`],
+      [`${channel}/topic/Which.20seeds.3F/near/N`],
+    ],
+  );
 
   // The first step comes up by itself once the project's page is drawn:
-  // how long the sprint runs, when it starts, what its meetings are
-  // called and are to bring, the topics to open, and the channel.
+  // how long the sprint runs, when it starts, and what its meetings are
+  // called and are to bring. It asks for no topics and no channel, which
+  // the project has from its own dialog: it says where the meetings are
+  // posted, the channel by its name.
   await wait(20);
   await flush();
   t.assert.strictEqual(
@@ -20828,8 +21133,8 @@ test("a new project names its people, and then its sprint's meetings are laid ou
   );
   t.assert.strictEqual(text("dialog [type=submit]").trim(), "Next");
   t.assert.deepStrictEqual(
-    ["weeks", "minutes", "date", "time", "title", "deliverables", "topics"].map(
-      (name) => value(name),
+    ["weeks", "minutes", "date", "time", "title", "deliverables"].map((name) =>
+      value(name),
     ),
     [
       "4",
@@ -20838,29 +21143,33 @@ test("a new project names its people, and then its sprint's meetings are laid ou
       "15:00",
       "Planner study: sprint sync",
       "",
-      "",
     ],
   );
   t.assert.deepStrictEqual(
     [$('dialog [name="weeks"]').min, $('dialog [name="weeks"]').max],
     ["2", "26"],
   );
-  t.assert.deepStrictEqual(choicesOf($('dialog [name="channel"]')), [
-    ["", "None for now"],
-    ["make", "Make a private channel for it"],
-    ["link", "Link one that is there: paste its link below"],
-  ]);
-  t.assert.strictEqual(value("channel"), "");
-  t.assert.strictEqual($("dialog [data-channel-link]").hidden, true);
-  await change('dialog [name="channel"]', "make");
-  t.assert.strictEqual($("dialog [data-channel-link]").hidden, true);
-  await change('dialog [name="channel"]', "link");
-  t.assert.strictEqual($("dialog [data-channel-link]").hidden, false);
+  t.assert.deepStrictEqual(
+    ["topics", "channel", "link"].map((name) => $(`dialog [name="${name}"]`)),
+    [null, null, null],
+  );
+  t.assert.strictEqual($("dialog [data-channel-link]"), null);
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-note"),
+    " planner study: the meetings are posted in its meetings thread. ",
+  );
+  // (The channel is named in words there, not by a link to it: a link is
+  // a button, which in a dialog would send the dialog's form.)
+  t.assert.deepStrictEqual(
+    [
+      squashed($("dialog .sri-dialog-note .sri-channel-name")),
+      $("dialog .sri-dialog-note button"),
+    ],
+    ["planner study", null],
+  );
 
-  // It runs from 2 to 26 weeks, and a channel to link is one link.
+  // It runs from 2 to 26 weeks.
   const plans = library().plans.length;
-  const topics = library().questions.length;
-  const posts = zulipRan("zulipPost").length;
   const refused = async () => {
     await submit("dialog form");
     return text("dialog .sri-dialog-error");
@@ -20876,24 +21185,13 @@ test("a new project names its people, and then its sprint's meetings are laid ou
     );
   }
 
-  fill('dialog [name="weeks"]', "4");
-  fill('dialog [name="link"]', "the planner channel");
-  t.assert.strictEqual(
-    await refused(),
-    "The Zulip channel must be one link starting https://",
-  );
   t.assert.match(text("dialog .sri-dialog-title"), /\(1 of 2\)$/v);
-
-  const channel =
-    "https://alignment-theory.zulipchat.com/#narrow/channel/95-planner-study";
-  fill('dialog [name="link"]', channel);
+  fill('dialog [name="weeks"]', "4");
   fill('dialog [name="minutes"]', "45");
   fill('dialog [name="date"]', "2027-03-01");
   fill('dialog [name="time"]', "10:30");
   fill('dialog [name="title"]', "Planner sync");
   fill('dialog [name="deliverables"]', "A probe that transfers.");
-  // One topic a line; empty lines are none.
-  fill('dialog [name="topics"]', "Which layers?\n\n   Which seeds?  \n");
   await submit("dialog form");
 
   // The second step: the meetings as they would be made, a kick-off, a
@@ -20913,12 +21211,42 @@ test("a new project names its people, and then its sprint's meetings are laid ou
     [
       library().plans.length,
       library().questions.length,
-      project().channel,
+      project().meetings,
       zulipRan("zulipPost").length,
     ],
-    [plans, topics, "", posts],
+    [plans, topics + 2, "", posts + 2],
   );
   t.assert.deepStrictEqual([value("zone"), value("place")], [localZone(), ""]);
+  // Under the meetings it asks what is to be done once they are planned:
+  // invitations through Google Calendar, or nothing beyond Central Command,
+  // which is what is chosen unless the person says otherwise.
+  t.assert.strictEqual(
+    squashed($("dialog .sri-sprint-after legend")),
+    "Once they are planned",
+  );
+  t.assert.deepStrictEqual(
+    $$('dialog [name="after"]').map((radio) => [
+      radio.type,
+      radio.value,
+      radio.checked,
+      squashed(radio.closest("label")),
+    ]),
+    [
+      [
+        "radio",
+        "google",
+        false,
+        "Accept and send Google Calendar invitations: the meetings go into your calendar as one event that repeats, with a Meet link, and Google emails the people of the project who have a Google account linked.",
+      ],
+      [
+        "radio",
+        "keep",
+        true,
+        "Accept and keep only in Central Command: nobody is invited. Any of them can be put in Google Calendar from its own page later.",
+      ],
+    ],
+  );
+  const calendarAskedBefore = planEventAsked.length;
   const laid = () =>
     $$("dialog .sri-sprint-meeting").map((row) => {
       const {at} = row.dataset;
@@ -20978,20 +21306,22 @@ test("a new project names its people, and then its sprint's meetings are laid ou
   t.assert.strictEqual(await refused(), "Meeting 1 needs a day and a name.");
   fill('dialog [name="date-0"]', "2027-03-01");
   t.assert.deepStrictEqual(
-    [library().plans.length, library().questions.length, project().channel],
-    [plans, topics, ""],
+    [library().plans.length, project().meetings],
+    [plans, ""],
   );
 
   await submit("dialog form");
   await until(() => project().meetings !== "");
   t.assert.strictEqual($("dialog"), null);
-  // The project is linked to its channel, and its page is shown, which
-  // says what was made; it goes on saying so while the threads of the
-  // topics and of the meetings are made behind it.
+  // The project's page is shown, which says what was made; it goes on
+  // saying so while the thread of the meetings is made behind it. Kept in
+  // Central Command only, as was left chosen, nothing is asked of the
+  // calendar.
   t.assert.strictEqual(project().channel, channel);
   t.assert.strictEqual(text(".sri-title"), " Planner study ");
-  const madeSaid = "4 meetings planned for Planner study, and 2 topics opened.";
+  const madeSaid = "4 meetings planned for Planner study.";
   t.assert.strictEqual(text(".sri-status"), madeSaid);
+  t.assert.strictEqual(planEventAsked.length, calendarAskedBefore);
 
   // The meetings are one series in the project: each of the type it was
   // given, with that type's parts on its agenda; under the name, of the
@@ -21070,62 +21400,31 @@ test("a new project names its people, and then its sprint's meetings are laid ou
     );
   }
 
-  // Each topic is opened in the project, and is a conversation in its
-  // channel, named after it, which the app made; the project's meetings
-  // thread was made with the meetings.
-  t.assert.deepStrictEqual(
-    library()
-      .questions.slice(topics)
-      .map((one) => [one.text, one.detail, one.projectId]),
-    [
-      ["Which layers?", "", project().id],
-      ["Which seeds?", "", project().id],
-    ],
-  );
-  await until(() =>
-    library()
-      .questions.slice(topics)
-      .every((one) => one.threads.length === 1),
-  );
+  // The project's meetings thread was made with the meetings, and no
+  // topic was opened by the planner, which opens none.
   t.assert.strictEqual(text(".sri-status"), madeSaid);
-  const sent = postsSince(posts).toSorted(([, a], [, b]) => a.localeCompare(b));
-  t.assert.deepStrictEqual(sent, [
+  t.assert.strictEqual(library().questions.length, topics + 2);
+  t.assert.deepStrictEqual(postsSince(posts + 2), [
     [
       95,
       "Meetings",
       "**The meetings of Planner study** are posted in this thread from Central Command: each as it is planned, and what it came to once it was held.",
-    ],
-    [
-      95,
-      "Which layers?",
-      "**Which layers?**\nA topic of Planner study, opened in Central Command by Ada Park.",
-    ],
-    [
-      95,
-      "Which seeds?",
-      "**Which seeds?**\nA topic of Planner study, opened in Central Command by Ada Park.",
     ],
   ]);
   t.assert.match(
     project().meetings,
     /^https:\/\/alignment-theory\.zulipchat\.com\/#narrow\/channel\/95-planner-study\/topic\/Meetings\/near\/9\d\d$/v,
   );
-  t.assert.deepStrictEqual(
-    library()
-      .questions.slice(topics)
-      .map((one) => one.threads.map((link) => link.replace(/\d+$/v, "N"))),
-    [
-      [`${channel}/topic/Which.20layers.3F/near/N`],
-      [`${channel}/topic/Which.20seeds.3F/near/N`],
-    ],
-  );
 
-  // The project's page says where it is discussed and where its meetings
-  // are posted, lists the four with what each is, and has the topics.
+  // The project's page says, behind the "!" in its head, where it is
+  // discussed and where its meetings are posted; it lists the four with
+  // what each is, and has the topics.
   await lookAgain();
+  t.assert.strictEqual($(".sri-project-channel"), null);
+  await showInfo();
   t.assert.match(
-    squashed($(".sri-project-channel")),
-    /^Discussed in planner study ?; its meetings are posted in planner study › Meetings$/v,
+    squashed($(".sri-project-info .sri-project-channel")),
+    /^planner study ?; its meetings are posted in planner study › Meetings$/v,
   );
   t.assert.deepStrictEqual(
     $$(".sri-project-channel [data-act='open-thread']").map(
@@ -21133,6 +21432,7 @@ test("a new project names its people, and then its sprint's meetings are laid ou
     ),
     [channel, project().meetings],
   );
+  await showInfo(false);
   t.assert.deepStrictEqual(
     made.map((one) => [
       squashed(
@@ -21199,10 +21499,17 @@ test("in the sprint planner's second step meetings are taken out and added: thos
   fill('dialog [name="minutes"]', "30");
   fill('dialog [name="title"]', "Third sync");
   fill('dialog [name="deliverables"]', "A plot.");
-  // Two topics to open with the sprint, one of them longer than a topic
-  // may be: 300 characters, of which 240 are kept.
+  // (The project has no channel, which the first step says, with the way
+  // to give it one; it asks for none, and for no topics.)
   const topics = library().questions.length;
-  fill('dialog [name="topics"]', `Which seeds first?\n${"seed ".repeat(60)}`);
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-note"),
+    " The project has no Zulip channel yet, so its meetings are posted nowhere: give it one with Edit on its page. ",
+  );
+  t.assert.deepStrictEqual(
+    ["topics", "channel", "link"].map((name) => $(`dialog [name="${name}"]`)),
+    [null, null, null],
+  );
   await submit("dialog form");
   t.assert.strictEqual(
     text("dialog .sri-dialog-title"),
@@ -21377,30 +21684,17 @@ test("in the sprint planner's second step meetings are taken out and added: thos
   t.assert.strictEqual(new Set(made.map((one) => one.series.id)).size, 1);
   t.assert.strictEqual(
     text(".sri-status"),
-    "2 meetings planned for Third sprint, and 2 topics opened.",
+    "2 meetings planned for Third sprint.",
   );
-  // The topics are opened in the project: the long one as its first 240
-  // characters (less the space they end on).
-  const opened = library().questions.slice(topics);
-  t.assert.deepStrictEqual(
-    opened.map((one) => [one.text, one.projectId]),
-    [
-      ["Which seeds first?", project().id],
-      ["seed ".repeat(48).trim(), project().id],
-    ],
-  );
-  t.assert.strictEqual("seed ".repeat(48).length, 240);
-  // (They go again, with the project.)
-  for (const {id} of opened) {
-    store.act({type: "delete-question", id});
-  }
+  // The planner opens no topic.
+  t.assert.strictEqual(library().questions.length, topics);
 });
 
 // What a calendar would call the first meeting of the sprint planned in
 // the test below.
 const sprintNamed = {name: undefined};
 
-test("a sprint's meetings are laid out from a project's page; a channel that is to be made for it is made once they are planned, and an observer is in none of them", async (t) => {
+test("a sprint's meetings are laid out from a project's page; in a project with no channel the planner makes none and nothing is posted, which it says, and an observer is in none of them", async (t) => {
   const service = serviceSays;
   serviceSays = () => undefined;
   zulipSays = zulipTakesAll;
@@ -21451,7 +21745,13 @@ test("a sprint's meetings are laid out from a project's page; a channel that is 
   );
   fill('dialog [name="weeks"]', "2");
   fill('dialog [name="date"]', "2027-04-05");
-  await change('dialog [name="channel"]', "make");
+  // The project has no channel: the first step says so and how it is given
+  // one, and offers to make or to link none itself.
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-note"),
+    " The project has no Zulip channel yet, so its meetings are posted nowhere: give it one with Edit on its page. ",
+  );
+  t.assert.strictEqual($('dialog [name="channel"]'), null);
   await submit("dialog form");
   t.assert.strictEqual(
     text("dialog .sri-dialog-title"),
@@ -21493,7 +21793,6 @@ test("a sprint's meetings are laid out from a project's page; a channel that is 
   await click('.sri-section [data-act="plan-sprint"]');
   fill('dialog [name="weeks"]', "2");
   fill('dialog [name="date"]', "2027-04-05");
-  await change('dialog [name="channel"]', "make");
   await submit("dialog form");
   fill('dialog [name="time-1"]', "");
   await submit("dialog form");
@@ -21535,25 +21834,43 @@ test("a sprint's meetings are laid out from a project's page; a channel that is 
   // this one.)
   sprintNamed.name = planName(library(), made[0]);
 
-  // Then the channel: which folder it goes into is asked, as whenever a
-  // channel is made for a project, and it is made with everyone of the
-  // project in it, the observer too. Its meetings thread follows.
-  t.assert.strictEqual(
-    text("dialog .sri-dialog-title"),
-    "A Zulip channel for the project",
-  );
+  // No channel is made for it by the planner, which asks for none: no
+  // dialog follows, nothing is posted, and the project has no meetings
+  // thread.
+  await wait(20);
+  await flush();
+  t.assert.strictEqual($("dialog"), null);
   t.assert.strictEqual(
     text(".sri-status"),
     "2 meetings planned for Second sprint.",
   );
   t.assert.deepStrictEqual(
-    [project().channel, zulipRan("zulipCreateChannel").length],
-    ["", channels],
+    [
+      project().channel,
+      project().meetings,
+      zulipRan("zulipCreateChannel").length,
+      zulipRan("zulipPost").length,
+    ],
+    ["", "", channels, posts],
   );
-  t.assert.strictEqual(zulipRan("zulipPost").length, posts);
+
+  // Its channel is made from its page, where the head says that it has
+  // none: which folder it goes into is asked, as whenever a channel is made
+  // for a project, and it is made with everyone of the project in it, the
+  // observer too.
+  t.assert.match(
+    text(".sri-head .sri-project-channel"),
+    /No Zulip channel yet\. Create one for it/v,
+  );
+  await click('[data-act="create-channel"]');
+  await flush();
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-title"),
+    "A Zulip channel for the project",
+  );
   $('dialog [name="folder"]').value = "5";
   await submit("dialog form");
-  await until(() => project().meetings !== "");
+  await until(() => project().channel !== "");
   t.assert.deepStrictEqual(zulipRan("zulipCreateChannel").slice(channels), [
     [
       undefined,
@@ -21569,24 +21886,13 @@ test("a sprint's meetings are laid out from a project's page; a channel that is 
     project().channel,
     "https://alignment-theory.zulipchat.com/#narrow/channel/97-Second-sprint",
   );
-  t.assert.deepStrictEqual(postsSince(posts), [
-    [
-      97,
-      "Meetings",
-      "**The meetings of Second sprint** are posted in this thread from Central Command: each as it is planned, and what it came to once it was held.",
-    ],
-  ]);
-  t.assert.match(
-    project().meetings,
-    /channel\/97-Second-sprint\/topic\/Meetings\/near\/9\d\d$/v,
-  );
   t.assert.strictEqual(
     text(".sri-status"),
     "Made the private channel Second sprint, with 3 people in it, in the folder Reading.",
   );
 
-  // With its channel there, the first step asks for none, and says where
-  // the meetings are posted.
+  // With its channel there, the first step says where the meetings are
+  // posted, the channel by its name; it asks for none.
   await lookAgain();
   await openProject("Second sprint");
   await click('.sri-section [data-act="plan-sprint"]');
@@ -21594,7 +21900,7 @@ test("a sprint's meetings are laid out from a project's page; a channel that is 
   t.assert.strictEqual($('dialog [name="link"]'), null);
   t.assert.strictEqual(
     text("dialog .sri-dialog-note"),
-    " Discussed in Second sprint: the meetings are posted in its meetings thread. ",
+    " Second sprint: the meetings are posted in its meetings thread. ",
   );
   await click("dialog [data-cancel]");
 });
@@ -21657,6 +21963,18 @@ test("a to-do is somebody's, which the page asks where one is added, and is due 
   // the browser sends. With no meeting ahead it is to be done "by" a day
   // that the person may say.
   t.assert.deepStrictEqual(asks(), ["Add a to-do", "by", ""]);
+  // (The words before the day know of no next meeting, and stay as they
+  // are whatever day is typed.)
+  const words = () => form().querySelector(".sri-step-by-words");
+  const dueBox = '.sri-main [data-form="add-step"] [name="due"]';
+  t.assert.deepStrictEqual(
+    [words().tagName, words().dataset.next, squashed(words())],
+    ["SPAN", "", "by"],
+  );
+  fill(dueBox, toDay(addDays(new Date(), 4)));
+  t.assert.strictEqual(squashed(words()), "by");
+  fill(dueBox, "");
+  t.assert.strictEqual(squashed(words()), "by");
   const whose = () => form().querySelector('select[name="owner"]');
   t.assert.deepStrictEqual(choicesOf(whose()), [
     ["", "Whose?"],
@@ -21735,16 +22053,43 @@ test("a to-do is somebody's, which the page asks where one is added, and is due 
     day(7),
     null,
   ]);
-  // Another day is said instead, or none.
+  // Another day is said instead, or none. The words before the day follow
+  // it as it is typed: they know the next meeting's day, and say "by the
+  // next meeting," only while the box holds that day; with any other day,
+  // or none, they say "by", and with the meeting's day again what they
+  // said at first.
+  t.assert.deepStrictEqual(
+    [words().dataset.next, squashed(words()), $(dueBox).value],
+    [day(7), "by the next meeting,", day(7)],
+  );
+  fill(dueBox, day(8));
+  t.assert.deepStrictEqual(asks(), ["Add a to-do", "by", day(8)]);
+  fill(dueBox, "");
+  t.assert.deepStrictEqual(asks(), ["Add a to-do", "by", ""]);
+  fill(dueBox, day(7));
+  t.assert.deepStrictEqual(asks(), [
+    "Add a to-do",
+    "by the next meeting,",
+    day(7),
+  ]);
+  // (What is typed elsewhere in the form does not change them.)
   fill(".sri-main .sri-step-input", "Book the cluster");
+  t.assert.strictEqual(squashed(words()), "by the next meeting,");
   whose().value = noor.id;
-  fill('.sri-main [data-form="add-step"] [name="due"]', day(2));
+  fill(dueBox, day(2));
+  t.assert.strictEqual(squashed(words()), "by");
   await submit('.sri-main [data-form="add-step"]');
   t.assert.deepStrictEqual(todos().at(-1), [
     "Book the cluster",
     noor.id,
     day(2),
     null,
+  ]);
+  // The form asks afresh for the next one, by the next meeting again.
+  t.assert.deepStrictEqual(asks(), [
+    "Add a to-do",
+    "by the next meeting,",
+    day(7),
   ]);
   // A meeting today is the next one; one that was held today is not.
   const today = meeting("Today", day(0));
@@ -21767,6 +22112,11 @@ test("a to-do is somebody's, which the page asks where one is added, and is due 
     "by the next meeting,",
     day(21),
   ]);
+  // (There too the words follow the day that is typed.)
+  fill(dueBox, day(9));
+  t.assert.strictEqual(squashed(words()), "by");
+  fill(dueBox, day(21));
+  t.assert.strictEqual(squashed(words()), "by the next meeting,");
   t.assert.strictEqual(whose().required, true);
   fill(".sri-main .sri-step-input", "Report the baselines");
   whose().value = noor.id;
@@ -22085,14 +22435,13 @@ test("an observer reads a project and changes nothing in it: its page says so, a
     [
       $(".sri-observer-line").tagName,
       squashed($(".sri-observer-line")),
-      $(".sri-observer-line").previousElementSibling.classList.contains(
-        "sri-share-line",
-      ),
+      // (It stands in the page's head, under the project's name.)
+      $(".sri-observer-line").parentElement.className,
     ],
     [
       "P",
       "You are an observer of this project: you read it, and change nothing in it.",
-      true,
+      "sri-head-text",
     ],
   );
 
@@ -22498,13 +22847,15 @@ test("a project's meetings are posted in one conversation of its channel: it is 
     "**The meetings of Coordination study** are posted in this thread from Central Command: each as it is planned, and what it came to once it was held.";
 
   // The project has meetings, which were not planned on the page, and
-  // names no thread for them yet: its page says where it is discussed and
-  // no more.
+  // names no thread for them yet: behind the "!" in its head, which stays
+  // pressed for this test, its page says where it is discussed and no more.
   await openProject("Coordination study");
   t.assert.strictEqual(project().meetings, "");
+  t.assert.strictEqual($(".sri-project-channel"), null);
+  await showInfo();
   t.assert.strictEqual(
-    squashed($(".sri-project-channel")),
-    "Discussed in coordination study",
+    squashed($(".sri-project-info .sri-project-channel")),
+    "coordination study",
   );
 
   // A meeting planned there: the thread is made at once, named Meetings,
@@ -22572,8 +22923,8 @@ test("a project's meetings are posted in one conversation of its channel: it is 
   // planned there makes no second thread.
   await click('.sri-lede [data-act="show-project"]');
   t.assert.match(
-    squashed($(".sri-project-channel")),
-    /^Discussed in coordination study ?; its meetings are posted in coordination study › Meetings$/v,
+    squashed($(".sri-project-info .sri-project-channel")),
+    /^coordination study ?; its meetings are posted in coordination study › Meetings$/v,
   );
   before = posts();
   await click('.sri-section [data-act="plan-meeting"]');
@@ -22582,42 +22933,88 @@ test("a project's meetings are posted in one conversation of its channel: it is 
   t.assert.notStrictEqual(second.id, first.id);
   t.assert.deepStrictEqual([posts(), project().meetings], [before, thread]);
 
-  // With Edit on the project's page another conversation is named, by a
-  // link to it: a link to something else is refused.
+  // With Edit on the project's page another conversation is named. No
+  // link is pasted: the one it has is what is chosen, and another is found
+  // by its channel and then among that channel's conversations, which
+  // Zulip is asked for when the channel is chosen.
+  conversationsIn.set(96, ["Sprint meetings", "Meetings"]);
+  t.after(() => {
+    conversationsIn.delete(96);
+  });
   await click('.sri-lede [data-act="show-project"]');
   await click('[data-act="edit-project"]');
   t.assert.strictEqual(text("dialog .sri-dialog-title"), "Edit project");
+  t.assert.strictEqual($('dialog [name="meetings"]').tagName, "SELECT");
   t.assert.strictEqual($('dialog [name="meetings"]').value, thread);
+  t.assert.deepStrictEqual(offeredBy($('dialog [name="meetings"]')), [
+    ["", "None"],
+    [thread, "coordination study › Meetings"],
+  ]);
   t.assert.match(
-    squashed($('dialog [name="meetings"]').closest("label")),
-    /^Its meetings thread: a link to the one conversation of the channel that its meetings are posted in\. Left empty, one named Meetings is made with the first meeting$/v,
+    squashed($('dialog [name="meetings"]').closest(".sri-field")),
+    /^Its meetings thread: the one conversation of the channel that its meetings are posted in\. With none chosen, one named Meetings is made with the first meeting /v,
   );
-  // (Who is in it and its sprint are not asked of a project that is there.)
-  t.assert.strictEqual($('dialog [name="people"]'), null);
+  // Its channel is the one chosen among the person's, and a new channel is
+  // not among the choices.
+  t.assert.deepStrictEqual(
+    [
+      $('dialog [name="channel"]').value,
+      [...$('dialog [name="channel"]').options].some(
+        (option) => option.value === "make",
+      ),
+    ],
+    [coordinationChannel, false],
+  );
+  // (Who is in it, its topics and its sprint are not asked of a project
+  // that is there.)
+  t.assert.strictEqual($("dialog [data-person-input]"), null);
+  t.assert.strictEqual($("dialog [data-topic-input]"), null);
   t.assert.strictEqual($('dialog [name="planSprint"]'), null);
+  const named = `${coordinationChannel}/topic/Sprint.20meetings`;
+  const topicsAsked = zulipRan("zulipTopics").length;
+  await change("dialog [data-pick-channel]", "96");
+  t.assert.deepStrictEqual(zulipRan("zulipTopics").slice(topicsAsked), [
+    [zulipHome, 96],
+  ]);
+  // The thread it has stays chosen while another is looked for, as the
+  // first thing offered; "None" gives it up.
+  t.assert.deepStrictEqual(offeredBy($('dialog [name="meetings"]')), [
+    [thread, "Keep coordination study › Meetings"],
+    ["", "None"],
+    [named, "Sprint meetings"],
+    [`${coordinationChannel}/topic/Meetings`, "Meetings"],
+  ]);
+  t.assert.strictEqual($('dialog [name="meetings"]').value, thread);
+  t.assert.strictEqual(project().meetings, thread);
+  // Nothing but a conversation is taken for the thread: were the box to
+  // hold a link to something else (nothing the person can choose does),
+  // nothing is saved, and the dialog says why.
   for (const link of [
-    "the meetings thread",
     "https://wiki.example.org/meetings",
     coordinationChannel,
   ]) {
-    fill('dialog [name="meetings"]', link);
+    const stray = document.createElement("option");
+    stray.value = link;
+    $('dialog [name="meetings"]').append(stray);
+    // eslint-disable-next-line no-await-in-loop
+    await change('dialog [name="meetings"]', link);
     // eslint-disable-next-line no-await-in-loop
     await submit("dialog form");
     t.assert.strictEqual(
       text("dialog .sri-dialog-error"),
-      "The meetings thread must be a link to one conversation of a Zulip channel.",
+      "The meetings thread must be one conversation of a Zulip channel.",
       link,
     );
+    stray.remove();
   }
 
   t.assert.strictEqual(project().meetings, thread);
-  const named = `${coordinationChannel}/topic/Sprint.20meetings`;
-  fill('dialog [name="meetings"]', named);
+  await change('dialog [name="meetings"]', named);
   await submit("dialog form");
   t.assert.strictEqual($("dialog"), null);
   t.assert.strictEqual(project().meetings, named);
   t.assert.match(
-    squashed($(".sri-project-channel")),
+    squashed($(".sri-project-info .sri-project-channel")),
     /its meetings are posted in coordination study › Sprint meetings$/v,
   );
   // A meeting not posted yet goes there; the one posted before stays in
@@ -22645,13 +23042,23 @@ test("a project's meetings are posted in one conversation of its channel: it is 
     [[96, "Meetings"]],
   );
 
-  // Emptied with Edit, the project names none again, and the next meeting
-  // posted makes one: both are the meetings of this test, which go again.
+  // With none chosen in Edit, the project names none again, and the next
+  // meeting posted makes one: both are the meetings of this test, which go
+  // again.
   await click('.sri-lede [data-act="show-project"]');
   await click('[data-act="edit-project"]');
-  fill('dialog [name="meetings"]', "");
+  t.assert.deepStrictEqual(offeredBy($('dialog [name="meetings"]')), [
+    ["", "None"],
+    [named, "coordination study › Sprint meetings"],
+  ]);
+  await change('dialog [name="meetings"]', "");
   await submit("dialog form");
   t.assert.strictEqual(project().meetings, "");
+  t.assert.strictEqual(
+    squashed($(".sri-project-info .sri-project-channel")),
+    "coordination study",
+  );
+  await showInfo(false);
   for (const one of [first, second]) {
     store.act({type: "delete-plan", id: one.id});
   }
@@ -22673,9 +23080,12 @@ test("what a person's agent left owed while no app of theirs was open, the app d
   // The round is asked for from the project's own page.
   const sync = async () => {
     await openProject("Coordination study");
+    // (The way to it is where the page says where the project is kept.)
+    await showInfo();
     await click('[data-act="sync-shared"]');
     await flush();
     await flush();
+    await showInfo(false);
   };
 
   const project = () => projectNamed("Coordination study");
@@ -22774,9 +23184,12 @@ test("an agent says yes for the person only where the person has ticked that it 
   });
   const sync = async () => {
     await openProject("Coordination study");
+    // (The way to it is where the page says where the project is kept.)
+    await showInfo();
     await click('[data-act="sync-shared"]');
     await flush();
     await flush();
+    await showInfo(false);
   };
 
   const tick = async (name, on) => {
@@ -23031,9 +23444,12 @@ test("the Agents page says what each agent was let in for and what the boxes do 
   await tick("agents-act", true);
   const sync = async () => {
     await openProject("Coordination study");
+    // (The way to it is where the page says where the project is kept.)
+    await showInfo();
     await click('[data-act="sync-shared"]');
     await flush();
     await flush();
+    await showInfo(false);
   };
 
   await sync();
@@ -23728,7 +24144,7 @@ test("a meeting says what it is to bring in a box above its agenda, and where it
   t.assert.strictEqual(plan().objectives, "");
 });
 
-test("a sign-in to Google from before the app asked for the calendar says so on the Meetings page, with one button to allow the calendar too", async (t) => {
+test("a sign-in to Google that does not include the calendar, from before the app asked for it or with its box left unticked, says so on the Meetings page, with one button to allow the calendar too", async (t) => {
   const connected = googleConnected;
   t.after(async () => {
     calendarSays = undefined;
@@ -23753,13 +24169,14 @@ test("a sign-in to Google from before the app asked for the calendar says so on 
   await shown();
   t.assert.strictEqual(line(), null);
 
-  // Signed in without the calendar: the page says what cannot be done
-  // yet, and that asking again changes nothing else.
+  // Signed in without the calendar: the page says so, with the two ways
+  // that comes about, what cannot be done yet, and that asking again
+  // changes nothing else.
   calendarSays = false;
   await shown();
   t.assert.strictEqual(
     squashed(line()),
-    "This sign-in to Google is from before the app asked for your calendar, so planned meetings cannot be put there or linked to its events yet. Allow the calendar too Google asks once more, with the calendar included; you stay signed in, and what else uses this sign-in keeps working.",
+    "This sign-in to Google does not include your calendar (it is from before the app asked for it, or the box for the calendar was left unticked on Google's page), so planned meetings cannot be put there or linked to its events yet. Allow the calendar too Google asks once more, with the calendar included; you stay signed in, and what else uses this sign-in keeps working.",
   );
   t.assert.strictEqual(line().classList.contains("sri-problem"), true);
   const allow = line().querySelector("button");
@@ -23782,6 +24199,2747 @@ test("a sign-in to Google from before the app asked for the calendar says so on 
   calendarSays = false;
   await shown();
   t.assert.strictEqual(line(), null);
+});
+
+// ------------------------------------------- channels and conversations
+
+// The Zulip page as the tests from here on find it: five channels are the
+// person's, two of them private, three of them in one of two folders, and
+// one with a colour; for the rest it is as above (it takes what is posted,
+// makes the channel it is asked for, and says the conversations a test has
+// put there for a channel).
+const toPick = {
+  channels: channelsSaid(
+    [
+      [301, "tensor networks"],
+      [302, "reading"],
+      [77, "probe study"],
+      [310, "Alpha lab"],
+      [311, "attic"],
+    ],
+    {
+      colors: [[301, "#112233"]],
+      closed: [301, 310],
+      filed: [
+        [301, 7],
+        [302, 5],
+        [310, 7],
+      ],
+      folders: [
+        [5, "Reading"],
+        [7, "Projects"],
+      ],
+    },
+  ),
+};
+const zulipToPickIn = (script) =>
+  ran(script).name === "zulipColors" ? toPick.channels : zulipTakesAll(script);
+// The link to one of them, as Zulip writes it; and to a conversation in it.
+const linkTo = (id, name) =>
+  `${zulipHome}/#narrow/channel/${id}-${name.replaceAll(" ", "-")}`;
+const privateOffered = [
+  "Private channels",
+  [
+    [linkTo(310, "Alpha lab"), "Alpha lab"],
+    [linkTo(301, "tensor networks"), "tensor networks"],
+  ],
+];
+const publicOffered = [
+  "Public channels",
+  [
+    [linkTo(311, "attic"), "attic"],
+    [linkTo(77, "probe study"), "probe study"],
+    [linkTo(302, "reading"), "reading"],
+  ],
+];
+// What a thread finder offers to find a conversation's channel among: the
+// channels by the folder Zulip has each in, those in none last.
+const foldersOffered = [
+  ["", "Choose a channel…"],
+  [
+    "Projects",
+    [
+      ["310", "Alpha lab"],
+      ["301", "tensor networks"],
+    ],
+  ],
+  ["Reading", [["302", "reading"]]],
+  [
+    "Other",
+    [
+      ["311", "attic"],
+      ["77", "probe study"],
+    ],
+  ],
+];
+
+// Enter pressed in a box. True if the box kept the browser from doing with
+// it what it otherwise does, which in a dialog is to send the dialog's form.
+const enterIn = (box) => {
+  const event = new dom.window.KeyboardEvent("keydown", {
+    key: "Enter",
+    bubbles: true,
+    cancelable: true,
+  });
+  box.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+
+test("the conversations of a channel are asked of Zulip by the channel's number: their names, the one last written in first, three hundred at most", async (t) => {
+  /* eslint-disable camelcase -- Zulip's names */
+  const asked = [];
+  let answer = {
+    ok: true,
+    json: async () => ({
+      topics: [
+        {name: "older", max_id: 5},
+        {name: "newest", max_id: 90},
+        {max_id: 70},
+        {name: "never written in"},
+        {name: "middle", max_id: 40},
+        {name: 12, max_id: 99},
+      ],
+    }),
+  };
+  t.mock.method(globalThis, "fetch", async (address) => {
+    asked.push(address);
+    return answer;
+  });
+  // One that has no name is none; one Zulip gives no last message of is
+  // last.
+  t.assert.deepStrictEqual(await zulipTopics(301), {
+    topics: ["newest", "middle", "older", "never written in"],
+  });
+  t.assert.deepStrictEqual(asked, ["/json/users/me/301/topics"]);
+  // Of a channel with more than three hundred, the three hundred last
+  // written in.
+  answer = {
+    ok: true,
+    json: async () => ({
+      topics: Array.from({length: 320}, (_, at) => ({
+        name: `conversation ${at}`,
+        max_id: at,
+      })),
+    }),
+  };
+  const many = await zulipTopics(302);
+  t.assert.deepStrictEqual(
+    [many.topics.length, many.topics[0], many.topics.at(-1)],
+    [300, "conversation 319", "conversation 20"],
+  );
+  /* eslint-enable camelcase */
+  // A channel with none, and an answer that names none or cannot be read.
+  for (const said of [{topics: []}, {}]) {
+    answer = {ok: true, json: async () => said};
+    // eslint-disable-next-line no-await-in-loop
+    t.assert.deepStrictEqual(await zulipTopics(302), {topics: []});
+  }
+
+  answer = {
+    ok: true,
+    async json() {
+      throw new Error("no JSON");
+    },
+  };
+  t.assert.deepStrictEqual(await zulipTopics(302), {topics: []});
+  // Signed out, or a channel the person cannot read: Zulip refuses, and
+  // nothing comes of it.
+  answer = {ok: false, json: async () => ({})};
+  t.assert.strictEqual(await zulipTopics(302), null);
+  // It is handed to the Zulip page as its own text, with the number.
+  t.assert.match(
+    zulipScript(zulipTopics, 301),
+    /^\(async function zulipTopics/v,
+  );
+  t.assert.ok(zulipScript(zulipTopics, 301).endsWith(")(301)"));
+  t.assert.deepStrictEqual(ran(zulipScript(zulipTopics, 301)), {
+    name: "zulipTopics",
+    argument: 301,
+  });
+});
+
+test("a project's Zulip channel is chosen by name among the person's channels, the private ones first and then the public, each kind by name; a new private channel is a choice for a new project alone, and a channel that is none of the person's stays the one chosen", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  const said = toPick.channels;
+  t.after(async () => {
+    toPick.channels = said;
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    await dropProject("Choosing study");
+  });
+  const project = () => projectNamed("Choosing study");
+  const select = () => $('dialog [name="channel"]');
+  const none = ["", "No Zulip channel"];
+  const make = ["make", "Make a new private channel, named after the project"];
+
+  // A new project: none, which is what is chosen; a new private channel;
+  // then the person's private channels and their public ones, each kind
+  // under its own heading and in the order of the names, whatever order
+  // Zulip says them in. What is chosen is the link to the channel.
+  await lookAgain();
+  await click('.sri-nav-item[data-go="projects"]');
+  await newProject();
+  t.assert.strictEqual(select().hasAttribute("data-channel-select"), true);
+  t.assert.deepStrictEqual(offeredBy(select()), [
+    none,
+    make,
+    privateOffered,
+    publicOffered,
+  ]);
+  t.assert.strictEqual(select().value, "");
+  fill('dialog [name="title"]', "Choosing study");
+  // Nothing but a link to a channel is taken for one: were the box to hold
+  // anything else (nothing the person can choose does), the project is not
+  // made, and the dialog says what to do.
+  const stray = document.createElement("option");
+  stray.value = "the reading channel";
+  select().append(stray);
+  await change('dialog [name="channel"]', "the reading channel");
+  await submit("dialog form");
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-error"),
+    "Choose the Zulip channel from those offered.",
+  );
+  t.assert.strictEqual(project(), undefined);
+  stray.remove();
+  await change('dialog [name="channel"]', linkTo(302, "reading"));
+  await submit("dialog form");
+  t.assert.strictEqual(project().channel, linkTo(302, "reading"));
+
+  // A project that is there: its channel is the one chosen, and a new
+  // channel is not among the choices. Saved as it stands, it keeps it.
+  await click('[data-act="edit-project"]');
+  t.assert.deepStrictEqual(offeredBy(select()), [
+    none,
+    privateOffered,
+    publicOffered,
+  ]);
+  t.assert.deepStrictEqual(
+    [select().value, select().selectedOptions[0].textContent.trim()],
+    [linkTo(302, "reading"), "reading"],
+  );
+  await submit("dialog form");
+  t.assert.strictEqual(project().channel, linkTo(302, "reading"));
+
+  // Its channel is none of the person's (they left it, or it was linked by
+  // someone else): it is offered all the same, by the name its link has,
+  // before the others, and is what is chosen. Saved with something else
+  // changed, the project keeps it.
+  const elsewhere = `${zulipHome}/#narrow/channel/999-elsewhere`;
+  const {id, title, description, notes, tasks} = project();
+  store.act({
+    type: "save-project",
+    id,
+    title,
+    description,
+    notes,
+    tasks,
+    channel: elsewhere,
+  });
+  await lookAgain();
+  await openProject("Choosing study");
+  await click('[data-act="edit-project"]');
+  t.assert.deepStrictEqual(offeredBy(select()), [
+    none,
+    [elsewhere, "elsewhere"],
+    privateOffered,
+    publicOffered,
+  ]);
+  t.assert.strictEqual(select().value, elsewhere);
+  fill('dialog [name="description"]', "Discussed elsewhere");
+  await submit("dialog form");
+  t.assert.deepStrictEqual(
+    [project().channel, project().description],
+    [elsewhere, "Discussed elsewhere"],
+  );
+  // Another chosen in its place, it is offered no more.
+  await click('[data-act="edit-project"]');
+  await change('dialog [name="channel"]', linkTo(310, "Alpha lab"));
+  await submit("dialog form");
+  t.assert.strictEqual(project().channel, linkTo(310, "Alpha lab"));
+  await click('[data-act="edit-project"]');
+  t.assert.deepStrictEqual(offeredBy(select()), [
+    none,
+    privateOffered,
+    publicOffered,
+  ]);
+  t.assert.strictEqual(select().value, linkTo(310, "Alpha lab"));
+  // With none chosen the project has none, which its page says.
+  await change('dialog [name="channel"]', "");
+  await submit("dialog form");
+  t.assert.strictEqual(project().channel, "");
+  t.assert.match(
+    text(".sri-head .sri-project-channel"),
+    /No Zulip channel yet\. Create one for it/v,
+  );
+
+  // A kind the person has no channel of has no heading: only public
+  // channels (Zulip says of none that it is private), or only private ones.
+  toPick.channels = channelsSaid([[302, "reading"]]);
+  await lookAgain();
+  await click('.sri-nav-item[data-go="projects"]');
+  await newProject();
+  t.assert.deepStrictEqual(offeredBy(select()), [
+    none,
+    make,
+    ["Public channels", [[linkTo(302, "reading"), "reading"]]],
+  ]);
+  await click("dialog [data-cancel]");
+  toPick.channels = channelsSaid([[301, "tensor networks"]], {closed: [301]});
+  await lookAgain();
+  await newProject();
+  t.assert.deepStrictEqual(offeredBy(select()), [
+    none,
+    make,
+    ["Private channels", [[linkTo(301, "tensor networks"), "tensor networks"]]],
+  ]);
+  await click("dialog [data-cancel]");
+});
+
+test("a dialog opened before Zulip has said which channels the person has asks for them, and is filled in when the answer comes: what was chosen and typed meanwhile stays", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    await dropProject("Early study");
+  });
+  // Zulip has named no channel yet, as a moment after the app has started;
+  // asked again, it answers when the test says.
+  const unknown = async () => {
+    zulipSays = (script) =>
+      ran(script).name === "zulipColors" ? {colors: []} : undefined;
+    await lookAgain();
+    let answer;
+    const later = new Promise((resolve) => {
+      answer = resolve;
+    });
+    zulipSays = (script) =>
+      ran(script).name === "zulipColors" ? later : zulipTakesAll(script);
+    return async () => {
+      answer(toPick.channels);
+      await flush();
+    };
+  };
+
+  const select = () => $('dialog [name="channel"]');
+  const finder = () => $("dialog [data-pick-channel]");
+  const none = ["", "No Zulip channel"];
+  const make = ["make", "Make a new private channel, named after the project"];
+
+  // The New project dialog: Zulip is asked as it opens, and meanwhile it
+  // offers no channel to choose.
+  let answered = await unknown();
+  await click('.sri-nav-item[data-go="projects"]');
+  let asked = zulipRan("zulipColors").length;
+  await newProject();
+  t.assert.strictEqual(zulipRan("zulipColors").length, asked + 1);
+  t.assert.deepStrictEqual(offeredBy(select()), [none, make]);
+  // The person goes on with it: a name, a new channel, someone in it and a
+  // topic, whose thread they begin to look for.
+  fill('dialog [name="title"]', "Typed meanwhile");
+  await change('dialog [name="channel"]', "make");
+  typePerson("Noor Haddad");
+  await addTopic("Asked meanwhile");
+  await click("dialog [data-topic-link]");
+  t.assert.deepStrictEqual(offeredBy(finder()), [["", "Choose a channel…"]]);
+  // Zulip answers: the channels are offered, in both boxes, and nothing of
+  // what the person did is lost.
+  await answered();
+  t.assert.deepStrictEqual(offeredBy(select()), [
+    none,
+    make,
+    privateOffered,
+    publicOffered,
+  ]);
+  t.assert.deepStrictEqual(offeredBy(finder()), foldersOffered);
+  t.assert.deepStrictEqual(
+    [
+      select().value,
+      $('dialog [name="title"]').value,
+      peopleChosen(),
+      topicsLaid(),
+      $("dialog [data-topic-pick]").hidden,
+    ],
+    [
+      "make",
+      "Typed meanwhile",
+      ["Noor Haddad"],
+      [["Asked meanwhile", true, ""]],
+      false,
+    ],
+  );
+  t.assert.strictEqual(zulipRan("zulipColors").length, asked + 1);
+  await click("dialog [data-cancel]");
+  // Once the channels are known a dialog asks Zulip nothing as it opens.
+  asked = zulipRan("zulipColors").length;
+  await newProject();
+  t.assert.strictEqual(zulipRan("zulipColors").length, asked);
+  t.assert.deepStrictEqual(offeredBy(select()).length, 4);
+  await click("dialog [data-cancel]");
+
+  // The Edit dialog of a project that has a channel and a meetings thread:
+  // both stay chosen while Zulip is waited for and once it has answered.
+  const channel = linkTo(302, "reading");
+  const thread = `${channel}/topic/Meetings/near/5`;
+  store.act({
+    type: "create-project",
+    title: "Early study",
+    description: "",
+    channel,
+  });
+  store.act({
+    type: "project-meetings",
+    id: projectNamed("Early study").id,
+    thread,
+  });
+  answered = await unknown();
+  await openProject("Early study");
+  asked = zulipRan("zulipColors").length;
+  // (A dialog that offers no channel asks Zulip for none.)
+  await click('.sri-section [data-act="plan-sprint"]');
+  t.assert.match(text("dialog .sri-dialog-title"), /\(1 of 2\)$/v);
+  await click("dialog [data-cancel]");
+  await flush();
+  t.assert.strictEqual(zulipRan("zulipColors").length, asked);
+  await click('[data-act="edit-project"]');
+  t.assert.strictEqual(zulipRan("zulipColors").length, asked + 1);
+  t.assert.deepStrictEqual(offeredBy(select()), [none, [channel, "reading"]]);
+  t.assert.deepStrictEqual(offeredBy(finder()), [["", "Choose a channel…"]]);
+  t.assert.deepStrictEqual(
+    [select().value, $('dialog [name="meetings"]').value],
+    [channel, thread],
+  );
+  fill('dialog [name="description"]', "Typed while waiting");
+  await answered();
+  t.assert.deepStrictEqual(offeredBy(select()), [
+    none,
+    privateOffered,
+    publicOffered,
+  ]);
+  t.assert.deepStrictEqual(offeredBy(finder()), foldersOffered);
+  t.assert.deepStrictEqual(
+    [
+      select().value,
+      $('dialog [name="meetings"]').value,
+      $('dialog [name="description"]').value,
+    ],
+    [channel, thread, "Typed while waiting"],
+  );
+  await submit("dialog form");
+  const saved = projectNamed("Early study");
+  t.assert.deepStrictEqual(
+    [saved.channel, saved.meetings, saved.description],
+    [channel, thread, "Typed while waiting"],
+  );
+});
+
+test("who is in a new project is chosen one by one, each standing above the box as a pill with a cross: from the names offered, or typed and added with + or with Enter, which adds and never creates the project", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    await dropProject("Pill study");
+  });
+  const [ada, noor, sam] = ["Ada Park", "Noor Haddad", "Sam Visitor"].map(
+    (name) => personCalled(name),
+  );
+  const box = () => $("dialog [data-person-input]");
+  const others = store
+    .read()
+    .people.filter((one) => one.id !== store.read().me)
+    .map((one) => one.name);
+  const without = (...names) => others.filter((name) => !names.includes(name));
+  const projects = store.read().projects.length;
+  const people = store.read().people.length;
+  await lookAgain();
+  await click('.sri-nav-item[data-go="projects"]');
+  await newProject();
+  fill('dialog [name="title"]', "Pill study");
+  // Everyone the app knows but the person themself is offered, and nobody
+  // is chosen yet.
+  t.assert.deepStrictEqual(namesOffered(), others);
+  t.assert.ok(others.length > 3 && !others.includes("Ada Park"));
+  t.assert.deepStrictEqual(peopleChosen(), []);
+
+  // A name chosen among those offered, which is the whole name standing in
+  // the box, is added at once: a pill with a cross, the box empty again for
+  // the next, and that name offered no more.
+  typePerson("Noor Haddad");
+  t.assert.deepStrictEqual(peopleChosen(), ["Noor Haddad"]);
+  t.assert.strictEqual(box().value, "");
+  t.assert.deepStrictEqual(namesOffered(), without("Noor Haddad"));
+  const pill = $("dialog [data-people] [data-name]");
+  const cross = pill.querySelector("[data-pill-x]");
+  t.assert.deepStrictEqual(
+    [
+      squashed(pill),
+      pill.className,
+      squashed(cross),
+      cross.type,
+      cross.getAttribute("aria-label"),
+    ],
+    ["Noor Haddad ×", "sri-pill", "×", "button", "Take Noor Haddad out again"],
+  );
+  // The beginning of a name is nobody yet: it stays in the box to be typed
+  // on.
+  typePerson("Lena");
+  t.assert.deepStrictEqual(peopleChosen(), ["Noor Haddad"]);
+  t.assert.strictEqual(box().value, "Lena");
+  // "+" adds what is typed if it is a name the app knows, however it is
+  // written, under the name as the app has it.
+  typePerson("  lena BRANDT ");
+  t.assert.deepStrictEqual(peopleChosen(), ["Noor Haddad"]);
+  await click("dialog [data-person-add]");
+  t.assert.deepStrictEqual(peopleChosen(), ["Noor Haddad", "Lena Brandt"]);
+  t.assert.strictEqual(box().value, "");
+  // Enter does the same. It is kept from the browser, which would send the
+  // dialog's form with it: no project is made by it.
+  typePerson("sam visitor");
+  t.assert.strictEqual(enterIn(box()), true);
+  await flush();
+  t.assert.deepStrictEqual(peopleChosen(), [
+    "Noor Haddad",
+    "Lena Brandt",
+    "Sam Visitor",
+  ]);
+  t.assert.strictEqual(box().value, "");
+  t.assert.deepStrictEqual(
+    namesOffered(),
+    without("Noor Haddad", "Lena Brandt", "Sam Visitor"),
+  );
+  t.assert.strictEqual(store.read().projects.length, projects);
+  t.assert.strictEqual(text("dialog .sri-dialog-title"), "New project");
+
+  // A name that is nobody's is added by neither. It stays in the box to be
+  // put right, nothing is said of it yet, and Enter still makes no project.
+  typePerson("Nobody Known");
+  t.assert.strictEqual(enterIn(box()), true);
+  await click("dialog [data-person-add]");
+  t.assert.strictEqual(peopleChosen().length, 3);
+  t.assert.strictEqual(box().value, "Nobody Known");
+  t.assert.strictEqual(text("dialog .sri-dialog-error"), "");
+  t.assert.strictEqual(store.read().projects.length, projects);
+  // Someone chosen already is in it once, and the person themself, who is
+  // in it anyway, is not put among the others: the box is emptied for
+  // either.
+  typePerson("Noor Haddad");
+  t.assert.strictEqual(peopleChosen().length, 3);
+  t.assert.strictEqual(box().value, "");
+  typePerson("Ada Park");
+  t.assert.strictEqual(box().value, "Ada Park");
+  await click("dialog [data-person-add]");
+  t.assert.strictEqual(peopleChosen().length, 3);
+  t.assert.strictEqual(box().value, "");
+  // With nothing typed neither adds anyone, and Enter makes no project.
+  t.assert.strictEqual(enterIn(box()), true);
+  await click("dialog [data-person-add]");
+  await flush();
+  t.assert.strictEqual(peopleChosen().length, 3);
+  t.assert.strictEqual(store.read().projects.length, projects);
+
+  // The cross takes someone out again, who is offered again.
+  await click(
+    $$("dialog [data-people] [data-name]")
+      .find((one) => one.dataset.name === "Lena Brandt")
+      .querySelector("[data-pill-x]"),
+  );
+  t.assert.deepStrictEqual(peopleChosen(), ["Noor Haddad", "Sam Visitor"]);
+  t.assert.deepStrictEqual(
+    namesOffered(),
+    without("Noor Haddad", "Sam Visitor"),
+  );
+  t.assert.ok(namesOffered().includes("Lena Brandt"));
+
+  // A name that is nobody's, left in the box, stops the project from being
+  // made, which says why; those chosen stay chosen.
+  typePerson("Nobody Known");
+  await submit("dialog form");
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-error"),
+    "Not a name the app knows: Nobody Known. Choose from the names offered, or add them on the project's page.",
+  );
+  t.assert.deepStrictEqual(
+    [store.read().projects.length, store.read().people.length],
+    [projects, people],
+  );
+  t.assert.deepStrictEqual(peopleChosen(), ["Noor Haddad", "Sam Visitor"]);
+  // Taken out of the box, the project is made with those chosen, in the
+  // order they were chosen in, whoever makes it being its manager.
+  typePerson("");
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(
+    projectNamed("Pill study").members.map((one) => [one.personId, one.role]),
+    [
+      [ada.id, "owner"],
+      [noor.id, "member"],
+      [sam.id, "member"],
+    ],
+  );
+  t.assert.strictEqual(store.read().people.length, people);
+});
+
+// The thread finder of a topic's row in the New project dialog: its channel
+// is chosen, which has the page ask Zulip for the channel's conversations,
+// and then one of those, or none.
+const findIn = async (row, channel, conversation) => {
+  const finder = row.querySelector("[data-pick-channel]");
+  finder.value = String(channel);
+  finder.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await flush();
+  if (conversation !== undefined) {
+    const found = row.querySelector("[data-pick-topic]");
+    found.value = conversation;
+    found.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+    await flush();
+  }
+};
+
+// What a topic's row says of its thread: whether one is to be made, and
+// whether that can be said.
+const threadMade = (row) => [
+  row.querySelector("[data-topic-create]").checked,
+  row.querySelector("[data-topic-create]").disabled,
+];
+
+test("the topics of a new project are rows in its dialog, each with its words, a cross and what becomes of its thread: one is made in the project's channel, one that is there is found and linked, or it has none", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  conversationsIn.set(301, ["Bond dimension", "Meetings", "Gauge fixing"]);
+  t.after(async () => {
+    conversationsIn.delete(301);
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    await dropProject("Row study");
+  });
+  const library = () => store.read();
+  const project = () => projectNamed("Row study");
+  const channel = linkTo(301, "tensor networks");
+  const row = (at) => topicRows()[at];
+  const words = (at) => row(at).querySelector("[data-topic-text]");
+  const input = () => $("dialog [data-topic-input]");
+  const projects = library().projects.length;
+  const topics = library().questions.length;
+  const posts = zulipRan("zulipPost").length;
+  await lookAgain();
+  await click('.sri-nav-item[data-go="projects"]');
+  await newProject();
+  fill('dialog [name="title"]', "Row study");
+  await change('dialog [name="channel"]', channel);
+  t.assert.deepStrictEqual(
+    [
+      squashed(input().closest(".sri-field")),
+      input().placeholder,
+      $("dialog [data-topic-add]").type,
+      $("dialog [data-topic-add]").title,
+      $("dialog [data-topics-note]").hidden,
+    ],
+    [
+      "Its topics +",
+      "A topic: what is to be found out or decided",
+      "button",
+      "Add this topic",
+      true,
+    ],
+  );
+  t.assert.deepStrictEqual(topicsLaid(), []);
+
+  // A topic is typed and added with "+", or with Enter, which is kept from
+  // the browser and makes no project; its words are taken without the
+  // spaces around them, and the box is empty again for the next. With
+  // nothing typed neither adds a row.
+  await addTopic("Which bond dimension?");
+  t.assert.deepStrictEqual(topicsLaid(), [["Which bond dimension?", true, ""]]);
+  t.assert.strictEqual(input().value, "");
+  fill("dialog [data-topic-input]", "  Which gauge?  ");
+  t.assert.strictEqual(enterIn(input()), true);
+  await flush();
+  t.assert.deepStrictEqual(topicsLaid(), [
+    ["Which bond dimension?", true, ""],
+    ["Which gauge?", true, ""],
+  ]);
+  t.assert.strictEqual(input().value, "");
+  await addTopic("   ");
+  t.assert.strictEqual(enterIn(input()), true);
+  await flush();
+  t.assert.strictEqual(topicRows().length, 2);
+  t.assert.strictEqual(library().projects.length, projects);
+
+  // A row: its words in a box of their own, a cross, and what becomes of
+  // its thread, which is to be made unless the person says otherwise; the
+  // way to one that is there already is folded away.
+  t.assert.deepStrictEqual(
+    [
+      words(0).tagName,
+      words(0).getAttribute("aria-label"),
+      squashed(row(0).querySelector("[data-topic-x]")),
+      row(0).querySelector("[data-topic-x]").type,
+      row(0).querySelector("[data-topic-x]").getAttribute("aria-label"),
+      squashed(row(0).querySelector(".sri-topic-thread .sri-check")),
+      row(0).querySelector("[data-topic-create]").type,
+      squashed(row(0).querySelector("[data-topic-link]")),
+      row(0).querySelector("[data-topic-link]").type,
+      row(0).querySelector("[data-topic-pick]").hidden,
+    ],
+    [
+      "INPUT",
+      "The topic",
+      "×",
+      "button",
+      "Take this topic out again",
+      "create a Zulip thread",
+      "checkbox",
+      "link a Zulip thread",
+      "button",
+      true,
+    ],
+  );
+  t.assert.deepStrictEqual(threadMade(row(0)), [true, false]);
+
+  // "link a Zulip thread" opens a finder in the row: the person's channels
+  // by folder, and, once one is chosen, its conversations, which Zulip is
+  // asked for. A conversation chosen there is the topic's thread: none is
+  // to be made, which the box says and no longer lets be ticked.
+  await click(row(1).querySelector("[data-topic-link]"));
+  t.assert.strictEqual(row(1).querySelector("[data-topic-pick]").hidden, false);
+  t.assert.strictEqual(row(0).querySelector("[data-topic-pick]").hidden, true);
+  t.assert.deepStrictEqual(
+    offeredBy(row(1).querySelector("[data-pick-channel]")),
+    foldersOffered,
+  );
+  t.assert.deepStrictEqual(
+    offeredBy(row(1).querySelector("[data-pick-topic]")),
+    [["", "Then a conversation…"]],
+  );
+  const topicsAsked = zulipRan("zulipTopics").length;
+  await findIn(row(1), 301);
+  t.assert.deepStrictEqual(zulipRan("zulipTopics").slice(topicsAsked), [
+    [zulipHome, 301],
+  ]);
+  const gauge = `${channel}/topic/Gauge.20fixing`;
+  t.assert.deepStrictEqual(
+    offeredBy(row(1).querySelector("[data-pick-topic]")),
+    [
+      ["", "Choose a conversation…"],
+      [`${channel}/topic/Bond.20dimension`, "Bond dimension"],
+      [`${channel}/topic/Meetings`, "Meetings"],
+      [gauge, "Gauge fixing"],
+    ],
+  );
+  t.assert.deepStrictEqual(threadMade(row(1)), [true, false]);
+  await findIn(row(1), 301, gauge);
+  t.assert.deepStrictEqual(threadMade(row(1)), [false, true]);
+  // The other rows are as they were.
+  t.assert.deepStrictEqual(threadMade(row(0)), [true, false]);
+  // With no conversation chosen after all, one is to be made again.
+  row(1).querySelector("[data-pick-topic]").value = "";
+  row(1)
+    .querySelector("[data-pick-topic]")
+    .dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  t.assert.deepStrictEqual(threadMade(row(1)), [true, false]);
+  row(1).querySelector("[data-pick-topic]").value = gauge;
+  row(1)
+    .querySelector("[data-pick-topic]")
+    .dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  t.assert.deepStrictEqual(threadMade(row(1)), [false, true]);
+  // Folded away again, the finder keeps what was found.
+  await click(row(1).querySelector("[data-topic-link]"));
+  t.assert.strictEqual(row(1).querySelector("[data-topic-pick]").hidden, true);
+  t.assert.deepStrictEqual(topicsLaid()[1], ["Which gauge?", false, gauge]);
+
+  // A third is to have no thread; a fourth is worded anew where it stands;
+  // a fifth is taken out with its cross; a sixth has its words emptied,
+  // which makes it none; a seventh is longer than a topic may be, and is to
+  // have no thread either. One more is typed and not added.
+  await addTopic("Which truncation?");
+  row(2).querySelector("[data-topic-create]").checked = false;
+  await addTopic("Which sweep");
+  words(3).value = "Which sweep order?";
+  await addTopic("Not a topic after all");
+  t.assert.strictEqual(topicRows().length, 5);
+  await click(row(4).querySelector("[data-topic-x]"));
+  t.assert.deepStrictEqual(
+    topicsLaid().map(([said]) => said),
+    [
+      "Which bond dimension?",
+      "Which gauge?",
+      "Which truncation?",
+      "Which sweep order?",
+    ],
+  );
+  await addTopic("Emptied");
+  words(4).value = "   ";
+  await addTopic("Too long");
+  words(5).value = "seed ".repeat(60);
+  row(5).querySelector("[data-topic-create]").checked = false;
+  fill("dialog [data-topic-input]", "Typed last");
+  // Nothing is made or posted by any of this.
+  t.assert.deepStrictEqual(
+    [
+      library().projects.length,
+      library().questions.length,
+      zulipRan("zulipPost").length,
+    ],
+    [projects, topics, posts],
+  );
+
+  // At Create each row is a topic of the new project, in the order of the
+  // rows and under the words it then has; what was typed and not added is
+  // one too, as if added.
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(project().channel, channel);
+  const opened = () => library().questions.slice(topics);
+  t.assert.deepStrictEqual(
+    opened().map((one) => [one.text, one.detail, one.projectId]),
+    [
+      "Which bond dimension?",
+      "Which gauge?",
+      "Which truncation?",
+      "Which sweep order?",
+      // (The first 240 characters, less the space they end on.)
+      "seed ".repeat(48).trim(),
+      "Typed last",
+    ].map((said) => [said, "", project().id]),
+  );
+  // Those whose box was left ticked are conversations in the project's
+  // channel, each named after its topic, which the app makes at once; the
+  // one that was found has the conversation found, and nothing is posted
+  // for it; those unticked have none.
+  await until(
+    () => opened().filter((one) => one.threads.length === 1).length === 4,
+  );
+  const opener = (said) =>
+    `**${said}**\nA topic of Row study, opened in Central Command by Ada Park.`;
+  t.assert.deepStrictEqual(postsSince(posts), [
+    [301, "Which bond dimension?", opener("Which bond dimension?")],
+    [301, "Which sweep order?", opener("Which sweep order?")],
+    [301, "Typed last", opener("Typed last")],
+  ]);
+  t.assert.deepStrictEqual(
+    opened().map((one) =>
+      one.threads.map((link) => link.replace(/\d+$/v, "N")),
+    ),
+    [
+      [`${channel}/topic/Which.20bond.20dimension.3F/near/N`],
+      [gauge],
+      [],
+      [`${channel}/topic/Which.20sweep.20order.3F/near/N`],
+      [],
+      [`${channel}/topic/Typed.20last/near/N`],
+    ],
+  );
+  // None is made for the others later either: not at the next look, and
+  // not at the page's next round.
+  await lookAgain();
+  await Promise.all(quarterMinutes.map(async (run) => run()));
+  await wait(30);
+  await flush();
+  t.assert.strictEqual(postsSince(posts).length, 3);
+  t.assert.deepStrictEqual(
+    opened().map((one) => one.threads.length),
+    [1, 1, 0, 1, 0, 1],
+  );
+});
+
+test("the topics of a new project whose channel is to be made wait for the channel: once it is there each gets its thread in it, but for one that is linked or is to have none; given up, or with no channel chosen, none is made", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  conversationsIn.set(302, ["Paper of the week"]);
+  t.after(async () => {
+    conversationsIn.delete(302);
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    for (const title of ["Made study", "Given up study", "Bare study"]) {
+      // eslint-disable-next-line no-await-in-loop
+      await dropProject(title);
+    }
+  });
+  const library = () => store.read();
+  const row = (at) => topicRows()[at];
+  const topics = library().questions.length;
+  const posts = zulipRan("zulipPost").length;
+  const channels = zulipRan("zulipCreateChannel").length;
+  const opened = (title) =>
+    library().questions.filter(
+      (one) => one.projectId === projectNamed(title).id,
+    );
+  const paper = `${linkTo(302, "reading")}/topic/Paper.20of.20the.20week`;
+  await lookAgain();
+
+  // A new project with a new channel, Noor in it, and three topics: one
+  // whose thread is to be made, one that is to have none, and one linked
+  // to a conversation that is there, in another channel.
+  await click('.sri-nav-item[data-go="projects"]');
+  await newProject();
+  fill('dialog [name="title"]', "Made study");
+  await change('dialog [name="channel"]', "make");
+  typePerson("Noor Haddad");
+  await addTopic("To be made");
+  await addTopic("To have none");
+  row(1).querySelector("[data-topic-create]").checked = false;
+  await addTopic("Linked");
+  await click(row(2).querySelector("[data-topic-link]"));
+  await findIn(row(2), 302, paper);
+  t.assert.deepStrictEqual(topicsLaid(), [
+    ["To be made", true, ""],
+    ["To have none", false, ""],
+    ["Linked", false, paper],
+  ]);
+  await submit("dialog form");
+  // The project is made, with its topics and no channel yet: nothing is
+  // made or posted in Zulip, and no topic but the linked one has a thread.
+  t.assert.deepStrictEqual(
+    [
+      projectNamed("Made study").channel,
+      zulipRan("zulipCreateChannel").length,
+      zulipRan("zulipPost").length,
+    ],
+    ["", channels, posts],
+  );
+  t.assert.deepStrictEqual(
+    opened("Made study").map((one) => [one.text, one.threads]),
+    [
+      ["To be made", []],
+      ["To have none", []],
+      ["Linked", [paper]],
+    ],
+  );
+  // Once its page is drawn the channel's folder is asked, as whenever a
+  // channel is made for a project; still nothing is posted.
+  await wait(20);
+  await flush();
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-title"),
+    "A Zulip channel for the project",
+  );
+  t.assert.deepStrictEqual(
+    [zulipRan("zulipCreateChannel").length, zulipRan("zulipPost").length],
+    [channels, posts],
+  );
+  await submit("dialog form");
+  await until(() => opened("Made study")[0].threads.length === 1);
+  // The channel is made, with the project's people in it, and then the
+  // thread of the one topic that waited for it, in that channel.
+  const made = `${zulipHome}/#narrow/channel/97-Made-study`;
+  t.assert.strictEqual(projectNamed("Made study").channel, made);
+  t.assert.deepStrictEqual(zulipRan("zulipCreateChannel").slice(channels), [
+    [
+      undefined,
+      {name: "Made study", description: "", members: [11, 12], folder: null},
+    ],
+  ]);
+  t.assert.deepStrictEqual(postsSince(posts), [
+    [
+      97,
+      "To be made",
+      "**To be made**\nA topic of Made study, opened in Central Command by Ada Park.",
+    ],
+  ]);
+  t.assert.deepStrictEqual(
+    opened("Made study").map((one) =>
+      one.threads.map((link) => link.replace(/\d+$/v, "N")),
+    ),
+    [[`${made}/topic/To.20be.20made/near/N`], [], [paper]],
+  );
+  // Its sprint was not to be planned: nothing more is asked.
+  await wait(20);
+  await flush();
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(library().questions.length, topics + 3);
+
+  // The channel given up where its folder is asked: the project has none,
+  // its topic no thread, and nothing is posted. Its sprint, which was to
+  // be planned, is gone on to, and says that the project has no channel.
+  await click('.sri-nav-item[data-go="projects"]');
+  await click('[data-act="new-project"]');
+  fill('dialog [name="title"]', "Given up study");
+  await change('dialog [name="channel"]', "make");
+  await addTopic("Waits in vain");
+  await submit("dialog form");
+  await wait(20);
+  await flush();
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-title"),
+    "A Zulip channel for the project",
+  );
+  await click("dialog [data-cancel]");
+  await wait(20);
+  await flush();
+  t.assert.deepStrictEqual(
+    [
+      projectNamed("Given up study").channel,
+      opened("Given up study").map((one) => [one.text, one.threads]),
+      zulipRan("zulipCreateChannel").length,
+      zulipRan("zulipPost").length,
+    ],
+    ["", [["Waits in vain", []]], channels + 1, posts + 1],
+  );
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-title"),
+    "Plan sprint meetings: Given up study (1 of 2)",
+  );
+  t.assert.match(
+    text("dialog .sri-dialog-note"),
+    /^ The project has no Zulip channel yet, so its meetings are posted nowhere/v,
+  );
+  await click("dialog [data-cancel]");
+  await flush();
+
+  // A project with no channel: its topic is opened, and no thread is made
+  // for it, though its box was left ticked; nothing more is asked.
+  await click('.sri-nav-item[data-go="projects"]');
+  await newProject();
+  fill('dialog [name="title"]', "Bare study");
+  t.assert.strictEqual($('dialog [name="channel"]').value, "");
+  await addTopic("No channel, no thread");
+  t.assert.deepStrictEqual(threadMade(row(0)), [true, false]);
+  await submit("dialog form");
+  await wait(20);
+  await flush();
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(
+    [
+      projectNamed("Bare study").channel,
+      opened("Bare study").map((one) => [one.text, one.threads]),
+      zulipRan("zulipCreateChannel").length,
+      zulipRan("zulipPost").length,
+    ],
+    ["", [["No channel, no thread", []]], channels + 1, posts + 1],
+  );
+});
+
+test("a project made of a Zulip channel starts with a topic for each of the channel's conversations, which is its thread, but for the one its meetings are posted in: any of them is taken out before the project is made, and where Zulip cannot be asked there are none", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  t.after(async () => {
+    conversationsIn.delete(302);
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    await dropProject("reading");
+  });
+  const library = () => store.read();
+  const channel = linkTo(302, "reading");
+  const threadOf = (name) =>
+    `${channel}/topic/${encodeURIComponent(name).replaceAll("%", ".")}`;
+  const note = () => $("dialog [data-topics-note]");
+  const row = (at) => topicRows()[at];
+  // The channel is picked on the Zulip side: Ada and Noor are in it.
+  const drafted = async () => {
+    await click('[data-workspace="zulip"]');
+    heard["sri-draft-project"](
+      {},
+      {
+        title: "reading",
+        description: "What we read",
+        channel,
+        members: [11, 12],
+      },
+    );
+    await flush();
+  };
+
+  const projects = library().projects.length;
+  const topics = library().questions.length;
+  const posts = zulipRan("zulipPost").length;
+  await lookAgain();
+
+  // Zulip cannot be asked (no tab of the organization is open, or it
+  // refuses): the dialog says so under where its topics are, and has none;
+  // one is added by hand all the same.
+  let topicsAsked = zulipRan("zulipTopics").length;
+  await drafted();
+  t.assert.strictEqual(
+    text("dialog .sri-dialog-title"),
+    "Project from a Zulip channel",
+  );
+  t.assert.deepStrictEqual(zulipRan("zulipTopics").slice(topicsAsked), [
+    [zulipHome, 302],
+  ]);
+  t.assert.deepStrictEqual(
+    [note().hidden, note().textContent, topicsLaid()],
+    [
+      false,
+      "Zulip could not be asked for the channel's conversations: add topics by hand, or later.",
+      [],
+    ],
+  );
+  await addTopic("Added by hand");
+  t.assert.deepStrictEqual(topicsLaid(), [["Added by hand", true, ""]]);
+  await click("dialog [data-cancel]");
+  zulipSays = (script) => {
+    if (ran(script).name === "zulipTopics") {
+      throw new Error("The Zulip page went away.");
+    }
+
+    return zulipToPickIn(script);
+  };
+
+  await drafted();
+  t.assert.deepStrictEqual(
+    [note().textContent, topicsLaid()],
+    [
+      "Zulip could not be asked for the channel's conversations: add topics by hand, or later.",
+      [],
+    ],
+  );
+  await click("dialog [data-cancel]");
+
+  // A channel with no conversation yet, or with none but the one its
+  // meetings are posted in: the dialog says that it has none.
+  zulipSays = zulipToPickIn;
+  for (const none of [[], ["Meetings"]]) {
+    conversationsIn.set(302, none);
+    // eslint-disable-next-line no-await-in-loop
+    await drafted();
+    t.assert.deepStrictEqual(
+      [note().hidden, note().textContent, topicsLaid()],
+      [false, "The channel has no conversations yet.", []],
+    );
+    // eslint-disable-next-line no-await-in-loop
+    await click("dialog [data-cancel]");
+  }
+
+  // While Zulip is asked the dialog says so, and the person goes on with
+  // it: what they add meanwhile stays, and the channel's conversations
+  // follow it.
+  conversationsIn.set(302, [
+    "Paper of the week",
+    "Meetings",
+    "Scheduling",
+    "Old business",
+  ]);
+  let answer;
+  const later = new Promise((resolve) => {
+    answer = resolve;
+  });
+  zulipSays = (script) =>
+    ran(script).name === "zulipTopics" ? later : zulipToPickIn(script);
+  await drafted();
+  t.assert.deepStrictEqual(
+    [note().hidden, note().textContent, topicsLaid()],
+    [false, "Asking Zulip for the channel's conversations…", []],
+  );
+  await addTopic("Who presents next?");
+  answer({topics: conversationsIn.get(302)});
+  await flush();
+  // A topic for each conversation, under the conversation's name, in
+  // Zulip's order: it has that conversation as its thread, which the row
+  // says in place of the choice of making or linking one. The one named
+  // Meetings is the project's meetings thread, and no topic.
+  t.assert.deepStrictEqual(topicsLaid(), [
+    ["Who presents next?", true, ""],
+    ["Paper of the week", undefined, threadOf("Paper of the week")],
+    ["Scheduling", undefined, threadOf("Scheduling")],
+    ["Old business", undefined, threadOf("Old business")],
+  ]);
+  t.assert.strictEqual(
+    note().textContent,
+    "A topic for each of the channel's 3 conversations, which is its thread: take out with × what is no topic of the project.",
+  );
+  t.assert.deepStrictEqual(
+    [1, 2, 3].map((at) => [
+      squashed(row(at).querySelector(".sri-topic-thread")),
+      row(at).querySelector("[data-topic-link]"),
+      row(at).querySelector("[data-thread-pick]"),
+    ]),
+    [
+      ["its thread: reading › Paper of the week", null, null],
+      ["its thread: reading › Scheduling", null, null],
+      ["its thread: reading › Old business", null, null],
+    ],
+  );
+  // The channel is the one chosen where a project's channel is, and the
+  // channel's people who are known here are said to be put in the project.
+  t.assert.strictEqual($('dialog [name="channel"]').value, channel);
+  t.assert.match(
+    text(".sri-draft-note"),
+    /^ From the channel reading\. Nothing is made until you choose Create\. .* the 1 person in the channel is put in the project/v,
+  );
+  // (The channel, which is the person's, is named in its colour, if Zulip
+  // gives it one: this one has none.)
+  t.assert.strictEqual(
+    $(".sri-draft-note .sri-channel-name").getAttribute("style"),
+    "",
+  );
+  // One conversation is no topic of the project and is taken out; another
+  // is worded anew. Nothing is made until the person says so.
+  await click(row(3).querySelector("[data-topic-x]"));
+  row(1).querySelector("[data-topic-text]").value = "What we read this week";
+  t.assert.deepStrictEqual(
+    [library().projects.length, library().questions.length],
+    [projects, topics],
+  );
+  $('dialog [name="planSprint"]').checked = false;
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  const made = projectNamed("reading");
+  t.assert.deepStrictEqual(
+    [
+      made.channel,
+      made.description,
+      made.members.map(
+        (one) => library().people.find((each) => each.id === one.personId).name,
+      ),
+    ],
+    [channel, "What we read", ["Ada Park", "Noor Haddad"]],
+  );
+  // The topics are opened in it: each of the channel's with its
+  // conversation, for which nothing is posted; the one added by hand gets
+  // a thread of its own in the channel.
+  const opened = () => library().questions.slice(topics);
+  await until(() => opened()[0]?.threads.length === 1);
+  t.assert.deepStrictEqual(
+    opened().map((one) => [
+      one.text,
+      one.projectId,
+      one.threads.map((link) => link.replace(/\/near\/\d+$/v, "/near/N")),
+    ]),
+    [
+      [
+        "Who presents next?",
+        made.id,
+        [`${threadOf("Who presents next?")}/near/N`],
+      ],
+      ["What we read this week", made.id, [threadOf("Paper of the week")]],
+      ["Scheduling", made.id, [threadOf("Scheduling")]],
+    ],
+  );
+  t.assert.deepStrictEqual(postsSince(posts), [
+    [
+      302,
+      "Who presents next?",
+      "**Who presents next?**\nA topic of reading, opened in Central Command by Ada Park.",
+    ],
+  ]);
+  // The project names no meetings thread of its own by this.
+  t.assert.strictEqual(made.meetings, "");
+  await dropProject("reading");
+
+  // The dialog given up while Zulip is still asked: what comes back goes
+  // nowhere, and a dialog opened after it has none of it.
+  let late;
+  const lost = new Promise((resolve) => {
+    late = resolve;
+  });
+  zulipSays = (script) =>
+    ran(script).name === "zulipTopics" ? lost : zulipToPickIn(script);
+  await drafted();
+  await click("dialog [data-cancel]");
+  await click('.sri-nav-item[data-go="projects"]');
+  await newProject();
+  late({topics: ["Paper of the week"]});
+  await flush();
+  t.assert.deepStrictEqual(topicsLaid(), []);
+  t.assert.strictEqual($("dialog [data-topics-note]").hidden, true);
+  await click("dialog [data-cancel]");
+
+  // Of a channel with many conversations, the sixty last written in are
+  // offered as topics, which the dialog counts.
+  zulipSays = zulipToPickIn;
+  conversationsIn.set(
+    302,
+    Array.from({length: 70}, (_, at) => `Conversation ${at + 1}`),
+  );
+  topicsAsked = zulipRan("zulipTopics").length;
+  await drafted();
+  t.assert.strictEqual(zulipRan("zulipTopics").length, topicsAsked + 1);
+  t.assert.deepStrictEqual(
+    [topicRows().length, topicsLaid()[0][0], topicsLaid().at(-1)[0]],
+    [60, "Conversation 1", "Conversation 60"],
+  );
+  t.assert.match(
+    note().textContent,
+    /^A topic for each of the channel's 60 conversations, /v,
+  );
+  await click("dialog [data-cancel]");
+  t.assert.strictEqual(library().projects.length, projects);
+});
+
+test("Enter in the words of a topic that stands in the New project dialog does not create the project either", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    await dropProject("Entered study");
+  });
+  await lookAgain();
+  await click('.sri-nav-item[data-go="projects"]');
+  await newProject();
+  fill('dialog [name="title"]', "Entered study");
+  await addTopic("Which seeds");
+  // The topic is worded anew where it stands, and Enter is pressed there,
+  // as it is in the box the topic was typed into: the browser, which sends
+  // a dialog's form at Enter in one of its one-line boxes, is kept from it.
+  const words = $("dialog [data-topic-text]");
+  words.value = "Which seeds first?";
+  t.assert.strictEqual(enterIn(words), true);
+  await flush();
+  t.assert.strictEqual(projectNamed("Entered study"), undefined);
+  t.assert.deepStrictEqual(topicsLaid(), [["Which seeds first?", true, ""]]);
+});
+
+// What the calendar was asked to call the one event that the sprint's
+// meetings of the test below are in it as.
+const sprintInvited = {name: undefined};
+
+test("the sprint planner's invitations are asked of the calendar once, after its dialog is shut: for the first of the meetings made, and with it all of them as one event that repeats, or for a single meeting that meeting's own event; kept in Central Command only, or given up, nothing is asked", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    if (projectNamed("Invited sprint")) {
+      await cleared();
+    }
+
+    await dropProject("Invited sprint");
+  });
+  const library = () => store.read();
+  const project = () => projectNamed("Invited sprint");
+  const made = () =>
+    library()
+      .plans.filter((one) => one.projectId === project().id)
+      .toSorted((a, b) => a.date.localeCompare(b.date));
+  const day = (days) => toDay(addDays(new Date(), days));
+  // The second step of the planner, for a sprint of so many weeks that
+  // begins in two weeks.
+  const laidOut = async (weeks) => {
+    await openProject("Invited sprint");
+    await click('.sri-section [data-act="plan-sprint"]');
+    fill('dialog [name="weeks"]', weeks);
+    fill('dialog [name="date"]', day(14));
+    await submit("dialog form");
+    t.assert.match(text("dialog .sri-dialog-title"), /\(2 of 2\)$/v);
+  };
+
+  const after = () =>
+    $$('dialog [name="after"]').map((radio) => [radio.value, radio.checked]);
+  const settled = async () => {
+    await wait(30);
+    await flush();
+  };
+
+  // (They go again between the parts of this test, whether or not they
+  // are in the calendar, which here is nobody's.)
+  const cleared = async () => {
+    const {id} = project();
+    store.change((draft) => {
+      draft.plans = draft.plans.filter((one) => one.projectId !== id);
+    });
+    await lookAgain();
+  };
+
+  store.act({type: "create-project", title: "Invited sprint", description: ""});
+  store.act({type: "add-member", id: project().id, name: "Noor Haddad"});
+  await lookAgain();
+  const plans = library().plans.length;
+
+  // One of the two is chosen, never both. With invitations chosen and the
+  // planner given up, nothing is made and the calendar is asked nothing.
+  await laidOut("2");
+  t.assert.deepStrictEqual(after(), [
+    ["google", false],
+    ["keep", true],
+  ]);
+  await click('dialog [name="after"][value="google"]');
+  t.assert.deepStrictEqual(after(), [
+    ["google", true],
+    ["keep", false],
+  ]);
+  let asked = planEventAsked.length;
+  await click("dialog [data-cancel]");
+  await settled();
+  t.assert.deepStrictEqual(
+    [library().plans.length, planEventAsked.length],
+    [plans, asked],
+  );
+
+  // Kept in Central Command only, which is what is chosen unless the
+  // person says otherwise: the meetings are made, none has an event, and
+  // the calendar is asked nothing.
+  await laidOut("2");
+  await submit("dialog form");
+  await settled();
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(
+    [made().map((one) => one.event), planEventAsked.length],
+    [[null, null], asked],
+  );
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "2 meetings planned for Invited sprint.",
+  );
+  await cleared();
+
+  // With invitations, three meetings: the calendar is asked once, for the
+  // first of them and as for a series, when the dialog is shut and not
+  // while it stands open. They are then one event that repeats, which the
+  // page says.
+  await laidOut("3");
+  await click('dialog [name="after"][value="google"]');
+  asked = planEventAsked.length;
+  const events = calendarAsked.length;
+  await submit("dialog form");
+  await until(() => made().every((one) => one.event !== null));
+  await settled();
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(made().length, 3);
+  t.assert.deepStrictEqual(planEventAsked.slice(asked), [
+    [made()[0].id, "send-series"],
+  ]);
+  t.assert.deepStrictEqual(planEventBehindDialog.slice(asked), [false]);
+  t.assert.strictEqual(new Set(made().map((one) => one.series.id)).size, 1);
+  t.assert.strictEqual(new Set(made().map((one) => one.event.master)).size, 1);
+  t.assert.notStrictEqual(made()[0].event.master, "");
+  // One event was made in the calendar, not one for each meeting. (What
+  // it is called there is held against what it should be in the test after
+  // this one, so that this one goes on.)
+  const masters = calendarAsked
+    .slice(events)
+    .filter(([kind, id]) => kind === "save" && id === null);
+  t.assert.strictEqual(masters.length, 1);
+  [[, , sprintInvited.name]] = masters;
+  t.assert.match(sprintInvited.name, /Invited sprint: sprint sync$/v);
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "The series is in Google Calendar as one event that repeats. Google tells those invited.",
+  );
+  await cleared();
+
+  // With invitations, one meeting, the others taken out: the calendar is
+  // asked once for that meeting's own event.
+  await laidOut("2");
+  await click($("dialog .sri-sprint-meeting [data-drop]"));
+  t.assert.strictEqual(text("dialog [type=submit]").trim(), "Plan 1 meeting");
+  await click('dialog [name="after"][value="google"]');
+  asked = planEventAsked.length;
+  const saved = calendarAsked.length;
+  await submit("dialog form");
+  await until(() => made().length === 1 && made()[0].event !== null);
+  await settled();
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(planEventAsked.slice(asked), [
+    [made()[0].id, "send"],
+  ]);
+  t.assert.deepStrictEqual(planEventBehindDialog.slice(asked), [false]);
+  t.assert.deepStrictEqual(
+    [made()[0].series, made()[0].date, made()[0].type],
+    [null, day(21), "roundoff"],
+  );
+  t.assert.deepStrictEqual(
+    calendarAsked.slice(saved).map(([kind, id]) => [kind, id]),
+    [["save", null]],
+  );
+  t.assert.strictEqual(
+    text(".sri-status"),
+    "In Google Calendar. Google tells those invited.",
+  );
+});
+
+test("a sprint's meetings that go into the calendar from the planner, under the name the planner offers for them, are one event there that names their project once", (t) => {
+  // The planner offers "Invited sprint: sprint sync" as what the meetings
+  // are called, which was left as it was: the event that repeats is called
+  // that, and not the project's name before it a second time.
+  t.assert.strictEqual(sprintInvited.name, "Invited sprint: sprint sync");
+});
+
+test('a project\'s page says where the project is discussed and kept once the round "!" in its head is pressed, and what its parts are for once the "?" is: each stays pressed, from page to page, until it is pressed again', async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    await dropProject("Round study");
+    await dropProject("Plain study");
+  });
+  const channel = linkTo(301, "tensor networks");
+  const thread = `${channel}/topic/Meetings/near/7`;
+  store.act({
+    type: "create-project",
+    title: "Round study",
+    description: "",
+    channel,
+  });
+  store.act({
+    type: "project-meetings",
+    id: projectNamed("Round study").id,
+    thread,
+  });
+  store.act({type: "create-project", title: "Plain study", description: ""});
+  await lookAgain();
+  await openProject("Round study");
+  const round = (act) => $(`.sri-head-actions [data-act="${act}"]`);
+  const pressed = (act) => [
+    round(act).getAttribute("aria-pressed"),
+    round(act).classList.contains("sri-round-on"),
+  ];
+  const colored = (color) => {
+    const probe = document.createElement("span");
+    probe.style.color = color;
+    return probe.style.color;
+  };
+
+  // Two round buttons stand before the others in the page's head, and say
+  // what each is for; neither is pressed.
+  t.assert.deepStrictEqual(
+    [...$(".sri-head-actions").children]
+      .slice(0, 3)
+      .map((button) => [
+        squashed(button),
+        button.dataset.act,
+        button.classList.contains("sri-round"),
+        button.getAttribute("aria-label"),
+      ]),
+    [
+      ["!", "project-info", true, "Where this project is discussed and kept"],
+      ["?", "page-help", true, "What the parts of this page are for"],
+      ["Edit", "edit-project", false, null],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    [round("project-info").title, round("page-help").title],
+    [
+      "Where this project is discussed and kept",
+      "What the parts of this page are for",
+    ],
+  );
+  t.assert.deepStrictEqual(pressed("project-info"), ["false", false]);
+  t.assert.deepStrictEqual(pressed("page-help"), ["false", false]);
+  // Nothing of its channel, its meetings thread or where it is kept is
+  // said.
+  for (const part of [
+    ".sri-project-info",
+    ".sri-project-channel",
+    ".sri-share-line",
+    ".sri-channel-name",
+  ]) {
+    t.assert.strictEqual($(part), null, part);
+  }
+
+  // "!" pressed: under the head a note says it. The channel by its name,
+  // in the colour Zulip gives it and leading to it, with nothing before
+  // the name; the conversation its meetings are posted in; and where the
+  // project is kept, with the way to bring it up to date.
+  await click(round("project-info"));
+  t.assert.deepStrictEqual(pressed("project-info"), ["true", true]);
+  t.assert.deepStrictEqual(pressed("page-help"), ["false", false]);
+  const info = () => $(".sri-project-info");
+  t.assert.deepStrictEqual(
+    [
+      info().getAttribute("role"),
+      info().previousElementSibling.className,
+      [...info().children].map((line) => line.className),
+    ],
+    [
+      "note",
+      "sri-head",
+      ["sri-lede sri-project-channel", "sri-lede sri-share-line"],
+    ],
+  );
+  t.assert.match(
+    squashed(info().querySelector(".sri-project-channel")),
+    /^tensor networks ?; its meetings are posted in tensor networks › Meetings$/v,
+  );
+  t.assert.doesNotMatch(info().textContent, /Discussed in/v);
+  const name = info().querySelector(".sri-channel-name");
+  t.assert.deepStrictEqual(
+    [squashed(name), colorOf(name, "color")],
+    ["tensor networks", colored("#112233")],
+  );
+  t.assert.deepStrictEqual(
+    $$(".sri-project-channel [data-act='open-thread']").map(
+      (link) => link.dataset.id,
+    ),
+    [channel, thread],
+  );
+  t.assert.match(
+    squashed(info().querySelector(".sri-share-line")),
+    /^Not on Iliad's server yet\. .* Try now$/v,
+  );
+  // It stays pressed on another project's page. One with no channel has
+  // only where it is kept there; that it has no channel, and the way to
+  // make one, is said in its head, pressed or not.
+  await openProject("Plain study");
+  t.assert.deepStrictEqual(pressed("project-info"), ["true", true]);
+  t.assert.deepStrictEqual(
+    [...info().children].map((line) => line.className),
+    ["sri-lede sri-share-line"],
+  );
+  const noChannel = () => $(".sri-head .sri-project-channel");
+  t.assert.match(
+    squashed(noChannel()),
+    /^No Zulip channel yet\. Create one for it$/v,
+  );
+  t.assert.strictEqual($(".sri-channel-name"), null);
+  // Pressed again, the note goes, there and on the other project's page.
+  await click(round("project-info"));
+  t.assert.deepStrictEqual(pressed("project-info"), ["false", false]);
+  t.assert.strictEqual(info(), null);
+  t.assert.match(squashed(noChannel()), /^No Zulip channel yet\./v);
+  await openProject("Round study");
+  t.assert.deepStrictEqual(pressed("project-info"), ["false", false]);
+  t.assert.strictEqual(info(), null);
+
+  // What the parts of the page are for (who the people are, what the
+  // threads and pages are) is written on it and not shown: the stylesheet
+  // hides it until the page is marked as asked.
+  const main = () => $(".sri-main");
+  const helps = () =>
+    $$(".sri-main .sri-help").map((one) => [
+      one.tagName,
+      one.closest("section").querySelector(".sri-heading").textContent,
+      squashed(one),
+    ]);
+  const ofPeople =
+    /^Names are the organization's Zulip accounts\. The project is not on Iliad's server yet; once it is, everyone in it has it\./v;
+  t.assert.strictEqual(main().hasAttribute("data-help"), false);
+  t.assert.deepStrictEqual(
+    helps().map(([tag, part]) => [tag, part]),
+    [
+      ["P", "People"],
+      ["P", "Relevant threads and pages"],
+    ],
+  );
+  t.assert.match(helps()[0][2], ofPeople);
+  t.assert.strictEqual(
+    helps()[1][2],
+    "Everything in tensor networks is the project's; here go conversations elsewhere in Zulip, and pages elsewhere (the wiki), that bear on it.",
+  );
+  const sheet = await fs.readFile(
+    new URL("../app/renderer/css/sri.css", import.meta.url),
+    "utf8",
+  );
+  t.assert.match(
+    sheet,
+    /\.sri-main:not\(\[data-help\]\) \.sri-help \{\s*display: none;\s*\}/v,
+  );
+  // "?" pressed: the page is marked, and the button says that it is.
+  await click(round("page-help"));
+  t.assert.strictEqual(main().hasAttribute("data-help"), true);
+  t.assert.deepStrictEqual(pressed("page-help"), ["true", true]);
+  t.assert.deepStrictEqual(pressed("project-info"), ["false", false]);
+  t.assert.match(helps()[0][2], ofPeople);
+  // It stays so on the other pages and on another project's, whose parts
+  // are explained in its own words.
+  await click('.sri-nav-item[data-go="projects"]');
+  t.assert.strictEqual(text(".sri-title"), "Projects");
+  t.assert.strictEqual(main().hasAttribute("data-help"), true);
+  await openProject("Plain study");
+  t.assert.strictEqual(main().hasAttribute("data-help"), true);
+  t.assert.deepStrictEqual(pressed("page-help"), ["true", true]);
+  t.assert.strictEqual(
+    helps()[1][2],
+    "Conversations in Zulip and pages elsewhere (the wiki) that bear on this project.",
+  );
+  // Pressed again, the page is marked no more, on any page.
+  await click(round("page-help"));
+  t.assert.strictEqual(main().hasAttribute("data-help"), false);
+  t.assert.deepStrictEqual(pressed("page-help"), ["false", false]);
+  await click('.sri-nav-item[data-go="projects"]');
+  t.assert.strictEqual(main().hasAttribute("data-help"), false);
+});
+
+test("where a project's channel is named in its colour, what Zulip gives for a colour that is none is not put in the page", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  const said = toPick.channels;
+  zulipSays = zulipToPickIn;
+  t.after(async () => {
+    toPick.channels = said;
+    zulipSays = () => undefined;
+    serviceSays = service;
+    if ($('[data-act="project-info"]')) {
+      await showInfo(false);
+    }
+
+    await dropProject("Colour study");
+  });
+  store.act({
+    type: "create-project",
+    title: "Colour study",
+    description: "",
+    channel: linkTo(301, "tensor networks"),
+  });
+  // A project's own marks take a colour of Zulip's only if it is one (see
+  // "a project is shown in the colour of its Zulip channel, or in one of
+  // its own"): the channel's name where the page says where the project is
+  // discussed is held to the same.
+  toPick.channels = {
+    ...said,
+    colors: [[301, "red; background: url(https://example.org/x)"]],
+  };
+  await lookAgain();
+  await openProject("Colour study");
+  await showInfo();
+  const name = $(".sri-project-info .sri-channel-name");
+  t.assert.strictEqual(squashed(name), "tensor networks");
+  t.assert.doesNotMatch(name.getAttribute("style"), /url|background|;/v);
+  t.assert.strictEqual(name.style.background, "");
+});
+
+// The project whose meetings the two tests below look at, on its line and
+// in its month: the meetings, by what each is in the tests.
+const timeline = {};
+
+test("a project's dated meetings stand on a line from the first to the last, with today marked: one of them is chosen, the next one unless another is clicked, and shows the to-dos due by it, the person's own apart from the others'", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    await dropProject("Past study");
+    await dropProject("Undated study");
+  });
+  const [ada, noor] = ["Ada Park", "Noor Haddad"].map((name) =>
+    personCalled(name),
+  );
+  const day = (days) => toDay(addDays(new Date(), days));
+  const shown = (date) => shortDay(...date.split("-").map(Number));
+  const meeting = (project, title, date, time, planType, wasHeld = false) => {
+    const {id} = store
+      .act({
+        type: "plan-meeting",
+        projectId: projectNamed(project).id,
+        questionId: null,
+        title,
+        ...(planType !== undefined && {planType}),
+      })
+      .plans.at(-1);
+    if (date !== null) {
+      store.act({type: "save-plan", id, title, date, time, minutes: 30});
+    }
+
+    if (wasHeld) {
+      store.act({type: "plan-held", id, held: true});
+    }
+
+    return id;
+  };
+
+  // A project in a channel that Zulip gives a colour, with Noor in it and
+  // seven meetings, planned in no order: a kick-off that was held ten days
+  // ago, a checkpoint three days ago that was not, a checkpoint in four
+  // days, a round-off and a plain meeting in eleven, a meeting in eighteen
+  // that has no time, and one that has no day.
+  store.act({
+    type: "create-project",
+    title: "Timeline study",
+    description: "",
+    channel: linkTo(301, "tensor networks"),
+  });
+  const {id: projectId} = projectNamed("Timeline study");
+  store.act({type: "add-member", id: projectId, name: "Noor Haddad"});
+  Object.assign(timeline, {
+    close: meeting(
+      "Timeline study",
+      "Sprint end",
+      day(11),
+      "10:00",
+      "roundoff",
+    ),
+    last: meeting("Timeline study", "Next sprint", day(18), null),
+    past: meeting("Timeline study", "Midway", day(-3), "10:00", "checkpoint"),
+    undated: meeting("Timeline study", "Some day", null),
+    again: meeting("Timeline study", "Afterthoughts", day(11), "16:00"),
+    kickoff: meeting(
+      "Timeline study",
+      "Sprint start",
+      day(-10),
+      "10:00",
+      "kickoff",
+      true,
+    ),
+    next: meeting(
+      "Timeline study",
+      "Nearly there",
+      day(4),
+      "14:30",
+      "checkpoint",
+    ),
+  });
+  // Its to-dos: the person's own and Noor's, with a day or none, one done,
+  // and one that is nobody's yet and came out of the next meeting.
+  const todo = (words, ownerId, due, planId = null) =>
+    store
+      .act({type: "add-task", projectId, text: words, ownerId, planId, due})
+      .projects.find((one) => one.id === projectId)
+      .tasks.at(-1).id;
+  todo("Mine by the next", ada.id, day(2));
+  todo("Noor's on the day", noor.id, day(4));
+  todo("Out of the meeting", null, null, timeline.next);
+  todo("Mine by the end", ada.id, day(9));
+  todo("Noor's, long due", noor.id, day(-8));
+  todo("Mine, with no day", ada.id, null);
+  store.act({
+    type: "set-task",
+    projectId,
+    id: todo("Mine, done by midway", ada.id, day(-3)),
+    status: "done",
+  });
+  todo("Noor's for the new sprint", noor.id, day(15));
+  await lookAgain();
+  await openProject("Timeline study");
+
+  // The line stands between the project's to-dos and the list of its
+  // meetings, and counts those that have a day.
+  const section = () => $(".sri-track-section");
+  t.assert.deepStrictEqual(
+    [
+      section().previousElementSibling.querySelector(".sri-heading")
+        .textContent,
+      squashed(section().querySelector(".sri-section-head")),
+      section().nextElementSibling.querySelector(".sri-heading").textContent,
+    ],
+    ["To-dos", "Timeline 6 meetings", "Meetings"],
+  );
+  // Each is a dot on it, in the order of their days and times, as far
+  // along as its day lies between the first and the last (of twenty-eight
+  // days here, with today on the tenth); it says its day and what kind of
+  // meeting it is, and its name where the pointer rests. One that was held
+  // is marked so, every other one has its words under the line, and the
+  // dots are the project's colour.
+  const dots = () => $$(".sri-track .sri-track-dot");
+  const placed = (mark) =>
+    /left: (?<at>[\d.]+%)/v.exec(mark.getAttribute("style")).groups.at;
+  const dotsShown = () =>
+    dots().map((dot) => [
+      dot.dataset.id,
+      squashed(dot.querySelector(".sri-track-label")),
+      dot.title,
+      placed(dot),
+      ["sri-track-held", "sri-track-chosen", "sri-track-low"]
+        .filter((mark) => dot.classList.contains(mark))
+        .join(" "),
+    ]);
+  const line = (chosen) =>
+    [
+      [
+        "kickoff",
+        `${shown(day(-10))} · Kick-off`,
+        "Sprint start",
+        "4.00%",
+        "sri-track-held",
+      ],
+      [
+        "past",
+        `${shown(day(-3))} · Checkpoint`,
+        "Midway",
+        "27.00%",
+        "sri-track-low",
+      ],
+      ["next", `${shown(day(4))} · Checkpoint`, "Nearly there", "50.00%", ""],
+      [
+        "close",
+        `${shown(day(11))} · Round-off`,
+        "Sprint end",
+        "73.00%",
+        "sri-track-low",
+      ],
+      ["again", shown(day(11)), "Afterthoughts", "73.00%", ""],
+      ["last", shown(day(18)), "Next sprint", "96.00%", "sri-track-low"],
+    ].map(([which, label, title, at, marks]) => [
+      timeline[which],
+      label,
+      title,
+      at,
+      which === chosen
+        ? [
+            ...marks.split(" ").filter((mark) => mark === "sri-track-held"),
+            "sri-track-chosen",
+            ...marks.split(" ").filter((mark) => mark === "sri-track-low"),
+          ].join(" ")
+        : marks,
+    ]);
+  t.assert.deepStrictEqual(dotsShown(), line("next"));
+  t.assert.deepStrictEqual(
+    [
+      $(".sri-track").getAttribute("role"),
+      $(".sri-track .sri-track-line").tagName,
+      new Set(dots().map((dot) => dot.tagName)).size,
+      dots()[0].tagName,
+      dots()[0].dataset.act,
+      dots()[0].getAttribute("role"),
+    ],
+    ["list", "SPAN", 1, "BUTTON", "timeline-pick", "listitem"],
+  );
+  for (const dot of dots()) {
+    t.assert.match(dot.getAttribute("style"), /--sri-dot: #112233$/v);
+  }
+
+  // Today is marked on the line, where it lies among them.
+  t.assert.deepStrictEqual(
+    $$(".sri-track .sri-track-today").map((mark) => [mark.title, placed(mark)]),
+    [["Today", "36.86%"]],
+  );
+
+  // One meeting is chosen: unless the person chooses, the next one from
+  // today on. Under the line it is named, which leads to its page, with
+  // when it is and what kind it is, and then the to-dos due by it: those
+  // due on its day or since the meeting before it, and those that came out
+  // of it; the person's own first, then the others', each with whose it
+  // is, its day and where it stands.
+  const chosen = () => {
+    const link = $(".sri-track-chosen-meeting .sri-track-title button");
+    return [
+      link.dataset.act,
+      link.dataset.id,
+      squashed(link),
+      squashed($(".sri-track-chosen-meeting .sri-track-title .sri-row-meta")),
+    ];
+  };
+
+  const dueShown = () =>
+    [...$(".sri-track-chosen-meeting").children]
+      .slice(1)
+      .map((one) =>
+        one.tagName === "UL"
+          ? [...one.children].map((todoShown) => [
+              squashed(todoShown.querySelector(".sri-row-title")),
+              squashed(todoShown.querySelector(".sri-row-meta")),
+              todoShown.classList.contains("sri-step-done"),
+            ])
+          : [one.className, squashed(one)],
+      );
+  const pick = async (which) =>
+    click(dots().find((dot) => dot.dataset.id === timeline[which]));
+  t.assert.deepStrictEqual(chosen(), [
+    "show-plan",
+    timeline.next,
+    "Nearly there",
+    `${shown(day(4))}, 14:30 · Checkpoint`,
+  ]);
+  t.assert.deepStrictEqual(dueShown(), [
+    ["sri-track-whose", "Your to-dos by then"],
+    [["Mine by the next", `Ada Park · due ${shown(day(2))} · open`, false]],
+    ["sri-track-whose", "The others'"],
+    [
+      ["Noor's on the day", `Noor Haddad · due ${shown(day(4))} · open`, false],
+      ["Out of the meeting", "unclaimed · open", false],
+    ],
+  ]);
+
+  // A dot clicked chooses its meeting, which the line shows. One that is
+  // past and was not held: what was due between the meeting before it and
+  // its own day, a to-do that is done being struck through.
+  await pick("past");
+  t.assert.deepStrictEqual(dotsShown(), line("past"));
+  t.assert.deepStrictEqual(chosen(), [
+    "show-plan",
+    timeline.past,
+    "Midway",
+    `${shown(day(-3))}, 10:00 · Checkpoint`,
+  ]);
+  t.assert.deepStrictEqual(dueShown(), [
+    ["sri-track-whose", "Your to-dos by then"],
+    [["Mine, done by midway", `Ada Park · due ${shown(day(-3))} · done`, true]],
+    ["sri-track-whose", "The others'"],
+    [["Noor's, long due", `Noor Haddad · due ${shown(day(-8))} · open`, false]],
+  ]);
+  // One by which only the person has something to do names no others.
+  await pick("close");
+  t.assert.deepStrictEqual(dotsShown(), line("close"));
+  t.assert.deepStrictEqual(chosen().slice(1), [
+    timeline.close,
+    "Sprint end",
+    `${shown(day(11))}, 10:00 · Round-off`,
+  ]);
+  t.assert.deepStrictEqual(dueShown(), [
+    ["sri-track-whose", "Your to-dos by then"],
+    [["Mine by the end", `Ada Park · due ${shown(day(9))} · open`, false]],
+  ]);
+  // One by which only others have, says so under one heading; a plain
+  // meeting with no time says its day alone.
+  await pick("last");
+  t.assert.deepStrictEqual(chosen().slice(1), [
+    timeline.last,
+    "Next sprint",
+    shown(day(18)),
+  ]);
+  t.assert.deepStrictEqual(dueShown(), [
+    ["sri-track-whose", "To-dos by then"],
+    [
+      [
+        "Noor's for the new sprint",
+        `Noor Haddad · due ${shown(day(15))} · open`,
+        false,
+      ],
+    ],
+  ]);
+  // One by which nothing is due says that; that it was held is said.
+  await pick("kickoff");
+  t.assert.deepStrictEqual(dotsShown(), line("kickoff"));
+  t.assert.deepStrictEqual(chosen().slice(1), [
+    timeline.kickoff,
+    "Sprint start",
+    `${shown(day(-10))}, 10:00 · Kick-off · held`,
+  ]);
+  t.assert.deepStrictEqual(dueShown(), [
+    ["sri-row-meta", "No to-do is due by this meeting."],
+  ]);
+  // A to-do with no day that came out of no meeting is due by none of
+  // them.
+  for (const which of ["past", "next", "close", "again", "last"]) {
+    // eslint-disable-next-line no-await-in-loop
+    await pick(which);
+    t.assert.doesNotMatch(
+      $(".sri-track-chosen-meeting").textContent,
+      /Mine, with no day/v,
+      which,
+    );
+  }
+
+  // The one chosen stays chosen while the page is drawn afresh, and its
+  // name leads to its page.
+  await pick("past");
+  await lookAgain();
+  t.assert.deepStrictEqual(dotsShown(), line("past"));
+  await click(".sri-track-chosen-meeting .sri-track-title button");
+  t.assert.strictEqual(text(".sri-title"), "Midway");
+  await click('.sri-lede [data-act="show-project"]');
+  t.assert.deepStrictEqual(chosen().slice(1, 3), [timeline.past, "Midway"]);
+
+  // With no meeting from today on, the last one is chosen; today is then
+  // where the line ends.
+  store.act({type: "create-project", title: "Past study", description: ""});
+  const older = meeting("Past study", "Long ago", day(-30), "09:00");
+  const newer = meeting("Past study", "Not so long ago", day(-20), "09:00");
+  await lookAgain();
+  await openProject("Past study");
+  t.assert.deepStrictEqual(
+    dots().map((dot) => [
+      dot.dataset.id,
+      placed(dot),
+      dot.classList.contains("sri-track-chosen"),
+    ]),
+    [
+      [older, "4.00%", false],
+      [newer, "34.67%", true],
+    ],
+  );
+  t.assert.strictEqual(placed($(".sri-track-today")), "96.00%");
+  t.assert.deepStrictEqual(chosen().slice(1), [
+    newer,
+    "Not so long ago",
+    `${shown(day(-20))}, 09:00`,
+  ]);
+  t.assert.strictEqual(
+    squashed(section().querySelector(".sri-count")),
+    "2 meetings",
+  );
+
+  // A project none of whose meetings has a day has no line and no month:
+  // the page says so where they would stand.
+  store.act({type: "create-project", title: "Undated study", description: ""});
+  const someDay = meeting("Undated study", "Some day", null);
+  await lookAgain();
+  await openProject("Undated study");
+  t.assert.deepStrictEqual(
+    [
+      squashed(section().querySelector(".sri-section-head")),
+      squashed(section().querySelector("p.sri-row-meta")),
+      section().querySelector(".sri-track"),
+      section().querySelector(".sri-calendar"),
+      $(".sri-track-dot"),
+    ],
+    [
+      "Timeline",
+      "No meeting of this project has a day yet: once one has, it stands on a line here and in the calendar beside it.",
+      null,
+      null,
+      null,
+    ],
+  );
+  // (The meeting is in the list of the project's meetings all the same.)
+  t.assert.notStrictEqual(
+    $(`.sri-plans [data-act="show-plan"][data-id="${someDay}"]`),
+    null,
+  );
+});
+
+// A month as the calendar beside a project's line names it, and the month
+// so many months from it.
+const monthNamed = (month) => {
+  const [year, at] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, at - 1, 1)).toLocaleDateString(undefined, {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+};
+
+const monthFrom = (month, by) => {
+  const [year, at] = month.split("-").map(Number);
+  const moved = new Date(Date.UTC(year, at - 1 + by, 1));
+  return `${moved.getUTCFullYear()}-${String(moved.getUTCMonth() + 1).padStart(2, "0")}`;
+};
+
+// The month that calendar shows now: the one after the month its "‹"
+// leads to.
+const monthShown = () =>
+  monthFrom($('.sri-calendar-head [data-act="calendar-month"]').dataset.id, 1);
+
+test("beside a project's line a month shows the days that have a meeting, with today marked: the month of the meeting chosen, or the one before or after it that is asked for, and a meeting's day clicked there chooses the meeting", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  t.after(() => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+  });
+  const day = (days) => toDay(addDays(new Date(), days));
+  // The project's dated meetings, in the order of the line.
+  const dated = [
+    ["kickoff", day(-10), "Sprint start"],
+    ["past", day(-3), "Midway"],
+    ["next", day(4), "Nearly there"],
+    ["close", day(11), "Sprint end"],
+    ["again", day(11), "Afterthoughts"],
+    ["last", day(18), "Next sprint"],
+  ];
+  const dayOf = (which) => dated.find(([name]) => name === which)[1];
+  const cells = () => [...$(".sri-calendar-grid").children];
+  const days = () => $$(".sri-calendar-grid .sri-cal-day");
+  const marked = (mark) =>
+    days()
+      .filter((one) => one.classList.contains(mark))
+      .map((one) => Number(one.textContent));
+  const dotChosen = () => $(".sri-track-dot.sri-track-chosen").dataset.id;
+  // The month as it is to stand there: its name between the ways to the
+  // months before and after; the days of the week, from Monday; the first
+  // of the month under its day of the week; every day of it, those with a
+  // meeting as buttons in the project's colour that say which meetings
+  // (the first of a day being the one a click chooses), the others not;
+  // today outlined if it is in that month, and the chosen meeting's day
+  // marked if it is.
+  const stands = (month, chosen) => {
+    const [year, at] = month.split("-").map(Number);
+    const length = new Date(Date.UTC(year, at, 0)).getUTCDate();
+    const before = (new Date(Date.UTC(year, at - 1, 1)).getUTCDay() + 6) % 7;
+    t.assert.deepStrictEqual(
+      [...$(".sri-calendar-head").children].map((one) => [
+        squashed(one),
+        one.dataset.act,
+        one.dataset.id,
+        one.getAttribute("aria-label"),
+      ]),
+      [
+        ["‹", "calendar-month", monthFrom(month, -1), "The month before"],
+        [monthNamed(month), undefined, undefined, null],
+        ["›", "calendar-month", monthFrom(month, 1), "The month after"],
+      ],
+      month,
+    );
+    t.assert.deepStrictEqual(
+      cells()
+        .slice(0, 7)
+        .map((one) => [one.className, one.textContent]),
+      ["M", "T", "W", "T", "F", "S", "S"].map((name) => ["sri-cal-name", name]),
+    );
+    t.assert.deepStrictEqual(
+      cells()
+        .slice(7, 7 + before)
+        .map((one) => [one.tagName, one.className, one.textContent]),
+      Array.from({length: before}, () => ["SPAN", "", ""]),
+      month,
+    );
+    t.assert.strictEqual(cells().length, 7 + before + length, month);
+    t.assert.deepStrictEqual(
+      days().map((one) => Number(one.textContent)),
+      Array.from({length}, (_, index) => index + 1),
+    );
+    const held = new Map();
+    for (const [which, date, title] of dated) {
+      if (date.startsWith(month)) {
+        const number = Number(date.slice(8));
+        held.set(number, [
+          number,
+          "BUTTON",
+          "timeline-pick",
+          held.get(number)?.[3] ?? timeline[which],
+          [held.get(number)?.[4], title].filter(Boolean).join(", "),
+          asStyled("#112233"),
+        ]);
+      }
+    }
+
+    t.assert.deepStrictEqual(
+      days()
+        .filter((one) => one.classList.contains("sri-cal-meeting"))
+        .map((one) => [
+          Number(one.textContent),
+          one.tagName,
+          one.dataset.act,
+          one.dataset.id,
+          one.title,
+          colorOf(one),
+        ]),
+      [...held.values()],
+      month,
+    );
+    t.assert.deepStrictEqual(
+      days()
+        .filter((one) => !one.classList.contains("sri-cal-meeting"))
+        .map((one) => [one.tagName, one.dataset.act, colorOf(one)]),
+      Array.from({length: length - held.size}, () => ["SPAN", undefined, ""]),
+    );
+    t.assert.deepStrictEqual(
+      marked("sri-cal-today"),
+      day(0).startsWith(month) ? [Number(day(0).slice(8))] : [],
+      month,
+    );
+    t.assert.deepStrictEqual(
+      marked("sri-cal-chosen"),
+      dayOf(chosen).startsWith(month) ? [Number(dayOf(chosen).slice(8))] : [],
+      month,
+    );
+    t.assert.strictEqual(dotChosen(), timeline[chosen]);
+  };
+
+  const step = async (label) =>
+    click(`.sri-calendar-head [aria-label="${label}"]`);
+  // (The month the calendar shows, brought to another by its own ways.)
+  const turnTo = async (month) => {
+    for (let turns = 0; turns < 30 && monthShown() !== month; turns++) {
+      // eslint-disable-next-line no-await-in-loop
+      await step(monthShown() < month ? "The month after" : "The month before");
+    }
+  };
+
+  const pick = async (which) =>
+    click(
+      $$(".sri-track .sri-track-dot").find(
+        (dot) => dot.dataset.id === timeline[which],
+      ),
+    );
+
+  // It stands beside the line, and shows the month of the meeting chosen.
+  await lookAgain();
+  await openProject("Timeline study");
+  await pick("next");
+  t.assert.deepStrictEqual(
+    [...$(".sri-track-row").children].map((one) => one.className),
+    ["sri-track-side", "sri-calendar"],
+  );
+  const month = dayOf("next").slice(0, 7);
+  stands(month, "next");
+  // The month before, and the one after: the meeting chosen stays chosen,
+  // whether or not its day is in the month shown.
+  await step("The month before");
+  stands(monthFrom(month, -1), "next");
+  await step("The month after");
+  await step("The month after");
+  stands(monthFrom(month, 1), "next");
+  // A year on, the year is the next one's.
+  for (let months = 0; months < 12; months++) {
+    // eslint-disable-next-line no-await-in-loop
+    await step("The month after");
+  }
+
+  stands(monthFrom(month, 13), "next");
+  t.assert.notStrictEqual(
+    monthNamed(monthFrom(month, 13)),
+    monthNamed(monthFrom(month, 1)),
+  );
+  // The month asked for stays while the page is drawn afresh.
+  await lookAgain();
+  stands(monthFrom(month, 13), "next");
+
+  // A meeting's day clicked in the month chooses that meeting, as its dot
+  // does: the line and what is due by it follow. On a day with two
+  // meetings, the first of them.
+  await turnTo(dayOf("kickoff").slice(0, 7));
+  await click(
+    days().find(
+      (one) =>
+        one.dataset.id === timeline.kickoff &&
+        Number(one.textContent) === Number(dayOf("kickoff").slice(8)),
+    ),
+  );
+  stands(dayOf("kickoff").slice(0, 7), "kickoff");
+  t.assert.strictEqual(
+    squashed($(".sri-track-chosen-meeting .sri-track-title button")),
+    "Sprint start",
+  );
+  await turnTo(dayOf("close").slice(0, 7));
+  const double = days().find(
+    (one) => Number(one.textContent) === Number(dayOf("close").slice(8)),
+  );
+  t.assert.deepStrictEqual(
+    [double.dataset.id, double.title],
+    [timeline.close, "Sprint end, Afterthoughts"],
+  );
+  await click(double);
+  stands(dayOf("close").slice(0, 7), "close");
+  // A meeting chosen on the line while another month is shown brings the
+  // month of that meeting back.
+  await turnTo(monthFrom(month, -4));
+  stands(monthFrom(month, -4), "close");
+  await pick("last");
+  stands(dayOf("last").slice(0, 7), "last");
+});
+
+test("the month a project's calendar shows is that project's: another project's page shows the month of its own meeting, whatever month was asked for before", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    await dropProject("Timeline study");
+    await dropProject("Other months study");
+  });
+  const day = (days) => toDay(addDays(new Date(), days));
+  store.act({
+    type: "create-project",
+    title: "Other months study",
+    description: "",
+  });
+  const {id} = store
+    .act({
+      type: "plan-meeting",
+      projectId: projectNamed("Other months study").id,
+      questionId: null,
+      title: "Its own meeting",
+    })
+    .plans.at(-1);
+  store.act({
+    type: "save-plan",
+    id,
+    title: "Its own meeting",
+    date: day(5),
+    time: "11:00",
+    minutes: 30,
+  });
+  await lookAgain();
+  // On one project's page a meeting that is past is chosen, and a month
+  // half a year back is asked for.
+  await openProject("Timeline study");
+  await click(
+    $$(".sri-track .sri-track-dot").find(
+      (dot) => dot.dataset.id === timeline.past,
+    ),
+  );
+  const asked = monthFrom(monthShown(), -6);
+  for (let months = 0; months < 6; months++) {
+    // eslint-disable-next-line no-await-in-loop
+    await click('.sri-calendar-head [aria-label="The month before"]');
+  }
+
+  t.assert.strictEqual(monthShown(), asked);
+  t.assert.strictEqual(
+    $(".sri-track-dot.sri-track-chosen").dataset.id,
+    timeline.past,
+  );
+  // The other project's page shows the month its own meeting is in.
+  await openProject("Other months study");
+  t.assert.strictEqual($(".sri-track-dot.sri-track-chosen").dataset.id, id);
+  t.assert.deepStrictEqual(
+    [monthShown(), squashed($(".sri-calendar-month"))],
+    [day(5).slice(0, 7), monthNamed(day(5).slice(0, 7))],
+  );
+  // And the first project's page, come back to, starts afresh: its next
+  // meeting is the one chosen, and the month is that meeting's.
+  await openProject("Timeline study");
+  t.assert.strictEqual(
+    $(".sri-track-dot.sri-track-chosen").dataset.id,
+    timeline.next,
+  );
+  t.assert.strictEqual(monthShown(), day(4).slice(0, 7));
+});
+
+test("a conversation in Zulip is found without a link being pasted: by its channel, among the person's channels by the folder each is in, and then among that channel's conversations, which Zulip is asked for; found on a project's page it is added to the threads and pages that bear on the project", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  conversationsIn.set(301, ["Bond dimension", "Gauge & fixing: why?"]);
+  conversationsIn.set(311, []);
+  t.after(async () => {
+    conversationsIn.delete(301);
+    conversationsIn.delete(311);
+    zulipSays = () => undefined;
+    serviceSays = service;
+    await dropProject("Finder study");
+  });
+  const project = () => projectNamed("Finder study");
+  const channel = linkTo(301, "tensor networks");
+  const finder = () => $(".sri-link-pick [data-pick-channel]");
+  const found = () => $(".sri-link-pick [data-pick-topic]");
+  const find = async (number) =>
+    change(".sri-link-pick [data-pick-channel]", String(number));
+  const links = () => project().links.map((one) => [one.url, one.title]);
+  store.act({
+    type: "create-project",
+    title: "Finder study",
+    description: "",
+    channel: linkTo(310, "Alpha lab"),
+  });
+  await lookAgain();
+  await openProject("Finder study");
+
+  // Under the box a link is pasted into stands a second way to add one:
+  // two boxes to choose from, and Add.
+  const forms = $$('.sri-project-links [data-form="add-link"]');
+  t.assert.deepStrictEqual(
+    forms.map((form) => [
+      form.className,
+      [...form.children].map((one) => one.tagName),
+    ]),
+    [
+      ["sri-inline-form", ["INPUT", "BUTTON"]],
+      ["sri-inline-form sri-link-pick", ["SPAN", "SPAN", "BUTTON"]],
+    ],
+  );
+  t.assert.deepStrictEqual(
+    [
+      squashed(forms[1].querySelector(".sri-row-meta")),
+      forms[1].querySelector("[data-thread-pick]").className,
+      squashed(forms[1].querySelector("button")),
+      finder().getAttribute("aria-label"),
+      found().getAttribute("aria-label"),
+      found().name,
+    ],
+    [
+      "or find a Zulip thread:",
+      "sri-thread-pick",
+      "Add",
+      "The channel the conversation is in",
+      "The conversation",
+      "text",
+    ],
+  );
+  // The first offers the person's channels under the folder Zulip has each
+  // in, the folders by name and the channels in each by name, those in no
+  // folder last under "Other"; each is chosen by its number, and knows the
+  // link to it. The second offers nothing until a channel is chosen.
+  t.assert.deepStrictEqual(offeredBy(finder()), foldersOffered);
+  t.assert.deepStrictEqual(
+    [...finder().options].slice(1).map((one) => one.dataset.link),
+    [
+      linkTo(310, "Alpha lab"),
+      linkTo(301, "tensor networks"),
+      linkTo(302, "reading"),
+      linkTo(311, "attic"),
+      linkTo(77, "probe study"),
+    ],
+  );
+  t.assert.deepStrictEqual(offeredBy(found()), [["", "Then a conversation…"]]);
+  // Add with nothing found adds nothing, and says nothing.
+  let asked = zulipRan("zulipTopics").length;
+  await submit(".sri-link-pick");
+  t.assert.deepStrictEqual(links(), []);
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  t.assert.strictEqual(zulipRan("zulipTopics").length, asked);
+
+  // A channel chosen: Zulip is asked for its conversations, in the
+  // organization the channel is in and by the channel's number, and they
+  // are offered by name in the order Zulip says them in. What is chosen
+  // with one of them is the link to it.
+  await find(301);
+  t.assert.deepStrictEqual(zulipRan("zulipTopics").slice(asked), [
+    [zulipHome, 301],
+  ]);
+  const gauge = `${channel}/topic/Gauge.20.26.20fixing.3A.20why.3F`;
+  t.assert.deepStrictEqual(offeredBy(found()), [
+    ["", "Choose a conversation…"],
+    [`${channel}/topic/Bond.20dimension`, "Bond dimension"],
+    [gauge, "Gauge & fixing: why?"],
+  ]);
+  t.assert.strictEqual(found().value, "");
+  t.assert.strictEqual(finder().value, "301");
+  // Chosen and added, it is one of the project's threads, listed by what
+  // it is: the channel and the conversation.
+  await change(".sri-link-pick [data-pick-topic]", gauge);
+  await submit(".sri-link-pick");
+  t.assert.deepStrictEqual(links(), [[gauge, ""]]);
+  t.assert.strictEqual($(".sri-status").classList.contains("sri-error"), false);
+  t.assert.deepStrictEqual(
+    $$(".sri-project-links li [data-act='open-thread']").map((link) => [
+      link.dataset.id,
+      squashed(link),
+    ]),
+    [[gauge, "tensor networks › Gauge & fixing: why?"]],
+  );
+  // The finder is as at first again, for the next.
+  t.assert.deepStrictEqual(
+    [finder().value, offeredBy(found())],
+    ["", [["", "Then a conversation…"]]],
+  );
+
+  // A channel with no conversation says so; with no channel chosen after
+  // all, Zulip is asked nothing and the second box waits again.
+  await find(311);
+  t.assert.deepStrictEqual(offeredBy(found()), [
+    ["", "No conversation in it yet"],
+  ]);
+  asked = zulipRan("zulipTopics").length;
+  await find("");
+  t.assert.deepStrictEqual(offeredBy(found()), [["", "Then a conversation…"]]);
+  t.assert.strictEqual(zulipRan("zulipTopics").length, asked);
+  // Where Zulip cannot be asked (it says nothing, or the Zulip page is
+  // gone), the box says so and how that is put right, and nothing can be
+  // added.
+  await find(302);
+  t.assert.deepStrictEqual(offeredBy(found()), [
+    ["", "Zulip could not be asked: open the organization in the Zulip tab"],
+  ]);
+  zulipSays = (script) => {
+    if (ran(script).name === "zulipTopics") {
+      throw new Error("The Zulip page went away.");
+    }
+
+    return zulipToPickIn(script);
+  };
+
+  await find(301);
+  t.assert.deepStrictEqual(offeredBy(found()), [
+    ["", "Zulip could not be asked: open the organization in the Zulip tab"],
+  ]);
+  await submit(".sri-link-pick");
+  t.assert.deepStrictEqual(links(), [[gauge, ""]]);
+
+  // While Zulip is asked the box says so. Another channel chosen
+  // meanwhile is the one whose conversations are offered, whenever the
+  // answer for the first comes.
+  let answer;
+  const slow = new Promise((resolve) => {
+    answer = resolve;
+  });
+  zulipSays = (script) =>
+    ran(script).name === "zulipTopics" && ran(script).argument === 301
+      ? slow
+      : zulipToPickIn(script);
+  await find(301);
+  t.assert.deepStrictEqual(offeredBy(found()), [["", "Asking Zulip…"]]);
+  await find(311);
+  t.assert.deepStrictEqual(offeredBy(found()), [
+    ["", "No conversation in it yet"],
+  ]);
+  answer({topics: ["Bond dimension"]});
+  await flush();
+  t.assert.deepStrictEqual(offeredBy(found()), [
+    ["", "No conversation in it yet"],
+  ]);
+  t.assert.strictEqual(finder().value, "311");
+});
+
+test("a topic's threads are found the same way in its Edit dialog: a conversation chosen there is added to its threads as a line, once, and the choice is empty again for the next", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  conversationsIn.set(301, ["Bond dimension", "Gauge fixing"]);
+  t.after(async () => {
+    conversationsIn.delete(301);
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    const asked = topicCalled("Which thread was it?");
+    if (asked) {
+      store.act({type: "delete-question", id: asked.id});
+    }
+
+    await lookAgain();
+  });
+  const channel = linkTo(301, "tensor networks");
+  const first = `${zulipHome}/#narrow/channel/30-plans/topic/earlier`;
+  const bond = `${channel}/topic/Bond.20dimension`;
+  const gauge = `${channel}/topic/Gauge.20fixing`;
+  store.act({
+    type: "ask",
+    text: "Which thread was it?",
+    detail: "",
+    projectId: null,
+    askedBy: "",
+    threads: [first],
+    askedOn: null,
+  });
+  await lookAgain();
+  await openTopic("Which thread was it?");
+  await click('[data-act="edit-question"]');
+  t.assert.strictEqual(text("dialog .sri-dialog-title"), "Edit topic");
+  const box = () => $('dialog textarea[name="threads"]');
+  const found = () => $("dialog [data-pick-topic]");
+  const choose = async (link) => change("dialog [data-pick-topic]", link);
+  // Under the box its threads are pasted into, one link a line, stands a
+  // finder that says where what it finds goes.
+  const into = $("dialog [data-pick-into]");
+  t.assert.deepStrictEqual(
+    [
+      into.dataset.pickInto,
+      into.previousElementSibling.contains(box()),
+      squashed(into),
+      found().name,
+    ],
+    [
+      "threads",
+      true,
+      "Or find one, by its channel: it is added to the lines above Choose a channel… Alpha lab tensor networks reading attic probe study Then a conversation…",
+      "foundThread",
+    ],
+  );
+  t.assert.deepStrictEqual(
+    offeredBy($("dialog [data-pick-channel]")),
+    foldersOffered,
+  );
+  t.assert.strictEqual(box().value, first);
+  // (The project it is in is asked as "Project" there.)
+  t.assert.match(
+    squashed($('dialog [name="projectId"]').closest("label")),
+    /^Project /v,
+  );
+
+  // A channel chosen and then a conversation: its link is a new line
+  // under what was there, and the choice is empty again, the channel's
+  // conversations still being offered.
+  await change("dialog [data-pick-channel]", "301");
+  t.assert.strictEqual(box().value, first);
+  await choose(bond);
+  t.assert.strictEqual(box().value, `${first}\n${bond}`);
+  t.assert.strictEqual(found().value, "");
+  t.assert.deepStrictEqual(offeredBy(found()), [
+    ["", "Choose a conversation…"],
+    [bond, "Bond dimension"],
+    [gauge, "Gauge fixing"],
+  ]);
+  // Chosen again it is not added twice; none chosen adds nothing.
+  await choose(bond);
+  await choose("");
+  t.assert.strictEqual(box().value, `${first}\n${bond}`);
+  // Another is one more line; what the person typed among them, with
+  // spaces and empty lines, is kept, each line tidied.
+  box().value = `  ${first}  \n\n${bond}\n   `;
+  await choose(gauge);
+  t.assert.strictEqual(box().value, `${first}\n${bond}\n${gauge}`);
+  // Nothing is saved until the person says so.
+  t.assert.deepStrictEqual(topicCalled("Which thread was it?").threads, [
+    first,
+  ]);
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.deepStrictEqual(topicCalled("Which thread was it?").threads, [
+    first,
+    bond,
+    gauge,
+  ]);
+});
+
+test("a topic of a new project whose linked conversation is given up, by looking in another channel and choosing none there, is to have its thread made again, and gets one", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  conversationsIn.set(301, ["Bond dimension"]);
+  conversationsIn.set(302, ["Paper of the week"]);
+  t.after(async () => {
+    conversationsIn.delete(301);
+    conversationsIn.delete(302);
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    await dropProject("Relinked study");
+  });
+  const channel = linkTo(301, "tensor networks");
+  const posts = zulipRan("zulipPost").length;
+  await lookAgain();
+  await click('.sri-nav-item[data-go="projects"]');
+  await newProject();
+  fill('dialog [name="title"]', "Relinked study");
+  await change('dialog [name="channel"]', channel);
+  await addTopic("Which conversation?");
+  const [row] = topicRows();
+  // A conversation is found for it: none is to be made, which the box says
+  // and does not let be changed.
+  await click(row.querySelector("[data-topic-link]"));
+  await findIn(row, 301, `${channel}/topic/Bond.20dimension`);
+  t.assert.deepStrictEqual(threadMade(row), [false, true]);
+  // The person looks in another channel instead, whose conversations are
+  // offered, and chooses none of them: the topic is linked to nothing now.
+  await findIn(row, 302);
+  t.assert.deepStrictEqual(offeredBy(row.querySelector("[data-pick-topic]")), [
+    ["", "Choose a conversation…"],
+    [
+      `${linkTo(302, "reading")}/topic/Paper.20of.20the.20week`,
+      "Paper of the week",
+    ],
+  ]);
+  t.assert.deepStrictEqual(
+    topicsLaid().map(([said, , linked]) => [said, linked]),
+    [["Which conversation?", ""]],
+  );
+  // So a thread is to be made for it again, as for any topic that is
+  // linked to none, and the box can be unticked by whoever wants none.
+  t.assert.deepStrictEqual(threadMade(row), [true, false]);
+  await submit("dialog form");
+  const asked = () => topicCalled("Which conversation?");
+  await until(() => asked().threads.length === 1);
+  t.assert.deepStrictEqual(postsSince(posts), [
+    [
+      301,
+      "Which conversation?",
+      "**Which conversation?**\nA topic of Relinked study, opened in Central Command by Ada Park.",
+    ],
+  ]);
+  t.assert.strictEqual(asked().threads.length, 1);
+});
+
+test("a project keeps its meetings thread when, in its Edit dialog, a channel is looked in for another and Zulip cannot be asked", async (t) => {
+  const service = serviceSays;
+  serviceSays = () => undefined;
+  zulipSays = zulipToPickIn;
+  t.after(async () => {
+    zulipSays = () => undefined;
+    serviceSays = service;
+    $("dialog")?.close();
+    await dropProject("Kept thread study");
+  });
+  const channel = linkTo(302, "reading");
+  const thread = `${channel}/topic/Meetings/near/5`;
+  const project = () => projectNamed("Kept thread study");
+  store.act({
+    type: "create-project",
+    title: "Kept thread study",
+    description: "",
+    channel,
+  });
+  store.act({type: "project-meetings", id: project().id, thread});
+  await lookAgain();
+  await openProject("Kept thread study");
+  await click('[data-act="edit-project"]');
+  t.assert.strictEqual($('dialog [name="meetings"]').value, thread);
+  // The person looks in the channel for another conversation; no tab of
+  // the organization answers, which the box says. No other was chosen, and
+  // "None" was not.
+  await change("dialog [data-pick-channel]", "302");
+  t.assert.deepStrictEqual(offeredBy($('dialog [name="meetings"]')).at(-1), [
+    "",
+    "Zulip could not be asked: open the organization in the Zulip tab",
+  ]);
+  fill('dialog [name="description"]', "Saved all the same");
+  await submit("dialog form");
+  t.assert.strictEqual($("dialog"), null);
+  t.assert.strictEqual(project().description, "Saved all the same");
+  // The thread its meetings are posted in is the one it was.
+  t.assert.strictEqual(project().meetings, thread);
 });
 
 test("the projects of these tests go again", async (t) => {
