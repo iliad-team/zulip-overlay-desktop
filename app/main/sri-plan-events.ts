@@ -224,7 +224,14 @@ export async function sendSeriesEvent(
   })!;
   const master = await google.saveEvent({
     id: null,
-    title: [project, plan.title].filter(Boolean).join(": "),
+    // Named after its project, once: meetings the sprint planner named
+    // begin with the project's name already.
+    title: plan.title
+      .trim()
+      .toLowerCase()
+      .startsWith(`${project.toLowerCase()}:`)
+      ? plan.title.trim()
+      : [project, plan.title].filter(Boolean).join(": "),
     description: `A series of ${all.length} meetings planned in ${project === "" ? "a project" : project}. Each has its own agenda, which its own occurrence shows.`,
     start: start.start,
     end: start.end,

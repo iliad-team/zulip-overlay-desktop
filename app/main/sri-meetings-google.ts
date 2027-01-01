@@ -126,6 +126,8 @@ const grantSchema = z.object({
   access_token: z.string().min(1),
   expires_in: z.number().positive(),
   refresh_token: z.string().min(1).optional(),
+  // The permissions granted, separated by spaces.
+  scope: z.string().optional(),
 });
 
 // A transcript Meet has finished, and the meeting it is of.
@@ -311,8 +313,63 @@ export class Google {
     }
 
     if (!response.ok) {
+      // Why, in Google's one word for it: a name from a short list, never
+      // what was sent. Most of them have a plain reading here.
+      const said = z
+        .looseObject({
+          error: z.looseObject({
+            status: z.string().optional(),
+            errors: z
+              .array(z.looseObject({reason: z.string().optional()}))
+              .optional(),
+            details: z
+              .array(z.looseObject({reason: z.string().optional()}))
+              .optional(),
+          }),
+        })
+        .safeParse(await response.json().catch(() => undefined));
+      const reason = said.success
+        ? (said.data.error.errors?.[0]?.reason ??
+          said.data.error.details?.find((one) => one.reason !== undefined)
+            ?.reason ??
+          said.data.error.status ??
+          "")
+        : "";
+      const word = /^[\w.\-]{1,60}$/v.test(reason) ? reason : "";
+      if (
+        response.status === 403 &&
+        (word === "insufficientPermissions" ||
+          word === "ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+      ) {
+        // The sign-in does not hold this permission after all: Google lets
+        // each be unticked on its page. What is kept of the sign-in is put
+        // right, so that the page offers to ask again.
+        if (address.href.startsWith(this.endpoints.calendar)) {
+          this.withoutScope(calendarScope);
+          throw new MeetingError(
+            'This sign-in to Google does not include your calendar: on Google\'s page the box for the calendar was left unticked. On the Meetings page, press "Allow the calendar too", and tick every box Google shows.',
+          );
+        }
+
+        throw new MeetingError(
+          `This sign-in to Google does not include what is needed for ${what}: on Google's page a box was left unticked. Sign in with Google again on the Meetings page, and tick every box Google shows.`,
+        );
+      }
+
+      const plain: Record<string, string> = {
+        accessNotConfigured:
+          "the Calendar is not switched on for the Google client this copy of the app carries, which is for whoever set the app up to put right",
+        forbiddenForNonOrganizer:
+          "only whoever organises this event can change it",
+        rateLimitExceeded: "too many requests just now; try again in a minute",
+        userRateLimitExceeded:
+          "too many requests just now; try again in a minute",
+        quotaExceeded: "Google's limit for today is used up; try again later",
+      };
       throw new MeetingError(
-        `Google refused the request for ${what} (${response.status}).`,
+        `Google refused the request for ${what} (${response.status}${
+          word === "" ? "" : `, ${word}`
+        })${plain[word] === undefined ? "." : `: ${plain[word]}.`}`,
       );
     }
 
@@ -561,7 +618,13 @@ export class Google {
           token_uri: googleEndpoints.token,
           client_id: client.client_id,
           client_secret: client.client_secret,
-          scopes,
+          // What Google granted, which is what the person ticked on its
+          // page and may be less than was asked for; where Google does not
+          // say, what was asked for.
+          scopes:
+            grant.scope === undefined
+              ? scopes
+              : grant.scope.split(/\s+/v).filter(Boolean),
           universe_domain: "googleapis.com",
           account: "",
           expiry: new Date(Date.now() + grant.expires_in * 1000).toISOString(),
@@ -737,6 +800,23 @@ export class Google {
   }
 
   // Checks that a document saved earlier is still the owner's alone.
+  // Takes a permission out of what is kept of the sign-in, once Google
+  // has shown that the sign-in does not hold it.
+  private withoutScope(scope: string): void {
+    const saved = z
+      .looseObject({scopes: z.array(z.string()).catch([])})
+      .safeParse(this.stored());
+    if (saved.success && saved.data.scopes.includes(scope)) {
+      privateWrite(
+        this.tokenFile,
+        JSON.stringify({
+          ...saved.data,
+          scopes: saved.data.scopes.filter((one) => one !== scope),
+        }),
+      );
+    }
+  }
+
   // Whether this sign-in may use the calendar: one from before the app
   // asked for that may not. True too where nobody is signed in, since
   // there is then nothing to add to.

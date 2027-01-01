@@ -2588,7 +2588,7 @@
     const $sri = element(
       "button",
       "zo-sri-button zo-on-hover",
-      "\u2192 Central Command",
+      "\u2192 Central Command topic",
     );
     $sri.type = "button";
     $sri.title =

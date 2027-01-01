@@ -207,7 +207,7 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   ticks every quarter of a minute for as long as the app runs. It no longer
   stops while the SRI side is hidden (`root.hidden`): who is signed in is
   asked and shared projects are brought up to date at every tick, and once a
-  minute the channels' colours, folders and people are read
+  minute the channels' names, colours, folders and people are read
   (`loadColors`, `syncChannelPeople`), memo reminders are sent
   (`remindMemos`) and drafts announced (`announceDrafts`), whichever side
   of the window is shown. Anything hung on it runs while the person is
@@ -244,8 +244,8 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   (`workspaceName` in `app/common/sri.ts`, one place to change it); the
   code, the library's folder, this file and the feature register keep
   "SRI", and so does the tool in `sri-cli/`. The overlay's two lines on
-  the Zulip side say the name too ("→ Central Command", "Central Command
-  project"), in words of their own in `overlay.js`, which does not read
+  the Zulip side say the name too ("→ Central Command topic", "→ Central
+  Command project"), in words of their own in `overlay.js`, which does not read
   `workspaceName`: a change of the name is made there as well.
 - **The words people read and the words the code keeps.** The column of
   panels reads Overview, Meetings, Projects, Topics, Artifacts, Agents
@@ -286,8 +286,9 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   to our swarm, and sent until an answer is posted. **Bundle open
   topics** copies the chosen topics as text and marks them sent. A new
   topic is at most 240 characters where it is typed in one line or made
-  in bulk: the box that adds one (`askForm`) takes no more, and the
-  command line's "Ask" and the sprint planner's topics are cut to that.
+  in bulk: the box that adds one (`askForm`) takes no more, nor do the
+  rows of the New project dialog, and the command line's "Ask" is cut to
+  that.
   The action `ask` itself still takes 500 (`questionText`), as do the
   dialog that changes a topic and the one that makes a topic of a Zulip
   message.
@@ -305,6 +306,18 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   only one that posts. The page's act `topic-thread` does the same for a
   topic that has no thread and says why not: the button for it stands on
   the topic's own page, under "Zulip threads", while it has none.
+  `apply(action, effects)` takes a second argument, true unless said:
+  with `false` the change is made without what it would bring with it
+  in Zulip (`effectsOf` is not asked), which is how a topic is made that
+  is to have no thread. The New project dialog is the one place that
+  passes it (below).
+- **A topic's thread is found, not pasted.** The dialog that changes a
+  topic (`questionDialog`) keeps its box of links, one to a line
+  (`threads`), and has under it a thread finder (`threadPick`, below) in
+  an element with `data-pick-into="threads"`: a conversation chosen
+  there is added to the box as a line, unless it is there already, and
+  the choice is emptied for the next. The finder's own select is named
+  `foundThread` and is not read when the dialog is saved.
 - **Which topics are listed** is also narrowed by project and by person:
   under the box that adds a topic stand the projects, each with how
   many topics it holds, and "No project"; any number can be chosen at
@@ -324,14 +337,15 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   dialogs have the day to change (`askedOn`, `answeredOn`; `askedDay` and
   `answeredDay` in `app/common/sri.ts` say which day counts). A topic
   made from a Zulip message is asked on the day the message was posted.
-- A topic can be made **from a Zulip message**: "→ Central Command" in the
+- A topic can be made **from a Zulip message**: "→ Central Command topic" in the
   message's ⋯ menu (overlay feature F8, desktop app only) hands the message
   to SRI, which comes up with the dialog "Topic from a Zulip message"
   holding the topic to look over:
   title and statement in the message's own words, who posted it, and a link
   back to it. "What it becomes" chooses between a topic, which then has
   the message's thread as its own, and only a relevant thread of the
-  project chosen: that is a `project-link` with the title as what the
+  project chosen, which the dialog asks for as "In which project": that
+  is a `project-link` with the title as what the
   link is called, and no `ask`. Nothing is added until "Add topic". Where Muse answers, the
   overlay also asks it to phrase the message as a question; its wording
   arrives a minute or two later and replaces only the fields that were not
@@ -563,7 +577,16 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   `zulipColors` returns is the ids of the subscriptions with
   `invite_only`, kept as `closedChannels` (undefined until Zulip has
   said, and left as it was when an answer has no `closed`). The memo
-  reminder goes by it (below). A project that is not on the service yet
+  reminder goes by it (below). The same answer says what each of the
+  person's channels is called and where the organization is: `names`,
+  pairs of a channel's id and its name, and `origin`, kept as
+  `channelNames` and `zulipOrigin`, nowhere on disk. `zulipChannels()` in
+  `sri.ts` puts them together for the page (`zulipChannels` in the
+  view): each channel with its id, name, folder ("" for none), whether
+  it is private (`closed`) and the link to it (`zulipChannelLink`). That
+  is what a channel or a conversation is chosen from ("Choosing a
+  channel or a conversation", below). A project that is not on the
+  service yet
   is marked "Not saved yet" in the list.
   With no Zulip tab signed in, or on a Zulip without folders, every
   project with a channel stands under "Other".
@@ -581,8 +604,9 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   in the organization's Google domain (`sriGoogleDomain`) starts with that
   address, and the link is changed where the person stands in a project.
 - **A project and its Zulip channel.** A project that names no channel
-  offers "Create one for it" under its title, and a new project has a box
-  to tick for the same: Zulip is asked, with the person's own session, to
+  offers "Create one for it" under its title, and the New project dialog
+  has "Make a new private channel, named after the project" in its list
+  of channels for the same: Zulip is asked, with the person's own session, to
   make a private channel named after the project with the project's people
   who have a Zulip account in it (`createChannel` in `sri.ts`,
   `zulipCreateChannel`); a channel of that name that is there already is
@@ -594,16 +618,161 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   "→ Central Command project" in a channel's
   own menu on the Zulip side (overlay feature F9) hands the channel to
   SRI, which shows the new-project dialog filled in from it
-  (`draftProject`); the people in the channel who are known here are put
+  (`draftProject`), with the channel chosen in its list and a topic for
+  each of the channel's conversations (below); the people in the channel
+  who are known here are put
   in the project when it is made. A topic made from a message in a
   project's channel is filed under that project.
-- **The New project dialog** (`projectDialog`) also takes the project's
-  other people as names separated by commas, which have to be names the
-  library knows, and has a box, ticked at first, that brings up the
-  sprint planner (below) once the project is made, after its channel if
-  one is made too. The Edit project dialog has the project's **meetings
-  thread** instead: a link to one conversation of its channel
-  (`meetings`, `project-meetings`), left empty for the app to make.
+- **The New project dialog** is `projectDialog`, which is the Edit
+  project dialog too and, given `from`, the dialog of a project made of
+  a channel. Nothing in it is a pasted link any more.
+  - **Its Zulip channel** is a `channelSelect` named `channel` in all
+    three, and what the dialog reads is the select's value:
+    a link, nothing, or `make`. `make` is offered only for a new project
+    that is not made of a channel. The checkbox `makeChannel` and the box
+    for a link are gone.
+  - **Edit project** has the project's **meetings thread** under it:
+    `threadPick(view, "meetings", project.meetings)`, so the select named
+    `meetings` holds the link to one conversation of a channel
+    (`meetings`, `project-meetings`), or nothing for the app to make one
+    named Meetings with the first meeting.
+  - **The people of a new project are pills.** The box
+    `[data-person-input]` has the datalist `#sri-new-project-people`,
+    which `offer` rewrites to the people not yet chosen; beside it is
+    `[data-person-add]`, "+". `addPerson` takes what is typed, if
+    `personNamed` knows it, and puts a pill into `[data-people]`: a
+    `.sri-pill` whose `data-name` is the person's name, with
+    `[data-pill-x]`, "×", which takes it out again. Nobody is added
+    twice, and not the person who makes the project. A name chosen from
+    those offered is added at once (the box's `input`, when its value is
+    one of the names); Enter and "+" add what is typed and do not send
+    the dialog. At Create `addPerson` runs first, so a name typed and
+    not yet added counts; what is then still in the box is nobody's, and
+    the dialog refuses ("Not a name the app knows: …"). There is no
+    field `people`: the names are read from the pills.
+  - **Its topics are rows.** `[data-topic-input]` and `[data-topic-add]`
+    add a row (`topicRow`) to `[data-topics]`: a `[data-topic]` with its
+    words in `[data-topic-text]`, which can be changed, `[data-topic-x]`
+    to take it out, and under them either the checkbox
+    `[data-topic-create]`, "create a Zulip thread", ticked, with the
+    button `[data-topic-link]`, "link a Zulip thread", which shows and
+    hides `[data-topic-pick]`, a `threadPick` named `topic-thread-<n>`;
+    or, for a row that was made with a thread (its `data-thread` is the
+    link), the line "its thread: …". A conversation chosen in a row's
+    finder unticks the row's checkbox and disables it; chosen none
+    again, it is ticked and free. At Create `addTopic` runs first, and
+    each row that has words is read as its words (240 characters at
+    most), its thread (the finder's value, else `data-thread`) and
+    whether one is to be made (no thread, and the box ticked).
+  - **What Create does, in this order:** `create-project`; `add-member`
+    for the channel's people, where it is made of a channel, and for
+    each pill; then an `ask` for each topic, with `threads` the one link
+    or empty, sent with `apply(action, effects)` where `effects` is true
+    only if a thread is to be made and the project has its channel
+    already. So a linked topic and an unticked one bring nothing with
+    them, and neither does any topic of a project without a channel.
+    Where the channel is `make`, the ids of the topics that are to have
+    a thread are kept (`waiting`). Once the dialog has closed and the
+    project's page is drawn (a `setTimeout`), one after the other:
+    `createChannel`, which asks for the folder; `topicThread` for each
+    topic that waits, which does nothing where no channel came of it;
+    and `sprintDialog`, if the box `planSprint` was ticked.
+  - **Made of a channel**, the dialog opens with `from.channel` chosen
+    in the select (as an option of its own where it is none of the
+    person's channels) and asks Zulip for the channel's conversations
+    (`zulipTopics`, run in the Zulip page). Each becomes a row with
+    `zulipTopicLink` of it as its `data-thread`, the 60 last written in
+    at most and none for a conversation named "Meetings", which is where
+    the project's meetings are posted. `[data-topics-note]` says how
+    many there are and that × takes out what is no topic of the project,
+    that the channel has none yet, or that Zulip could not be asked. An
+    answer that comes after the dialog has gone is dropped.
+- **Choosing a channel or a conversation** by name
+  (`channelSelect`, `threadPick` and `channelName` in `sri-views.ts`;
+  `pickChannel` and `refreshPickers` in `sri.ts`; `zulipTopics` in
+  `sri-zulip.ts`). All of them go by `zulipChannels` in the view (above).
+  - `channelSelect(view, name, chosen, make)` gives a
+    `<select data-channel-select>` named `name`: "No Zulip channel"
+    (the empty value); with `make`, "Make a new private channel, named
+    after the project" (`make`); the link `chosen` as an option of its
+    own where it is none of the person's channels; then the groups
+    "Private channels" and "Public channels", each channel by name with
+    its link as the value.
+  - `threadPick(view, name, chosen)` gives a `<span data-thread-pick>`
+    with two selects. The first, `[data-pick-channel]`, has the channels
+    in groups by the folder Zulip has each in, "Other" last; an option's
+    value is the channel's id and its `data-link` the link. The second,
+    `[data-pick-topic]`, is the one named `name`, and its value is the
+    link to the conversation chosen.
+  - `pickChannel` fills the second when the first changes (a `change`
+    listener on the workspace's root, which catches dialogs too): it
+    runs `zulipTopics` for the channel in the Zulip page and offers each
+    conversation by name with `zulipTopicLink` of it as the value, or
+    says "No conversation in it yet", or that Zulip could not be asked.
+    An answer for a channel that is no longer the one chosen is dropped. A conversation that was chosen when the finder was drawn (a project's meetings thread) is kept on the second select (`data-kept`) and stays chosen, as "Keep …", while another is looked for or Zulip does not answer; "None" gives it up. Each time what is offered changes the second select sends `change`, so that whoever follows the choice (a topic's row in the New project dialog) sees that nothing is chosen any more.
+  - **`data-pick-into`.** A `threadPick` inside an element with
+    `data-pick-into="<name>"` feeds the textarea of that name in the
+    same form: the same listener adds the link chosen to it as a line,
+    once, and empties the choice. The topic dialog's threads are the one
+    use so far.
+  - `refreshPickers` is for a dialog opened before Zulip has said what
+    the channels are, a moment after the app started: `showDialog` calls
+    `loadColors` when no channel is known and the dialog has one of the
+    two selects, and `loadColors` calls `refreshPickers` whenever the
+    names have changed. It writes the options of every
+    `[data-channel-select]` of the open dialog anew, keeping what was
+    chosen and whether `make` was offered, and those of every
+    `[data-pick-channel]` in which nothing is chosen yet.
+  - `channelName(view, link)` is a channel by its name in the colour
+    Zulip gives it for this person (`.sri-channel-name`): what a
+    project's channel is called wherever the page says it, in place of
+    the words "Discussed in".
+    In a dialog it is called with `words` set and names the channel
+    without a link to it: a link there is a button, and a button in a
+    dialog's form sends the form.
+  - `zulipTopics(channelId)` asks Zulip for the channel's conversations
+    (`/json/users/me/<id>/topics`) and returns `{topics}`, their names
+    with the one last written in first, 300 at most, or null where Zulip
+    refuses.
+- **A project's page** (`projectPanel`) has its sections in this order:
+  People (`membersSection`), Topics, To-dos, Timeline, Meetings,
+  Artifacts, then Notes and "Relevant threads and pages". Under the
+  title stand the description and what has to be seen: "No Zulip
+  channel yet. Create one for it" and the observer's line.
+  - **"!" and "?"** are two round buttons before Edit (`.sri-round`, and
+    `.sri-round-on` while one is on). "!" (`data-act="project-info"`)
+    turns `projectInfo` over, and the page then has `.sri-project-info`:
+    the channel (`channelName`), with the meetings thread where the
+    project names one, and `shareLine`, which says whether the project
+    is on the service and has the buttons that go with that. "?"
+    (`data-act="page-help"`) turns `helpOpen` over, and `render` sets the
+    attribute `data-help` on `.sri-main` by it. **A line that only says
+    what a part of a page is for gets the class `sri-help`**:
+    `.sri-main:not([data-help]) .sri-help` hides it. The note under
+    People and the first line of "Relevant threads and pages" have it.
+    Only a project's page has the button so far. Both are the
+    workspace's own (`projectInfo`, `helpOpen`; the view carries them),
+    off when the app starts, and stay as they are from one project's
+    page to the next.
+  - **The timeline** (`projectTimeline`) is the project's meetings that
+    have a day, in order, as dots on a line (`.sri-track`, each a
+    `.sri-track-dot` with `data-act="timeline-pick"`), placed by their
+    day between the first and the last, today included and marked
+    (`.sri-track-today`). Its classes are `sri-track-*` because
+    `sri-timeline` is the sprint line's (`sprintLine`). One meeting is
+    chosen: `timelinePlan` if it is one of them, else the first that is
+    today or later, else the last. Under the line are its name, which
+    leads to its page, when it is, its type, and the to-dos due by it:
+    those whose day is on its day or after the day of the meeting before
+    it, and those that came out of it (`planId`), the person's own first
+    ("Your to-dos by then", then "The others'", or "To-dos by then"
+    where none is the person's). Beside the line is a month
+    (`.sri-calendar`, Monday first): `calendarMonth`, "YYYY-MM", or else
+    the month of the meeting chosen; a day with a meeting is a button in
+    the project's colour that chooses it, today is outlined, and "‹" and
+    "›" (`data-act="calendar-month"`, the month in `data-id`) turn the
+    page. Choosing a meeting lets go of `calendarMonth`, so the month
+    follows it. With no meeting that has a day, the section says so.
 - **A project has people** (its page, under People): each its manager,
   its scientific lead, a member or an observer (`sriMemberSeats`). In the
   data a member has a `role`, `owner` or `member`, which is the service's
@@ -656,7 +825,8 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   (`remindMemos`). Whoever makes a project is
   its manager; someone is added by name,
   the accounts not yet in it being offered. A project may name its **Zulip
-  channel**, a link shown under its title that opens on the Zulip side.
+  channel**, which its page names, once "!" is pressed, by what it is
+  called and in its colour, and which opens on the Zulip side.
   All of this is kept on this computer like the rest of the library:
   nobody is told that they were added, and nobody else sees the project,
   until it is on the overlay service (below), which it is from when it is
@@ -666,8 +836,13 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   to different to-dos do not meet. The form that adds one (`stepForm`,
   on a project's page and on a meeting's) will not be sent without whose
   it is, and fills in the day with the project's next meeting
-  (`nextMeetingDay`), or on a meeting's page with the meeting after it;
-  the action itself still takes a to-do that is nobody's, as the tool and
+  (`nextMeetingDay`), or on a meeting's page with the meeting after it.
+  The words before the day follow it: they are in
+  `.sri-step-by-words`, whose `data-next` is the day that was filled in,
+  and the page's `input` listener makes them "by the next meeting,"
+  while the box holds that day and "by" once it holds another (with no
+  next meeting they are "by" and stay so). The
+  action itself still takes a to-do that is nobody's, as the tool and
   older libraries have them.
   For a project with a channel, the manager's app keeps the project's
   people and the channel's the same (`syncChannelPeople`, once a minute,
@@ -678,7 +853,11 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
 - **Relevant threads and pages** (`links` of a project; `project-link`,
   `project-unlink`): links that bear on a project, each https and with
   what it is called, added on the project's page as a link followed by
-  its name (the form `add-link`) or from a Zulip message (F8). The same
+  its name (the form `add-link`), by finding a Zulip conversation (a
+  second form `add-link` under the first, whose `threadPick` is named
+  `text` like the first one's box, so that one handler serves both; a
+  link so found has no name of its own), or from a Zulip message (F8).
+  The same
   address is kept once. A link to a Zulip conversation or channel is
   shown and opened like any other in SRI, on the Zulip side; any other
   is handed to the main process (`sri-open-link`), which checks again
@@ -777,9 +956,13 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
   - **The sprint planner** ("Plan sprint meetings" on a project's page,
     and after a project is made) is two dialogs in `sri.ts`.
     `sprintDialog` asks how many weeks (2 to 26), the length, the first
-    day and time, what the meetings are called, the sprint's objectives
-    and deliverables, topics to open, and for a project without a channel
-    whether to link one or make one. `sprintProposal` lays out a kick-off,
+    day and time, what the meetings are called and the sprint's
+    objectives and deliverables. It no longer has the boxes `topics`,
+    `channel` and `link`: topics and the channel are the New project
+    dialog's, and Edit's. In their place one line names the project's
+    channel (`channelName`) and says that the meetings are posted in its
+    meetings thread, or says that the project has no channel yet.
+    `sprintProposal` lays out a kick-off,
     a checkpoint for each week between and a round-off a week apart, each
     with its day and time, and its name, type, length and objectives
     behind "More of this meeting", with one time zone and place for all.
@@ -796,14 +979,22 @@ a project is shared, and bringing it up to date) and `app/main/sri-files.ts`
     its type select and the button's "Plan N meetings". What is made is
     the rows as they stand, read from the page in its order, at least
     one.
-    Nothing is made before its button: then a linked channel is saved,
-    each topic is an `ask`, and one action `plan-sprint` makes the
+    Nothing is made before its button: then one action `plan-sprint`
+    makes the
     meetings as one series (`series.weeks` is the distance between its
     first two days, in weeks), each with the parts of its type, the
     person as its owner and the project's people in it but for
-    observers. A channel that is to be made is made after the dialog has
-    shut, since it asks for its folder, so topics opened in the same go
-    get no thread.
+    observers. What `sprintProposal` still does for `topics`, `channel`
+    and `link` of the first step finds them empty.
+    Under the rows the second dialog has two radios named `after`
+    ("Once they are planned"): `google`, "Accept and send Google
+    Calendar invitations", and `keep`, "Accept and keep only in Central
+    Command", which is chosen at first. With `google`, once the dialog
+    has shut, the page asks for the calendar event of the first of the
+    meetings just made: `planEvent(id, "send-series")`, or `"send"`
+    where one meeting was made, which is the request of the button on a
+    meeting's page (`sri-plan-event`) and says the same when it is done
+    or refused. With `keep` nothing is asked of Google.
   - A to-do (`tasks`) has `due`, `status` and `history`; `done` is kept
     beside `status` and the two are made to agree when a library is read,
     for libraries and tools that write only `done`. `set-task` records a
@@ -892,7 +1083,32 @@ id> {role: null}` for every other person and then for the manager
     it to the page as `calendar`, and the Meetings page then shows
     "Allow the calendar too" (`.sri-calendar-missing`), which starts the
     ordinary sign-in again: Google asks for everything at once, and the
-    person does not sign out first.
+    person does not sign out first. What is kept of a sign-in as
+    `scopes` is what Google granted (`scope` in its answer to the
+    sign-in, the permissions separated by spaces), since Google's page
+    lets each be unticked; where the answer does not say, it is what was
+    asked for.
+  - **What a refusal from Google says** (`call` in
+    `sri-meetings-google.ts`, through which the requests to Meet, Drive
+    and the Calendar go; the sign-in itself does not). From the answer to a refused request `call` reads Google's
+    one word for the reason: `error.errors[0].reason`, else the first
+    `reason` among `error.details`, else `error.status`; and only if it
+    is a word of letters, digits, ".", "_" and "-", sixty at most.
+    Nothing else of the answer is read, so nothing of what was sent
+    comes back in an error. The refusal reads "Google refused the
+    request for <what> (<status>, <reason>)", with a plain reading after
+    a colon for `accessNotConfigured`, `forbiddenForNonOrganizer`,
+    `rateLimitExceeded`, `userRateLimitExceeded` and `quotaExceeded`,
+    and "(<status>)" alone where Google gave no reason. A 403 with
+    `insufficientPermissions` or `ACCESS_TOKEN_SCOPE_INSUFFICIENT` means
+    that the sign-in does not hold a permission after all, and is said
+    in its own words: that a box was left unticked on Google's page, and
+    what to press. Where the request was one to the calendar (its address begins
+    with the calendar's), `withoutScope` first takes the calendar's
+    permission out of the `scopes` kept, so that `calendarGranted()` is
+    false from then on and the Meetings page offers "Allow the calendar
+    too"; for any other request the sentence says to sign in with
+    Google again, and what is kept stays as it is.
 - **The follow-up of a meeting.** On the page of a planned meeting that
   was held, "After the meeting" has Muse draft what follows from it, as
   cards (`follow` on the plan, `SriFollowCard`): what was agreed on a
@@ -1317,7 +1533,8 @@ keep` (the event stays in the calendar, untouched), or the event
     owns (the memo reminder, the note that proposals are ready). When
     each is due (`effectOpen`, `effectPost`), its words and where they go,
     and the action that notes it done (`effectDone`) are in that file and
-    nowhere else. The window calls it from `apply`, `makeMeetingsThread`,
+    nowhere else. The window calls it from `apply` (unless `apply` was
+    told that the change brings nothing, its second argument), `makeMeetingsThread`,
     `topicThread`, `remindMemo` and `announceDrafts` and posts as the
     person from their Zulip session. The tool calls it after every change
     (`settle` in `sri-cli/src/main.ts`) and from `sri due`, and asks the
@@ -1591,7 +1808,11 @@ the same button. What it takes:
    put in the calendar, changed and cancelled, and people invited to them.
    Someone who signed in before the calendar was asked for is told so on
    the Meetings page and presses **Allow the calendar too**: Google asks
-   once more, and they stay signed in. The sign-in suggests accounts of the organization's domain
+   once more, and they stay signed in. Google's page lets each of these
+   be unticked. The app keeps what was granted, and someone who left
+   the calendar unticked gets the same button, at the latest once
+   Google has refused a request for the calendar; they tick every box
+   the second time. The sign-in suggests accounts of the organization's domain
    (`domain` in `sri-meetings-google.ts`).
 
 For notes from transcripts, and for nothing else:

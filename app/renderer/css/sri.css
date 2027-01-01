@@ -3668,3 +3668,321 @@ summary.sri-brief-heading:hover {
   color: var(--sri-danger, hsl(4deg 70% 45%));
   font-weight: 600;
 }
+
+/* The two small round buttons of a project's page: "!" for where it is
+   discussed and kept, "?" for what the parts of the page are for. */
+.sri-round {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--sri-line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--sri-muted);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sri-round:hover,
+.sri-round-on {
+  border-color: var(--sri-accent);
+  color: var(--sri-accent);
+}
+
+.sri-project-info {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--sri-line);
+  border-radius: 6px;
+}
+
+.sri-channel-name,
+.sri-channel-name .sri-link {
+  color: inherit;
+  font-weight: 650;
+}
+
+/* What the parts of a page are for is shown only when asked for. */
+.sri-main:not([data-help]) .sri-help {
+  display: none;
+}
+
+/* People and topics chosen in a dialog, each with its cross. */
+.sri-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.sri-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 10px;
+  border-radius: 99px;
+  background: var(--sri-hover);
+  font-size: 13px;
+}
+
+.sri-pill-x {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--sri-danger);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sri-pill-x:hover {
+  background: var(--sri-line);
+}
+
+.sri-topic-rows {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.sri-topic-row {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--sri-line);
+  border-radius: 6px;
+}
+
+.sri-topic-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sri-topic-line .sri-input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.sri-topic-thread {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.sri-topic-thread .sri-check {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* A conversation found by its channel: two boxes side by side. */
+.sri-thread-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sri-thread-pick .sri-select {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.sri-link-pick {
+  align-items: center;
+  margin-top: 6px;
+}
+
+.sri-sprint-after .sri-check {
+  align-items: flex-start;
+  line-height: 1.4;
+}
+
+.sri-sprint-after .sri-check input {
+  margin-top: 3px;
+}
+
+/* A project's meetings on a line, and a month beside it. */
+.sri-track-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: flex-start;
+}
+
+.sri-track-side {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.sri-track {
+  position: relative;
+  height: 96px;
+  margin: 4px 0 8px;
+}
+
+.sri-track-line {
+  position: absolute;
+  top: 47px;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: var(--sri-line);
+}
+
+.sri-track-today {
+  position: absolute;
+  top: 36px;
+  width: 2px;
+  height: 24px;
+  background: var(--sri-accent);
+}
+
+.sri-track-dot {
+  position: absolute;
+  top: 40px;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  padding: 0;
+  border: 2px solid var(--sri-dot, var(--sri-accent));
+  border-radius: 50%;
+  background: var(--sri-bg);
+  cursor: pointer;
+}
+
+.sri-track-held {
+  background: var(--sri-dot, var(--sri-accent));
+  opacity: 0.55;
+}
+
+.sri-track-chosen {
+  background: var(--sri-dot, var(--sri-accent));
+  box-shadow: 0 0 0 3px var(--sri-hover);
+  opacity: 1;
+}
+
+.sri-track-label {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--sri-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sri-track-low .sri-track-label {
+  top: 20px;
+  bottom: auto;
+}
+
+.sri-track-chosen .sri-track-label {
+  color: inherit;
+  font-weight: 650;
+}
+
+.sri-track-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  font-weight: 650;
+}
+
+.sri-track-whose {
+  margin-top: 6px;
+  color: var(--sri-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.sri-track-todos {
+  list-style: none;
+  padding: 0;
+}
+
+.sri-track-todo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+
+.sri-track-todo.sri-step-done .sri-row-title {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.sri-calendar {
+  flex: none;
+  width: 238px;
+}
+
+.sri-calendar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.sri-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  text-align: center;
+  font-size: 12px;
+}
+
+.sri-cal-name {
+  color: var(--sri-muted);
+  font-size: 11px;
+}
+
+.sri-cal-day {
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  line-height: 26px;
+}
+
+.sri-cal-meeting {
+  color: var(--sri-accent-text);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.sri-cal-today {
+  border-color: var(--sri-accent);
+}
+
+.sri-cal-chosen {
+  box-shadow:
+    0 0 0 2px var(--sri-hover),
+    0 0 0 3px var(--sri-accent);
+}
+
+/* In a dialog: a box with its "+" beside it. */
+.sri-field > .sri-form-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sri-field > .sri-form-row .sri-input {
+  flex: 1 1 0;
+  min-width: 0;
+}

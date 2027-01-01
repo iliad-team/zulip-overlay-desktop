@@ -61,6 +61,13 @@ const cloud = {
   asked: [], // Every request, as "GET /path"
   grants: 0, // How many tokens were handed out
   refuse: undefined, // Requests under this path are refused
+  // What a refused request is answered with, where a test says: a status,
+  // and what Google says of why. Otherwise 403 and words of Google's that
+  // are to be repeated nowhere.
+  refusal: undefined,
+  // The permissions Google says a sign-in was granted, separated by spaces;
+  // undefined, as here, it says nothing of them.
+  granted: undefined,
   challenge: undefined, // What the sign-in page was given to check against
   revoked: undefined,
   events: {}, // Calendar events by id, as last sent
@@ -108,6 +115,7 @@ const server = http.createServer(async (request, response) => {
       access_token: `token-${cloud.grants}`,
       expires_in: 3600,
       ...(signedIn && {refresh_token: "refresh-2"}),
+      ...(signedIn && cloud.granted !== undefined && {scope: cloud.granted}),
     });
     return;
   }
@@ -119,7 +127,10 @@ const server = http.createServer(async (request, response) => {
   }
 
   if (cloud.refuse !== undefined && route.startsWith(cloud.refuse)) {
-    answer({error: {message: "SECRET-BODY from Google"}}, 403);
+    answer(
+      cloud.refusal?.body ?? {error: {message: "SECRET-BODY from Google"}},
+      cloud.refusal?.status ?? 403,
+    );
     return;
   }
 
@@ -3913,6 +3924,333 @@ test("whether the sign-in may use the calendar is known without asking Google, a
     hasArtifact: () => false,
   });
   t.assert.strictEqual(refused.open().calendar, false);
+});
+
+// What a request says when Google refuses it: the request is made while
+// everything under `under` is answered with that status and those words of
+// Google's.
+const refusedWith = async (t, under, status, body, ask) => {
+  cloud.refuse = under;
+  cloud.refusal = {status, body};
+  try {
+    await ask();
+  } catch (error) {
+    t.assert.ok(error instanceof MeetingError, String(error));
+    return error.message;
+  } finally {
+    cloud.refuse = undefined;
+    cloud.refusal = undefined;
+  }
+
+  return "not refused";
+};
+
+test("a request Google refuses says why in Google's one word for it, with a plain reading where the app has one, and repeats nothing else Google said", async (t) => {
+  const said = async (status, error) =>
+    refusedWith(
+      t,
+      "/drive/about",
+      status,
+      {error: {message: "SECRET-BODY from Google", ...error}},
+      async () => google.account(),
+    );
+  const refused = (status, reason, plain) =>
+    `Google refused the request for your account (${status}${
+      reason === undefined ? "" : `, ${reason}`
+    })${plain === undefined ? "." : `: ${plain}.`}`;
+
+  // The reasons the app reads plainly, each with its reading.
+  for (const [reason, plain] of [
+    [
+      "accessNotConfigured",
+      "the Calendar is not switched on for the Google client this copy of the app carries, which is for whoever set the app up to put right",
+    ],
+    [
+      "forbiddenForNonOrganizer",
+      "only whoever organises this event can change it",
+    ],
+    ["rateLimitExceeded", "too many requests just now; try again in a minute"],
+    [
+      "userRateLimitExceeded",
+      "too many requests just now; try again in a minute",
+    ],
+    ["quotaExceeded", "Google's limit for today is used up; try again later"],
+  ]) {
+    t.assert.strictEqual(
+      // eslint-disable-next-line no-await-in-loop
+      await said(403, {errors: [{reason}]}),
+      refused(403, reason, plain),
+    );
+  }
+
+  // The status is the one Google answered with, whatever the reason.
+  t.assert.strictEqual(
+    await said(429, {errors: [{reason: "rateLimitExceeded"}]}),
+    refused(
+      429,
+      "rateLimitExceeded",
+      "too many requests just now; try again in a minute",
+    ),
+  );
+  // Another reason is said as the word it is, with no reading.
+  t.assert.strictEqual(
+    await said(404, {errors: [{reason: "notFound"}]}),
+    refused(404, "notFound"),
+  );
+  // Where Google lists no error with a reason, the first reason among its
+  // details is the word; with none there either, the status it names.
+  t.assert.strictEqual(
+    await said(403, {
+      status: "PERMISSION_DENIED",
+      details: [{"@type": "help"}, {reason: "SERVICE_DISABLED"}, {reason: "x"}],
+    }),
+    refused(403, "SERVICE_DISABLED"),
+  );
+  t.assert.strictEqual(
+    await said(403, {status: "PERMISSION_DENIED"}),
+    refused(403, "PERMISSION_DENIED"),
+  );
+  t.assert.strictEqual(
+    await said(403, {status: "PERMISSION_DENIED", details: [{}], errors: [{}]}),
+    refused(403, "PERMISSION_DENIED"),
+  );
+  // The first error's reason comes before both.
+  t.assert.strictEqual(
+    await said(403, {
+      errors: [{reason: "quotaExceeded"}, {reason: "notFound"}],
+      details: [{reason: "SERVICE_DISABLED"}],
+      status: "PERMISSION_DENIED",
+    }),
+    refused(
+      403,
+      "quotaExceeded",
+      "Google's limit for today is used up; try again later",
+    ),
+  );
+  // A word is letters, digits, full stops, underscores and hyphens, sixty
+  // of them at most. Anything else could repeat what was sent, and is not
+  // said: the refusal then names the status alone.
+  t.assert.strictEqual(
+    await said(403, {errors: [{reason: "rate-limit.v2_Exceeded"}]}),
+    refused(403, "rate-limit.v2_Exceeded"),
+  );
+  for (const reason of [
+    "the SECRET words of a sentence",
+    "SECRET\nquotaExceeded",
+    "a".repeat(61),
+    "",
+  ]) {
+    t.assert.strictEqual(
+      // eslint-disable-next-line no-await-in-loop
+      await said(403, {errors: [{reason}]}),
+      refused(403),
+      reason,
+    );
+  }
+
+  t.assert.strictEqual(
+    await said(403, {errors: [{reason: "a".repeat(60)}]}),
+    refused(403, "a".repeat(60)),
+  );
+  // With no reason anywhere, or with an answer that says nothing of an
+  // error, the status alone, as before.
+  t.assert.strictEqual(await said(403, {}), refused(403));
+  t.assert.strictEqual(
+    await refusedWith(t, "/drive/about", 500, {}, async () => google.account()),
+    refused(500),
+  );
+  t.assert.strictEqual(
+    await refusedWith(
+      t,
+      "/drive/about",
+      400,
+      ["not", "an", "error"],
+      async () => google.account(),
+    ),
+    refused(400),
+  );
+  // Whatever the request is for is named as it was.
+  t.assert.strictEqual(
+    await refusedWith(
+      t,
+      "/calendar",
+      403,
+      {error: {errors: [{reason: "forbiddenForNonOrganizer"}]}},
+      async () => google.upcoming(70),
+    ),
+    "Google refused the request for your calendar (403, forbiddenForNonOrganizer): only whoever organises this event can change it.",
+  );
+});
+
+test("a sign-in whose box for the calendar was left unticked on Google's page: the calendar's refusal takes the calendar out of what is kept of the sign-in, so that the Meetings page offers to allow it; another request's says that a box was left unticked", async (t) => {
+  const calendarScope = "https://www.googleapis.com/auth/calendar.events";
+  const saved = fs.readFileSync(tokenFile, "utf8");
+  t.after(() => {
+    fs.writeFileSync(tokenFile, saved);
+  });
+  const signIn = JSON.parse(saved);
+  const kept = () => JSON.parse(fs.readFileSync(tokenFile, "utf8"));
+  const unticked =
+    'This sign-in to Google does not include your calendar: on Google\'s page the box for the calendar was left unticked. On the Meetings page, press "Allow the calendar too", and tick every box Google shows.';
+  const start = new Date("2026-12-01T10:00:00Z");
+  const event = {
+    id: null,
+    title: "x",
+    description: "",
+    start,
+    end: start,
+    zone: "Europe/Amsterdam",
+    attendees: [],
+  };
+
+  // The sign-in is kept as having the calendar, which is what was asked
+  // for; Google's page let its box be unticked.
+  t.assert.ok(signIn.scopes.includes(calendarScope));
+  t.assert.ok(signIn.scopes.length > 1);
+  t.assert.strictEqual(google.calendarGranted(), true);
+  t.assert.strictEqual(meetings.open().calendar, true);
+
+  // Each of Google's two words for it, for the calendar read and written.
+  for (const [error, ask] of [
+    [
+      {errors: [{reason: "insufficientPermissions"}]},
+      async () => google.upcoming(70),
+    ],
+    [
+      {
+        status: "PERMISSION_DENIED",
+        details: [{reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}],
+      },
+      async () => google.saveEvent(event),
+    ],
+  ]) {
+    fs.writeFileSync(tokenFile, saved);
+    t.assert.strictEqual(google.calendarGranted(), true);
+    t.assert.strictEqual(
+      // eslint-disable-next-line no-await-in-loop
+      await refusedWith(
+        t,
+        "/calendar",
+        403,
+        {error: {message: "SECRET-BODY from Google", ...error}},
+        ask,
+      ),
+      unticked,
+    );
+    // The calendar is out of what is kept of the sign-in, and nothing else
+    // is: the person is still signed in, as who they were, with the other
+    // permissions, and the file is theirs alone to read.
+    t.assert.deepStrictEqual(kept(), {
+      ...signIn,
+      scopes: signIn.scopes.filter((scope) => scope !== calendarScope),
+    });
+    t.assert.strictEqual(access(tokenFile), 0o600);
+    t.assert.strictEqual(google.connected(), true);
+    t.assert.strictEqual(google.calendarGranted(), false);
+    // The Meetings page is told, which is what has it offer "Allow the
+    // calendar too".
+    const {connected, calendar, account} = meetings.open();
+    t.assert.deepStrictEqual(
+      {connected, calendar, account},
+      {connected: true, calendar: false, account: "ada@iliad.test"},
+    );
+    // From then on the calendar is not asked until it is allowed.
+    const askedBefore = cloud.asked.length;
+    // eslint-disable-next-line no-await-in-loop
+    await t.assert.rejects(google.upcoming(70), /Allow the calendar too/v);
+    t.assert.strictEqual(cloud.asked.length, askedBefore);
+  }
+
+  // The same word under another status is no unticked box: it is said as
+  // any other refusal is, and the calendar stays in what is kept.
+  fs.writeFileSync(tokenFile, saved);
+  t.assert.strictEqual(
+    await refusedWith(
+      t,
+      "/calendar",
+      400,
+      {error: {errors: [{reason: "insufficientPermissions"}]}},
+      async () => google.upcoming(70),
+    ),
+    "Google refused the request for your calendar (400, insufficientPermissions).",
+  );
+  t.assert.strictEqual(google.calendarGranted(), true);
+
+  // Another request refused for the same reason says that a box was left
+  // unticked, and what it was for; the calendar stays in what is kept.
+  for (const error of [
+    {errors: [{reason: "insufficientPermissions"}]},
+    {details: [{reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]},
+  ]) {
+    t.assert.strictEqual(
+      // eslint-disable-next-line no-await-in-loop
+      await refusedWith(
+        t,
+        "/drive/about",
+        403,
+        {error: {message: "SECRET-BODY from Google", ...error}},
+        async () => google.account(),
+      ),
+      "This sign-in to Google does not include what is needed for your account: on Google's page a box was left unticked. Sign in with Google again on the Meetings page, and tick every box Google shows.",
+    );
+    t.assert.deepStrictEqual(kept(), signIn);
+    t.assert.strictEqual(google.calendarGranted(), true);
+  }
+});
+
+test("the permissions kept after a sign-in are those Google says it granted, which may be fewer than were asked for; where Google does not say, those asked for", async (t) => {
+  const calendarScope = "https://www.googleapis.com/auth/calendar.events";
+  t.after(() => {
+    cloud.granted = undefined;
+  });
+  // Signs in as the person does: Google's page hands its code back. Says
+  // what was asked for, and what is then kept of the sign-in.
+  const signIn = async () => {
+    let asked;
+    await google.connect(async (address) => {
+      const consent = new URL(address);
+      asked = consent.searchParams.get("scope").split(" ");
+      cloud.challenge = consent.searchParams.get("code_challenge");
+      await fetch(
+        `${consent.searchParams.get("redirect_uri")}?code=code-1&state=${consent.searchParams.get("state")}`,
+      );
+    });
+    return {asked, kept: JSON.parse(fs.readFileSync(tokenFile, "utf8"))};
+  };
+
+  // The person left the box for the calendar unticked: Google says what it
+  // granted, the words separated by spaces, and that is what is kept. The
+  // app then knows, without asking Google, that the calendar is missing.
+  cloud.granted =
+    "openid  https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/meetings.space.readonly ";
+  const fewer = await signIn();
+  t.assert.ok(fewer.asked.includes(calendarScope));
+  t.assert.deepStrictEqual(fewer.kept.scopes, [
+    "openid",
+    "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/meetings.space.readonly",
+  ]);
+  t.assert.strictEqual(fewer.kept.account, "ada@iliad.test");
+  t.assert.strictEqual(google.connected(), true);
+  t.assert.strictEqual(google.calendarGranted(), false);
+  t.assert.strictEqual(meetings.open().calendar, false);
+
+  // Every box ticked: all of it is kept, in Google's order.
+  cloud.granted = [...fewer.asked].toReversed().join(" ");
+  const all = await signIn();
+  t.assert.deepStrictEqual(all.kept.scopes, fewer.asked.toReversed());
+  t.assert.strictEqual(google.calendarGranted(), true);
+  t.assert.strictEqual(meetings.open().calendar, true);
+
+  // Google says nothing of what it granted: what was asked for is kept, as
+  // it always was. (The sign-in the tests after this one go on with.)
+  cloud.granted = undefined;
+  const silent = await signIn();
+  t.assert.deepStrictEqual(silent.kept.scopes, silent.asked);
+  t.assert.ok(silent.asked.includes(calendarScope));
+  t.assert.strictEqual(google.calendarGranted(), true);
+  t.assert.strictEqual(silent.kept.refresh_token, "refresh-2");
+  t.assert.strictEqual(access(tokenFile), 0o600);
 });
 
 test("disconnecting takes the sign-in back and leaves the meetings", async (t) => {

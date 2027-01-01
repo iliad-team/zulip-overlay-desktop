@@ -76,6 +76,15 @@ the people in them. These things reach beyond your computer:
   app reads the list of its accounts (name, Zulip user id, and the address as far as Zulip shows
   it to you) with your own Zulip session, so that you can pick people by name. It stays in the
   library on your computer and is sent nowhere.
+- **The names of your channels and of a channel's conversations, read from Zulip.** So that you
+  choose a channel or a conversation by its name and paste no link, the app reads from Zulip,
+  with your own Zulip session, what your channels are called, with their colours, the channel
+  folder each is in and whether each is private: once a minute while it is running, and when
+  a dialog that offers them opens before they are known. When you choose a channel where a
+  conversation is to be found, or make a project of a channel, it reads what that channel's
+  conversations are called (the 300 last written in at most). None of this is kept beyond the
+  running app, and none of it is sent anywhere. A conversation you choose becomes a link, kept
+  with the project or the topic you chose it for, as any link you put there is.
 - **A planned meeting, when you press a button.** "Post in the project's meetings thread" posts
   the meeting as a message from you in the project's Zulip channel, in the one conversation
   there that the project's meetings are posted in, and first uploads to Zulip, as you, the
@@ -83,7 +92,12 @@ the people in them. These things reach beyond your computer:
   links to them. "Put in Google Calendar and invite" sends
   the meeting's name, time and description and the Google addresses of the people you invite
   to Google, with your own Google sign-in; Google then mails those people, as it does for any
-  event. Neither happens before you press its button. The meeting itself is part of its
+  event. Neither happens before you press its button. The sprint planner's "Accept and send
+  Google Calendar invitations" is that same request to Google, for the meetings it has just
+  planned; it is made only if you choose it there, and "Accept and keep only in Central
+  Command" is what is chosen at first. When Google refuses a request, the app tells you so with
+  the one word Google gives as its reason, and shows, keeps and sends nothing else of what
+  Google answered. The meeting itself is part of its
   project, and is kept with it on the overlay service: see below. A file you put on a
   meeting to be read becomes an artifact of the meeting's project at that moment, which
   shares it with the people of that project (see "The artifacts in a project" below) whether
@@ -99,8 +113,10 @@ the people in them. These things reach beyond your computer:
     thread, the app opens a conversation for it in the project's channel, named after the
     topic, with one message: the topic's words and, under them, the detail you gave it, or
     where you gave none a line saying that it is a topic of that project, opened in Central
-    Command by you. That includes each topic you list when you plan a sprint's meetings. A
-    topic in no project, or made from a Zulip message, has no thread opened.
+    Command by you. That includes each topic you list when you make a project, unless you
+    untick "create a Zulip thread" for it or link it to a conversation that is there already.
+    A topic in no project, one made from a Zulip message, and each topic of a project made of
+    a channel, which has its conversation already, has no thread opened.
   - _A thread for a project's meetings._ When the first meeting is made in a project (planned,
     made from a calendar event, or laid out by the sprint planner), or a meeting is posted
     or a summary of one accepted, and the project names no conversation for its meetings,
@@ -213,8 +229,8 @@ the people in them. These things reach beyond your computer:
   and puts it in none unless you choose one. To lay out the list of projects, and to know
   whether a memo's reminder may be sent, the app also
   reads from Zulip, once a minute while it is running, which channel folder each of your
-  channels is in, what the folders are called and which of your channels are private; that
-  is not kept and is sent nowhere.
+  channels is in, what the folders are called and which of your channels are private, with
+  what the channels are called (above); that is not kept and is sent nowhere.
 - **Links you put on a project.** A project's "Relevant threads and pages" are links: to Zulip
   conversations, and to pages elsewhere such as a wiki. They are part of the project and are
   kept with it on the service, as said above. A link to Zulip opens in the app's Zulip side;
